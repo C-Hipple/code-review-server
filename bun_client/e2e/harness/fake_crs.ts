@@ -335,7 +335,17 @@ function pluginAnnotations(pr: PRFixture) {
 const CHAT_HEAD_SHA = 'e2e-head-sha';
 const DEFAULT_CHAT_AGENT = 'claude';
 
-function chatAgent(id: string) {
+/** A chat agent as ListChatBackends lists it (docs/protocol.md's ChatBackend). */
+interface FakeChatAgent {
+    id: string;
+    name: string;
+    available: boolean;
+    reason?: string;
+    models: { id: string; name: string }[];
+    default_model: string;
+}
+
+function chatAgent(id: string): FakeChatAgent {
     if (id === 'hermes') {
         return {
             id: 'hermes',
@@ -349,13 +359,13 @@ function chatAgent(id: string) {
 }
 
 /** The agent called id when it is offered and can run; else why not. */
-function offeredAgent(id: string): ReturnType<typeof chatAgent> | string {
+function offeredAgent(id: string): FakeChatAgent | string {
     if (!state.chatAgents.includes(id)) return `there is no chat agent named "${id}"`;
     const agent = chatAgent(id);
     return agent.available ? agent : `${agent.name} isn't available: ${agent.reason}`;
 }
 
-function chatBackend() {
+function chatBackend(): FakeChatAgent {
     return {
         id: 'claude',
         name: 'Claude Code',

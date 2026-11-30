@@ -44,7 +44,8 @@
                 crs-ai-list-features crs-quit-ai-output
                 crs-show-change-diagram
                 crs-chat crs-chat-send crs-chat-stop crs-chat-new crs-chat-switch
-                crs-chat-select-model crs-chat-refresh crs-chat-delete crs-chat-quit
+                crs-chat-select-model crs-chat-select-agent crs-chat-fork
+                crs-chat-refresh crs-chat-delete crs-chat-quit
                 crs-show-filtered-diff crs-show-full-diff
                 crs-show-diff-since-last-review crs-show-diff-since-last-interaction
                 crs-show-discussion crs-discussion-visit-thread
@@ -87,7 +88,7 @@
                 crs--chat-replace-transcript crs--chat-shift-undo crs--chat-fetch
                 crs--chat-on-notification crs--chat-on-subscribed crs--chat-display
                 crs--chat-header-line crs--chat-agent-backend crs--chat-next-backend
-                crs--chat-pick-model))
+                crs--chat-pick-model crs--chat-model-for crs--chat-read-agent))
     (should (fboundp fn))))
 
 (ert-deftest crs-test-buffer-local-state-declared ()
@@ -109,9 +110,9 @@
                  crs-diff-filters crs--buffer-diff-filter crs--buffer-full-diff
                  crs--buffer-filtered-diff
                  crs-chat-window-height crs-chat-model crs-chat-agent
-                 crs-chat-backends crs--chat-last-choice crs--chat-tickets
+                 crs-chat-backends crs--chat-last-models crs--chat-tickets
                  crs--chat-timer crs--chat-owner crs--chat-id crs--chat
-                 crs--chat-backend crs--chat-model crs--chat-shown
+                 crs--chat-backend crs--chat-backend-picked crs--chat-model crs--chat-shown
                  crs--chat-fetching crs--chat-sending crs--chat-input-start
                  crs--chat-prompt))
     (should (boundp var))))
@@ -2575,7 +2576,7 @@ known to begin with, and the chat buffers are killed after."
   `(let ((calls '())
          (timers '())
          (crs-chat-backends nil)
-         (crs--chat-last-choice nil)
+         (crs--chat-last-models nil)
          (crs--chat-timer nil)
          (crs-chat-agent nil)
          (crs-chat-model nil))
@@ -2696,7 +2697,7 @@ known to begin with, and the chat buffers are killed after."
   "ListChatBackends' backends with an ACP agent beside Claude Code.")
 
 (ert-deftest crs-test-chat-talks-to-the-servers-agent ()
-  "New chats talk to the agent the server's config names, not one picked here."
+  "New chats start with the agent the server's config names as the default."
   (crs-test--with-chat
       `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-agents) (agent . "gemini")))
         ("RPCHandler.ListChats" . ((chats . [])))
@@ -2711,7 +2712,112 @@ known to begin with, and the chat buffers are killed after."
       (insert "Hi")
       (crs-chat-send)
       (should-not (string-match-p "Backend" (json-encode (cdar calls))))
+      (should (string-match-p "\"Agent\":\"gemini\"" (json-encode (cdar calls))))
       (should (string-match-p "Gemini CLI" (crs--chat-header-line))))))
+
+(ert-deftest crs-test-chat-select-agent ()
+  "An agent picked here talks to the buffer's new sessions, and outlasts a new server."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-agents) (agent . "claude")))
+        ("RPCHandler.ListChats" . ((chats . [])))
+        ("RPCHandler.StartChat" . ((okay . t) (chat . ,(crs-test--chat 'backend "gemini" 'model "")))))
+    (let ((crs--chat-last-models '(("claude" . "opus"))))
+      (with-current-buffer (crs-chat "acme" "widgets" 42)
+        (should (equal (crs--chat-header-line) "New session · acme/widgets #42 · Claude Code · Opus"))
+        ;; With another agent to pick, the intro says how.
+        (should (string-match-p "C-c C-a picks the agent" (crs-test--chat-text)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt collection &rest args)
+                     (should (equal prompt "Agent: "))
+                     (should (equal (mapcar #'car collection) '("Claude Code (default)" "Gemini CLI")))
+                     ;; The buffer's agent comes first.
+                     (should (equal (nth 4 args) "Claude Code (default)"))
+                     "Gemini CLI"))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Nothing to fork"))))
+          (crs-chat-select-agent))
+        (should (equal crs--chat-backend "gemini"))
+        (should crs--chat-backend-picked)
+        (should (equal (crs--chat-header-line) "New session · acme/widgets #42 · Gemini CLI · Default"))
+        (should (string-match-p "\\`Ask Gemini CLI about" (crs-test--chat-text)))
+        ;; A new server re-reads the agents; the pick stays while it is offered.
+        (run-hooks 'crs-server-subscribed-hook)
+        (should (equal crs--chat-backend "gemini"))
+        (goto-char (point-max))
+        (insert "Hi")
+        (crs-chat-send)
+        (should (string-match-p "\"Agent\":\"gemini\",\"Model\":\"\"" (json-encode (cdar calls))))
+        ;; Back to Claude Code, the default: its model comes back with it.
+        (crs-chat-new)
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Claude Code (default)")))
+          (crs-chat-select-agent))
+        (should (equal crs--chat-backend "claude"))
+        (should-not crs--chat-backend-picked)
+        (should (equal crs--chat-model "opus"))))))
+
+(ert-deftest crs-test-chat-select-agent-the-server-drops ()
+  "A picked agent the server stops offering gives way to its default."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-backends) (agent . "claude")))
+        ("RPCHandler.ListChats" . ((chats . []))))
+    (setq crs-chat-backends crs-test--chat-agents
+          crs-chat-agent "claude")
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (setq crs--chat-backend "gemini" crs--chat-backend-picked t)
+      (run-hooks 'crs-server-subscribed-hook)
+      (should (equal crs--chat-backend "claude"))
+      (should-not crs--chat-backend-picked)
+      ;; An agent that can't run isn't picked; picking it says why.
+      (setq crs-chat-backends
+            [((id . "claude") (name . "Claude Code") (available . t) (models . []) (default_model . ""))
+             ((id . "gemini") (name . "Gemini CLI") (available . :json-false)
+              (reason . "gemini is not on the server's PATH") (models . []) (default_model . ""))])
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt collection &rest _)
+                   (should (member "Gemini CLI (unavailable)" (mapcar #'car collection)))
+                   "Gemini CLI (unavailable)")))
+        (should-error (crs-chat-select-agent) :type 'user-error))
+      (should (equal crs--chat-backend "claude")))))
+
+(ert-deftest crs-test-chat-select-agent-forks-a-started-session ()
+  "Picking another agent in a started session forks it to that agent, when asked to."
+  (crs-test--with-chat
+      `(("RPCHandler.ForkChat" . ((okay . t) (chat . ,(crs-test--chat 'id "chat-2" 'backend "gemini"
+                                                                         'model "" 'forked_from "chat-1"))))
+        ("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions))))
+    (setq crs-chat-backends crs-test--chat-agents
+          crs-chat-agent "claude")
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (setq crs--chat-id "chat-1")
+      (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+      ;; Declined: only new sessions talk to it.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Gemini CLI"))
+                ((symbol-function 'y-or-n-p) (lambda (_prompt) nil)))
+        (crs-chat-select-agent))
+      (should-not (assoc "RPCHandler.ForkChat" calls))
+      (should (equal crs--chat-id "chat-1"))
+      (should (equal crs--chat-backend "gemini"))
+      (should (string-match-p "Claude Code" (crs--chat-header-line)))
+      ;; Accepted: the session is forked to it.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Gemini CLI"))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (prompt)
+                   (should (string-prefix-p "Fork this session to Gemini CLI" prompt))
+                   t)))
+        (crs-chat-select-agent))
+      (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                     "[{\"ChatID\":\"chat-1\",\"Agent\":\"gemini\",\"Model\":\"\"}]"))
+      (should (equal crs--chat-id "chat-2"))
+      (should (string-match-p "Gemini CLI" (crs--chat-header-line)))
+      ;; C-u C-c C-y forks to an agent read the same way.
+      (setq calls nil)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt _collection &rest args)
+                   (should (equal prompt "Fork to agent: "))
+                   (should (equal (nth 4 args) "Gemini CLI"))
+                   "Claude Code (default)")))
+        (crs-chat-fork '(4)))
+      (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                     "[{\"ChatID\":\"chat-2\",\"Agent\":\"claude\",\"Model\":\"\"}]")))))
 
 (ert-deftest crs-test-chat-agent-the-server-doesnt-define ()
   "An agent the server's config names but doesn't define says so, and isn't sent to."
@@ -2910,7 +3016,7 @@ the transcript, so the transcript's `read-only' must not rely on it."
       (should (equal (mapcar #'car calls) '("RPCHandler.StartChat")))
       (should (equal (json-encode (cdar calls))
                      (concat "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,"
-                             "\"Model\":\"\","
+                             "\"Agent\":\"claude\",\"Model\":\"\","
                              "\"Message\":\"What does greet do?\"}]")))
       (should (equal crs--chat-id "chat-1"))
       (should (equal (crs--chat-input) ""))
@@ -3088,7 +3194,7 @@ the transcript, so the transcript's `read-only' must not rely on it."
                    "Opus")))
         (crs-chat-select-model))
       (should (equal crs--chat-model "opus"))
-      (should (equal crs--chat-last-choice '("claude" . "opus")))
+      (should (equal crs--chat-last-models '(("claude" . "opus"))))
       (should (string-match-p "Claude Code · Opus" (crs--chat-header-line)))
       (goto-char (point-max))
       (insert "Hi")
@@ -3120,6 +3226,7 @@ the transcript, so the transcript's `read-only' must not rely on it."
   (dolist (binding '(("C-c C-c" . crs-chat-send) ("C-c RET" . crs-chat-send)
                      ("C-c C-k" . crs-chat-stop) ("C-c C-n" . crs-chat-new)
                      ("C-c C-w" . crs-chat-switch) ("C-c C-e" . crs-chat-select-model)
+                     ("C-c C-a" . crs-chat-select-agent)
                      ("C-c C-y" . crs-chat-fork) ("C-c C-t" . crs-chat-rename)
                      ("C-c C-v" . crs-chat-sessions) ("C-c {" . crs-chat-previous-session)
                      ("C-c }" . crs-chat-next-session)
@@ -3134,12 +3241,12 @@ the transcript, so the transcript's `read-only' must not rely on it."
     (should (eq (lookup-key crs-chat-sessions-mode-map (kbd (car binding))) (cdr binding)))))
 
 (defconst crs-test--chat-sessions
-  [((id . "chat-2") (title . "Fork: What does greet do?") (forked_from . "chat-1")
+  [((id . "chat-2") (backend . "gemini") (title . "Fork: What does greet do?") (forked_from . "chat-1")
     (status . "running") (turns . 1) (preview . "Reading it again")
     (created_at . "2026-11-19T12:00:00Z") (updated_at . "2026-11-19T12:05:00Z"))
    ((id . "chat-0") (title . "Older") (turns . 3) (preview . "Long ago")
     (created_at . "2026-11-18T09:00:00Z") (updated_at . "2026-11-19T11:00:00Z"))
-   ((id . "chat-1") (title . "What does greet do?") (turns . 1) (preview . "It greets.")
+   ((id . "chat-1") (backend . "claude") (title . "What does greet do?") (turns . 1) (preview . "It greets.")
     (created_at . "2026-11-19T10:00:00Z") (updated_at . "2026-11-19T10:01:00Z"))]
   "ListChats' chats for acme/widgets #42, the most recently active first.
 By age: chat-0, chat-1, then chat-2, a fork of chat-1.")
@@ -3211,7 +3318,7 @@ By age: chat-0, chat-1, then chat-2, a fork of chat-1.")
         (setq calls nil)
         (crs-chat-fork)
         (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
-                       "[{\"ChatID\":\"chat-1\",\"Model\":\"\"}]"))
+                       "[{\"ChatID\":\"chat-1\",\"Agent\":\"\",\"Model\":\"\"}]"))
         (should (equal crs--chat-id "chat-2"))
         (should (string-suffix-p "> *Forked from “What does greet do?”.*\n\n" (crs-test--chat-text)))
         ;; The new session counts among the PR's, which are listed again.
@@ -3273,6 +3380,10 @@ By age: chat-0, chat-1, then chat-2, a fork of chat-1.")
                                 (aref (cadr (assoc "chat-2" tabulated-list-entries)) 0))
                                " ●"))
                 (should (equal (aref (cadr (assoc "chat-0" tabulated-list-entries)) 2) "3"))
+                ;; Each names its agent; one the server doesn't list, by its ID.
+                (should (equal (aref (cadr (assoc "chat-1" tabulated-list-entries)) 3) "Claude Code"))
+                (should (equal (aref (cadr (assoc "chat-2" tabulated-list-entries)) 3) "gemini"))
+                (should (equal (aref (cadr (assoc "chat-0" tabulated-list-entries)) 3) ""))
                 (should (string-match-p "Older" (buffer-string)))
                 (should (string-match-p "Long ago" (buffer-string)))
                 ;; RET opens the session on the line in the chat, in this window.
@@ -3292,7 +3403,7 @@ By age: chat-0, chat-1, then chat-2, a fork of chat-1.")
                              "[{\"ChatID\":\"chat-0\",\"Title\":\"Renamed\"}]"))
               (crs-chat-sessions-fork)
               (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
-                             "[{\"ChatID\":\"chat-0\",\"Model\":\"\"}]"))
+                             "[{\"ChatID\":\"chat-0\",\"Agent\":\"\",\"Model\":\"\"}]"))
               (should (eq (window-buffer window) chat))
               (should (equal (buffer-local-value 'crs--chat-id chat) "chat-3"))
               ;; A running session can't be forked.

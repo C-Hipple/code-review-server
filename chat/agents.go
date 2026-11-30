@@ -63,21 +63,21 @@ type Source interface {
 	// them. A chat carries on with the agent it started with while that agent
 	// is still listed.
 	Backends() []Backend
-	// Default is the ID of the agent new chats talk to; empty means the first
-	// available one.
+	// Default is the ID of the agent new chats talk to when they name none;
+	// empty means the first available one.
 	Default() string
 }
 
-// Fixed is a Source of a fixed list of backends, whose new chats talk to the
-// first available one.
+// Fixed is a Source of a fixed list of backends, whose default is the first
+// available one.
 type Fixed []Backend
 
 func (f Fixed) Backends() []Backend { return f }
 func (f Fixed) Default() string     { return "" }
 
 // ConfigSource is the agents the server's config defines: the built-in Claude
-// Code and Antigravity ones and each [Chat.Agents] table, new chats talking
-// to [Chat] Agent.
+// Code and Antigravity ones and each [Chat.Agents] table, [Chat] Agent the
+// default.
 // An agent's Backend is made once per ID and protocol and then kept, since
 // one may hold a running agent between turns; it reads its settings from
 // config on every use.

@@ -811,19 +811,23 @@ since whatever was sent meanwhile is lost.
 
 A round chat button sits in the review's bottom-left corner (above the bottom bar
 on mobile). Resting the pointer on it opens a chat panel above it: a conversation
-with a local coding agent about the PR — the one the server's config picks (Claude
-Code, Antigravity, or any ACP agent), run by the server (see [Review chat](protocol.md#review-chat)). The panel closes when the pointer leaves
+with a local coding agent about the PR — the server config's default (Claude
+Code, say) or any other agent it defines (Antigravity, any ACP agent), run by the
+server (see [Review chat](protocol.md#review-chat)). The panel closes when the pointer leaves
 unless the reviewer is working in it: focus inside it, a message half written, or
 pinned open (📌, or clicking the button, which also focuses the message box). Escape
 or × closes it. On a touch screen the button toggles it.
 
-- **Starting**: a new chat names the agent the server's config picks
-  (`ListChatBackends`' `agent`) — there is no agent to choose here — and offers its
-  models when it has more than its default, the one picked remembered per browser;
-  an unavailable agent says why and can't be written to. The first message (Enter sends, Shift+Enter is a newline)
-  calls `StartChat`; the server sends the agent that we're reviewing the PR, the
-  message, then the PR's description and diff, and the message shows a 📎 line
-  saying so.
+- **Starting**: a new chat starts with the server config's default agent
+  (`ListChatBackends`' `agent`). When the server defines more than one, an **Agent**
+  select offers them all, the default marked *(default)* and one that can't run
+  *(unavailable)* — picking that one says why, and it can't be written to. The pick
+  holds for the new sessions started while the PR is open; the next PR starts at the
+  default again. The agent's models are offered when it has more than its default,
+  the one picked remembered per browser and per agent. The first message (Enter
+  sends, Shift+Enter is a newline) calls `StartChat` with the agent and model; the
+  server sends the agent that we're reviewing the PR, the message, then the PR's
+  description and diff, and the message shows a 📎 line saying so.
 - **Following**: nothing is polled. The panel reads `GetChat` on each
   [`Server.ChatChanged`](protocol.md#serverchatchanged) for the PR (and when the event
   stream reconnects), with the same ticketing as the AI reports so a slow reply
@@ -836,7 +840,7 @@ or × closes it. On a touch screen the button toggles it.
 - **Sessions**: a PR can hold several chats, each a context of its own. The header
   names the open session and counts the PR's; clicking it lists them in place of
   the conversation (`SessionList`), the most recently active first, each with its
-  title, how many turns it had, when it was last active, its model and cost, a line
+  title, how many turns it had, when it was last active, its agent, model and cost, a line
   of its last reply, a pulsing dot while its agent answers and a *fork* tag for a
   fork. A row opens that session; **Rename** retitles it in place (Enter saves,
   Escape cancels; `RenameChat`) and **Delete** removes it (`DeleteChat`). Escape
@@ -846,6 +850,13 @@ or × closes it. On a touch screen the button toggles it.
   and the next message opens a fresh conversation that gets them and the PR's
   latest diff. A session whose PR has new commits since it attached the diff says
   so, with buttons to fork it or start a new one.
+- **Switching agents**: a session keeps the agent it started with, which the line
+  above the conversation names. **Continue with…**, beside it when another agent
+  can run, carries the session over to one: a fork (`ForkChat` with that `Agent`)
+  whose next message opens a conversation with the new agent, which gets the
+  session's messages and the PR's latest diff (with the model last picked for it).
+  The notice it opens with names the agent it came from, and new sessions talk to
+  the new agent from then on.
 
 ## 4. Protocol methods used — and not used
 

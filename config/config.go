@@ -359,19 +359,20 @@ func (s GitHubAPISettings) Routes() map[string]string {
 	}
 }
 
-// ChatSettings is the [Chat] table: which agent the review chat talks to (see
-// the chat package), and how each agent is run. The agent is the config's
-// choice, not a client's: every new chat talks to Agent. Each agent has a
+// ChatSettings is the [Chat] table: which agents the review chat can talk to
+// (see the chat package), how each is run, and which is the default: a new
+// chat talks to the agent its client names, else to Agent. Each agent has a
 // table of its own — the built-in Claude Code one [Chat.Claude] and
 // Antigravity one [Chat.Antigravity], any other [Chat.Agents.<id>] — so a new
 // one adds a table rather than reshaping the old ones. Nothing needs setting:
 // Claude Code is offered as is when `claude` is on PATH, Antigravity when
 // `agy` is.
 type ChatSettings struct {
-	// Agent is the ID of the agent new chats talk to: ChatBackendClaude,
-	// ChatBackendAntigravity or a key of Agents. Empty means
-	// ChatBackendClaude. Chats started with another agent carry on with it
-	// while it is still defined.
+	// Agent is the ID of the default agent, the one a new chat talks to when
+	// its client names none (and the one clients preselect):
+	// ChatBackendClaude, ChatBackendAntigravity or a key of Agents. Empty
+	// means ChatBackendClaude. Chats started with another agent carry on with
+	// it while it is still defined.
 	Agent string `toml:"Agent,omitempty"`
 	// Claude is [Chat.Claude]: the local Claude Code CLI, run headless.
 	Claude ChatBackendSettings `toml:"Claude,omitempty"`
@@ -485,8 +486,8 @@ func (c Config) ChatBackend(id string) ChatBackendSettings {
 	return s
 }
 
-// ChatAgent is the ID of the agent new chats talk to: [Chat] Agent, else
-// ChatBackendClaude.
+// ChatAgent is the ID of the default chat agent, the one new chats talk to
+// when their client names none: [Chat] Agent, else ChatBackendClaude.
 func (c Config) ChatAgent() string {
 	if id := strings.TrimSpace(c.Chat.Agent); id != "" {
 		return id

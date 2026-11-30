@@ -1,16 +1,22 @@
 import { describe, expect, test } from 'bun:test';
 import {
     agentBackend,
+    agentLabel,
+    agentOptions,
     anySessionRunning,
     attachedLabel,
     chatIsStale,
     elapsedLabel,
+    findAgent,
     formatCost,
     isSendKey,
+    loadChatModel,
     modelLabel,
+    otherAgents,
     parseChatChanged,
     pickModel,
     relativeTime,
+    saveChatModel,
     sessionDetail,
     shouldCloseOnLeave,
     type Chat,
@@ -35,6 +41,13 @@ const codex: ChatBackendInfo = {
     name: 'Codex',
     available: false,
     reason: 'not installed',
+    models: [{ id: '', name: 'Default' }],
+    default_model: '',
+};
+const hermes: ChatBackendInfo = {
+    id: 'hermes',
+    name: 'Hermes',
+    available: true,
     models: [{ id: '', name: 'Default' }],
     default_model: '',
 };
@@ -83,6 +96,67 @@ describe('agentBackend and pickModel', () => {
         expect(pickModel(claude, 'gpt')).toBe('sonnet');
         expect(pickModel(claude, null)).toBe('sonnet');
         expect(pickModel(null, 'opus')).toBe('');
+    });
+
+    test('find the agent picked, else the default', () => {
+        const agents = { backends: [codex, claude, hermes], agent: 'claude' };
+        expect(findAgent(agents, 'hermes')?.id).toBe('hermes');
+        expect(findAgent(agents, 'codex')?.id).toBe('codex');
+        expect(findAgent(agents, 'gone')?.id).toBe('claude');
+        expect(findAgent(agents, '')?.id).toBe('claude');
+        expect(findAgent(agents, null)?.id).toBe('claude');
+    });
+
+    test('offer every agent, the default and the unavailable marked', () => {
+        expect(agentOptions({ backends: [claude, codex, hermes], agent: 'claude' })).toEqual([
+            { id: 'claude', label: 'Claude Code (default)', available: true },
+            { id: 'codex', label: 'Codex (unavailable)', available: false },
+            { id: 'hermes', label: 'Hermes', available: true },
+        ]);
+        // A lone agent needs no marking as the default.
+        expect(agentOptions({ backends: [claude], agent: 'claude' })[0].label).toBe('Claude Code');
+        // An older server names no default: its first available one is.
+        expect(agentOptions({ backends: [codex, hermes], agent: '' })[1].label).toBe(
+            'Hermes (default)'
+        );
+    });
+
+    test('carry a session over only to another agent that can run', () => {
+        expect(otherAgents([claude, codex, hermes], 'claude').map(b => b.id)).toEqual(['hermes']);
+        expect(otherAgents([claude, codex, hermes], 'hermes').map(b => b.id)).toEqual(['claude']);
+        expect(otherAgents([claude], 'claude')).toEqual([]);
+        expect(otherAgents(null, 'claude')).toEqual([]);
+    });
+
+    test('name an agent, or by its ID when the server no longer lists it', () => {
+        expect(agentLabel([claude, hermes], 'hermes')).toBe('Hermes');
+        expect(agentLabel([claude], 'gone')).toBe('gone');
+        expect(agentLabel(null, 'claude')).toBe('claude');
+    });
+
+    test('remember the model per agent, falling back to the one last chosen for any', () => {
+        const store = new Map<string, string>();
+        const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            value: {
+                getItem: (k: string) => store.get(k) ?? null,
+                setItem: (k: string, v: string) => void store.set(k, v),
+            },
+        });
+        try {
+            expect(loadChatModel('claude')).toBeNull();
+            store.set('crs.chat.model', 'opus'); // what an older page remembered
+            expect(loadChatModel('claude')).toBe('opus');
+            saveChatModel('hermes', 'nous-4');
+            saveChatModel('claude', 'sonnet');
+            expect(loadChatModel('hermes')).toBe('nous-4');
+            expect(loadChatModel('claude')).toBe('sonnet');
+            expect(loadChatModel('gemini')).toBe('opus');
+        } finally {
+            if (original) Object.defineProperty(globalThis, 'localStorage', original);
+            else delete (globalThis as { localStorage?: unknown }).localStorage;
+        }
     });
 
     test('label a model by the backend’s name for it', () => {
@@ -180,13 +254,22 @@ describe('sessions', () => {
     });
 
     test('what a session list says about one', () => {
-        expect(sessionDetail(session, [claude], now)).toBe('3 turns · 5m ago · Opus · $0.04');
-        expect(sessionDetail({ ...session, turns: 1, cost_usd: 0, model: '' }, [claude], now)).toBe(
-            '1 turn · 5m ago · Default'
+        expect(sessionDetail(session, [claude], now)).toBe(
+            '3 turns · 5m ago · Claude Code · Opus · $0.04'
         );
+        expect(sessionDetail({ ...session, turns: 1, cost_usd: 0, model: '' }, [claude], now)).toBe(
+            '1 turn · 5m ago · Claude Code · Default'
+        );
+        expect(
+            sessionDetail(
+                { ...session, backend: 'hermes', model: '', cost_usd: 0 },
+                [claude, hermes],
+                now
+            )
+        ).toBe('3 turns · 5m ago · Hermes · Default');
         // An older server that doesn't count turns, and an agent no longer offered.
         expect(sessionDetail({ ...session, turns: undefined, backend: 'gone' }, null, now)).toBe(
-            '0 turns · 5m ago · opus · $0.04'
+            '0 turns · 5m ago · gone · opus · $0.04'
         );
     });
 

@@ -3,9 +3,10 @@ import { expect, openReview, test } from './harness/test';
 
 // The review chat: a floating button in the bottom-left corner that opens a
 // chat with a local agent when hovered. The fake backend offers one agent
-// (a stand-in for Claude Code) whose turns run in the background: the reply
-// is drafted, it reads pr.diff, then the reply lands, each step announced
-// with a Server.ChatChanged. backend.holdRuns keeps a turn short of its reply.
+// (a stand-in for Claude Code), and Hermes beside it on backend.setChatAgents;
+// turns run in the background: the reply is drafted, it reads pr.diff, then
+// the reply lands, each step announced with a Server.ChatChanged.
+// backend.holdRuns keeps a turn short of its reply.
 
 const chatButton = (page: Page) =>
     page.getByRole('button', { name: 'Chat with an agent about this PR' });
@@ -62,9 +63,9 @@ test.describe('Review chat', () => {
         await openReview(page);
         await hoverOpen(page);
         const dialog = panel(page);
-        // The server's config picks the agent; the page only names it.
+        // The server's only agent: named, with nothing to pick.
         await expect(dialog.locator('.crs-chat-agent')).toHaveText('Claude Code');
-        await expect(dialog.getByRole('combobox', { name: 'Agent' })).toHaveCount(0);
+        await expect(dialog.getByRole('combobox', { name: 'Agent', exact: true })).toHaveCount(0);
         await dialog.getByRole('combobox', { name: 'Model' }).selectOption({ label: 'Opus' });
 
         await backend.holdRuns(true);
@@ -77,6 +78,7 @@ test.describe('Review chat', () => {
                 Owner: 'acme',
                 Repo: 'widgets',
                 Number: 42,
+                Agent: 'claude',
                 Model: 'opus',
                 Message: 'Is the greeting exported on purpose?',
             },
@@ -170,7 +172,7 @@ test.describe('Review chat', () => {
         // A fork carries the conversation into a new session, which the next message starts.
         await dialog.getByRole('button', { name: 'Fork session' }).click();
         expect((await backend.calls('ForkChat')).map(c => c.params)).toEqual([
-            { ChatID: 'chat-1', Model: '' },
+            { ChatID: 'chat-1', Agent: '', Model: '' },
         ]);
         await expect(sessions).toContainText('Fork: First thread');
         await expect(dialog).toContainText('Forked from “First thread”');
@@ -205,6 +207,68 @@ test.describe('Review chat', () => {
         await expect(list).toHaveCount(0);
         await expect(dialog).toBeVisible();
         await expect(dialog).toContainText('to: Carry on');
+    });
+
+    test('talks to the agent picked, and carries a session over to another', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setChatAgents(['claude', 'hermes']);
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const agent = dialog.getByRole('combobox', { name: 'Agent', exact: true });
+
+        // The server's default is preselected; another can be picked.
+        await expect(agent.locator('option:checked')).toHaveText('Claude Code (default)');
+        await expect(dialog.getByRole('combobox', { name: 'Model' })).toBeVisible();
+        await agent.selectOption({ label: 'Hermes' });
+        await expect(dialog).toContainText('Ask Hermes about this PR');
+        // Hermes offers only its default model.
+        await expect(dialog.getByRole('combobox', { name: 'Model' })).toHaveCount(0);
+
+        await messageBox(page).fill('Hello Hermes');
+        await messageBox(page).press('Enter');
+        expect((await backend.calls('StartChat')).map(c => c.params)).toEqual([
+            {
+                Owner: 'acme',
+                Repo: 'widgets',
+                Number: 42,
+                Agent: 'hermes',
+                Model: '',
+                Message: 'Hello Hermes',
+            },
+        ]);
+        await expect(dialog).toContainText('to: Hello Hermes');
+        await expect(dialog).toContainText('Hermes · Default');
+        // The session keeps its agent: it is named, not picked.
+        await expect(agent).toHaveCount(0);
+
+        // Carried over to Claude Code: a fork whose next message goes there.
+        await dialog
+            .getByRole('combobox', { name: 'Continue with another agent' })
+            .selectOption({ label: 'Claude Code' });
+        expect((await backend.calls('ForkChat')).map(c => c.params)).toEqual([
+            { ChatID: 'chat-1', Agent: 'claude', Model: '' },
+        ]);
+        await expect(dialog).toContainText(
+            'Forked from “Hello Hermes”, a conversation with Hermes.'
+        );
+        await expect(dialog).toContainText('Claude Code · Default');
+        await messageBox(page).fill('Over to you');
+        await messageBox(page).press('Enter');
+        await expect(dialog).toContainText('to: Over to you');
+
+        // The list names each session's agent.
+        await dialog.getByRole('button', { name: 'Sessions' }).click();
+        const list = sessionList(page);
+        await expect(list.locator('.crs-chat-session')).toHaveCount(2);
+        await expect(list.locator('.crs-chat-session').first()).toContainText('Claude Code');
+        await expect(list.locator('.crs-chat-session').last()).toContainText('Hermes');
+
+        // A new session starts with the agent last picked.
+        await list.getByRole('button', { name: '+ New session' }).click();
+        await expect(agent.locator('option:checked')).toHaveText('Claude Code (default)');
     });
 
     test('stops the agent', async ({ page, backend }) => {

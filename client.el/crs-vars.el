@@ -392,7 +392,7 @@ a whole number of lines."
 
 (make-obsolete-variable
  'crs-chat-backend
- "the server's config picks the chat agent: [Chat] Agent in codereviewserver.toml."
+ "the server's config names the default chat agent ([Chat] Agent in codereviewserver.toml); `crs-chat-select-agent' picks another for a chat buffer."
  "2026-11")
 
 (defcustom crs-chat-model nil
@@ -406,19 +406,20 @@ Nil, or a model the agent doesn't offer, takes the agent's default."
   "The chat agents the server offers, as ListChatBackends lists them.
 A vector of alists with `id', `name', `available', `reason', `models'
 and `default_model'; empty when the server offers none, nil until
-fetched.  Chats started before the config changed agent may talk to
-any of them; new ones talk to `crs-chat-agent'.")
+fetched.  A new chat talks to `crs-chat-agent' unless its buffer picks
+another (`crs-chat-select-agent').")
 
 (defvar crs-chat-agent nil
-  "ID of the agent new chats talk to, as ListChatBackends names it.
-The server's config picks it ([Chat] Agent), not the client.  Nil until
-fetched, or from a server that doesn't say, whose first available agent
-new chats then talk to.")
+  "ID of the default chat agent, as ListChatBackends names it.
+The server's config names it ([Chat] Agent); a chat buffer starts with
+it, and `crs-chat-select-agent' picks another.  Nil until fetched, or
+from a server that doesn't say, whose first available agent is then
+the default.")
 
-(defvar crs--chat-last-choice nil
-  "The (AGENT . MODEL) last chosen with `crs-chat-select-model'.
-New chat buffers whose agent is AGENT start with MODEL, ahead of
-`crs-chat-model'.")
+(defvar crs--chat-last-models nil
+  "The models last chosen with `crs-chat-select-model', by agent.
+An alist of (AGENT . MODEL): a new chat with AGENT starts with MODEL,
+ahead of `crs-chat-model'.")
 
 (defvar crs--chat-tickets 0
   "Counter for the chat requests whose replies carry a chat.
@@ -442,7 +443,13 @@ It only redraws, to keep the elapsed time current; it sends nothing.")
 (defvar-local crs--chat nil
   "The chat the buffer shows, as GetChat last returned it.")
 (defvar-local crs--chat-backend nil
-  "ID of the agent the buffer's next new chat talks to: the server's.")
+  "ID of the agent the buffer's next new chat talks to.
+The server's default (`crs-chat-agent') unless `crs--chat-backend-picked'.")
+(defvar-local crs--chat-backend-picked nil
+  "Non-nil when `crs--chat-backend' was picked with `crs-chat-select-agent'.
+A picked agent outlasts the agents being read again (a new server, a
+changed config) while they still list it; otherwise the buffer follows
+the server's default.")
 (defvar-local crs--chat-model nil
   "ID of the model the buffer's next new chat asks for; \"\" for the default.")
 (defvar-local crs--chat-shown 0

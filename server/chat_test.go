@@ -13,16 +13,27 @@ import (
 
 // stubChatBackend answers every turn with a fixed reply, after a read of the
 // diff, and records what it was asked. With hold set, a turn waits for a
-// value on it before answering.
+// value on it before answering. Its ID is "stub" unless id says another.
 type stubChatBackend struct {
+	id    string
 	mu    sync.Mutex
 	turns []chat.Turn
 	hold  chan struct{}
 }
 
-func (b *stubChatBackend) ID() string { return "stub" }
+func (b *stubChatBackend) ID() string {
+	if b.id != "" {
+		return b.id
+	}
+	return "stub"
+}
+
 func (b *stubChatBackend) Info() chat.BackendInfo {
-	return chat.BackendInfo{ID: "stub", Name: "Stub agent", Available: true,
+	name := "Stub agent"
+	if b.id != "" {
+		name = "Stub " + b.id
+	}
+	return chat.BackendInfo{ID: b.ID(), Name: name, Available: true,
 		Models: []chat.Model{{ID: "", Name: "Default"}, {ID: "big", Name: "Big"}}}
 }
 
@@ -50,11 +61,11 @@ func (b *stubChatBackend) recorded() []chat.Turn {
 	return append([]chat.Turn(nil), b.turns...)
 }
 
-// useChatBackend swaps the chat manager the RPCs use for one running backend
-// for the rest of the test.
-func useChatBackend(t *testing.T, b chat.Backend) {
+// useChatBackend swaps the chat manager the RPCs use for one running the
+// given backends, the first the default, for the rest of the test.
+func useChatBackend(t *testing.T, b ...chat.Backend) {
 	t.Helper()
-	m := newChatManager(chat.Fixed{b})
+	m := newChatManager(chat.Fixed(b))
 	m.OnChange = notifyChatChanged
 	orig := chatManager
 	chatManager = m
@@ -353,6 +364,76 @@ func TestChatSessionRPCs(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), `there is no chat "nope"`) {
 			t.Errorf("a missing chat = %v", err)
 		}
+	}
+}
+
+func TestChatRPCsTalkToTheAgentAskedFor(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	stub, other := &stubChatBackend{}, &stubChatBackend{id: "other"}
+	useChatBackend(t, stub, other)
+	out := subscribedNotifier(t)
+	h := &RPCHandler{}
+
+	var backends ListChatBackendsReply
+	if err := h.ListChatBackends(&ListChatBackendsArgs{}, &backends); err != nil {
+		t.Fatal(err)
+	}
+	if len(backends.Backends) != 2 || backends.Agent != "stub" {
+		t.Fatalf("backends = %+v", backends)
+	}
+
+	var started ChatReply
+	if err := h.StartChat(&StartChatArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber, Agent: "other",
+		Message: "What does the new field do?"}, &started); err != nil || !started.Okay {
+		t.Fatalf("StartChat = %+v, %v", started, err)
+	}
+	if started.Chat.Backend != "other" {
+		t.Errorf("a chat asking for other talks to %q", started.Chat.Backend)
+	}
+	untilIdle(t, out, started.Chat.ID)
+	if len(stub.recorded()) != 0 || len(other.recorded()) != 1 {
+		t.Errorf("turns: stub %d, other %d", len(stub.recorded()), len(other.recorded()))
+	}
+
+	// A fork can carry the conversation back to the default agent.
+	var forked ChatReply
+	if err := h.ForkChat(&ForkChatArgs{ChatID: started.Chat.ID, Agent: "stub", Model: "big"}, &forked); err != nil || !forked.Okay {
+		t.Fatalf("ForkChat = %+v, %v", forked, err)
+	}
+	if forked.Chat.Backend != "stub" || forked.Chat.Model != "big" ||
+		!strings.Contains(forked.Chat.Messages[len(forked.Chat.Messages)-1].Content, "a conversation with Stub other") {
+		t.Errorf("the fork = %+v", forked.Chat)
+	}
+	untilIdle(t, out, forked.Chat.ID)
+	var sent ChatReply
+	if err := h.SendChatMessage(&SendChatMessageArgs{ChatID: forked.Chat.ID, Message: "Again?"}, &sent); err != nil || !sent.Okay {
+		t.Fatalf("SendChatMessage = %+v, %v", sent, err)
+	}
+	untilIdle(t, out, forked.Chat.ID)
+	if turns := stub.recorded(); len(turns) != 1 || turns[0].Resume ||
+		!strings.Contains(turns[0].Prompt, "**Reviewer:** What does the new field do?") {
+		t.Errorf("the default agent's first turn should carry the conversation: %+v", turns)
+	}
+
+	// An agent the server doesn't have is refused, and makes no chat.
+	var refused ChatReply
+	if err := h.StartChat(&StartChatArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber, Agent: "codex", Message: "hi"}, &refused); err != nil {
+		t.Fatal(err)
+	}
+	if refused.Okay || refused.Chat != nil || !strings.Contains(refused.Message, `"codex"`) {
+		t.Errorf("StartChat with an unknown agent = %+v", refused)
+	}
+	var refusedFork ChatReply
+	if err := h.ForkChat(&ForkChatArgs{ChatID: started.Chat.ID, Agent: "codex"}, &refusedFork); err != nil {
+		t.Fatal(err)
+	}
+	if refusedFork.Okay || !strings.Contains(refusedFork.Message, `"codex"`) {
+		t.Errorf("ForkChat to an unknown agent = %+v", refusedFork)
+	}
+	var list ListChatsReply
+	if err := h.ListChats(&ListChatsArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber}, &list); err != nil || len(list.Chats) != 2 {
+		t.Errorf("ListChats = %+v, %v", list.Chats, err)
 	}
 }
 

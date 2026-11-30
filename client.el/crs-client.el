@@ -265,16 +265,16 @@
     "q" #'quit-window)
   ;; comment-edit-mode
   (evil-define-key 'normal comment-edit-mode-map
-    "C-c C-c" #'crs-submit-comment
-    "C-c C-k" #'crs-abort-comment
-    ", c" #'crs-submit-comment
-    ", k" #'crs-abort-comment)
+    (kbd "C-c C-c") #'crs-submit-comment
+    (kbd "C-c C-k") #'crs-abort-comment
+    (kbd ", c") #'crs-submit-comment
+    (kbd ", k") #'crs-abort-comment)
   (evil-define-key 'insert comment-edit-mode-map
-    "C-c C-c" #'crs-submit-comment
-    "C-c C-k" #'crs-abort-comment)
+    (kbd "C-c C-c") #'crs-submit-comment
+    (kbd "C-c C-k") #'crs-abort-comment)
   (evil-define-key 'visual comment-edit-mode-map
-    "C-c C-c" #'crs-submit-comment
-    "C-c C-k" #'crs-abort-comment)
+    (kbd "C-c C-c") #'crs-submit-comment
+    (kbd "C-c C-k") #'crs-abort-comment)
   ;; crs-plugin-output-mode
   (evil-define-key 'normal crs-plugin-output-mode-map
     "r" #'crs-refresh-plugin-output
@@ -298,18 +298,18 @@
   (evil-define-key 'normal crs-chat-mode-map
     (kbd "C-c C-c") #'crs-chat-send
     (kbd "C-c C-k") #'crs-chat-stop
-    ", c" #'crs-chat-send
-    ", k" #'crs-chat-stop
-    ", n" #'crs-chat-new
-    ", f" #'crs-chat-fork
-    ", t" #'crs-chat-rename
-    ", w" #'crs-chat-switch
-    ", s" #'crs-chat-sessions
-    ", [" #'crs-chat-previous-session
-    ", ]" #'crs-chat-next-session
-    ", e" #'crs-chat-select-model
-    ", r" #'crs-chat-refresh
-    ", d" #'crs-chat-delete
+    (kbd ", c") #'crs-chat-send
+    (kbd ", k") #'crs-chat-stop
+    (kbd ", n") #'crs-chat-new
+    (kbd ", f") #'crs-chat-fork
+    (kbd ", t") #'crs-chat-rename
+    (kbd ", w") #'crs-chat-switch
+    (kbd ", s") #'crs-chat-sessions
+    (kbd ", [") #'crs-chat-previous-session
+    (kbd ", ]") #'crs-chat-next-session
+    (kbd ", e") #'crs-chat-select-model
+    (kbd ", r") #'crs-chat-refresh
+    (kbd ", d") #'crs-chat-delete
     "q" #'crs-chat-quit)
   (evil-define-key 'insert crs-chat-mode-map
     (kbd "C-c C-c") #'crs-chat-send

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { Chat, ChatBackendInfo, ChatSummary } from './chat_utils';
+import type { Chat, ChatBackendInfo, ChatSummary, PendingImage } from './chat_utils';
 import ChatWidget, { ChatPanel, SessionList } from './components/ChatWidget';
 import type { ChatState } from './hooks/useChat';
 
@@ -85,12 +85,21 @@ function state(fields: Partial<ChatState> = {}): ChatState {
     };
 }
 
-function panel(fields: Partial<ChatState> = {}, input = '') {
+function panel(
+    fields: Partial<ChatState> = {},
+    input = '',
+    images: PendingImage[] = [],
+    attachError: string | null = null
+) {
     return renderToStaticMarkup(
         <ChatPanel
             state={state(fields)}
             input={input}
             onInput={() => {}}
+            images={images}
+            onAttach={() => {}}
+            onRemoveImage={() => {}}
+            attachError={attachError}
             onSubmit={() => {}}
             pinned={false}
             onTogglePin={() => {}}
@@ -118,6 +127,65 @@ describe('ChatWidget', () => {
 });
 
 describe('ChatPanel', () => {
+    test('offers to attach images, and shows the ones waiting to be sent', () => {
+        const html = panel();
+        expect(html).toContain('aria-label="Attach images"');
+        expect(html).toContain('type="file"');
+        expect(html).toContain('accept="image/png,image/jpeg,image/gif,image/webp"');
+        expect(html).not.toContain('crs-chat-pending');
+
+        const file = new Blob([new Uint8Array(2048)], { type: 'image/png' });
+        const waiting = panel({}, '', [
+            { id: '1', name: 'shot.png', file, url: 'blob:one' },
+            { id: '2', name: '', file, url: 'blob:two' },
+        ]);
+        expect(waiting).toContain('aria-label="Images to send"');
+        expect(waiting).toContain('src="blob:one" alt="shot.png" title="shot.png · 2 KB"');
+        expect(waiting).toContain('alt="Image 2"');
+        expect(waiting).toContain('aria-label="Remove shot.png"');
+        // Images alone are a message to send.
+        expect(waiting).not.toMatch(/<button type="submit" class="crs-chat-send" disabled=""/);
+    });
+
+    test('says why an image wasn’t attached', () => {
+        const html = panel({}, '', [], "logo.svg isn't a PNG, JPEG, GIF or WebP image.");
+        expect(html).toContain('role="alert"');
+        expect(html).toContain('logo.svg isn&#x27;t a PNG, JPEG, GIF or WebP image.');
+    });
+
+    test('a message shows the images it attached', () => {
+        const withImages: Chat = {
+            ...chat,
+            messages: [
+                {
+                    id: 1,
+                    role: 'user',
+                    content: 'What is wrong here?',
+                    created_at: '',
+                    images: [
+                        {
+                            file: 'images/0123456789abcdef.png',
+                            name: 'login.png',
+                            mime_type: 'image/png',
+                            size: 4096,
+                        },
+                        { file: 'images/fedcba9876543210.jpg', mime_type: 'image/jpeg', size: 10 },
+                    ],
+                },
+                { id: 2, role: 'user', content: '', created_at: '', images: [] },
+            ],
+        };
+        const html = panel({ chat: withImages });
+        expect(html).toContain(
+            'href="/api/chat-image?chat=c1&amp;file=images%2F0123456789abcdef.png"'
+        );
+        expect(html).toContain('alt="login.png"');
+        expect(html).toContain('title="login.png · 4 KB"');
+        expect(html).toContain('alt="Image 2"');
+        // A message of images alone draws no empty text.
+        expect(html.match(/crs-chat-user-text/g)).toHaveLength(1);
+    });
+
     test('a new chat names the agent, offers its models, and says what goes with the message', () => {
         const html = panel();
         // The server's only agent: it is named, with nothing to pick.

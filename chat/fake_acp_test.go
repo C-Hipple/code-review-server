@@ -20,7 +20,7 @@ import (
 // the CRS_FAKE_ACP_LOG file, with the process it went to.
 //
 // Its flags say what it offers: load (session/load), resume (session/resume),
-// dirs (additionalDirectories), auth (sign in with the "key" method first),
+// dirs (additionalDirectories), images (prompts carrying images), auth (sign in with the "key" method first),
 // configopts (mode and model as config options rather than modes and models),
 // nomodels (no choice of model at all). antigravity makes it answer as
 // Antigravity's `agy acp` does: initialize names protocol version 2 in version
@@ -45,6 +45,23 @@ const (
 	fakeACPEnv    = "CRS_FAKE_ACP"
 	fakeACPLogEnv = "CRS_FAKE_ACP_LOG"
 )
+
+// sentPrompt is a session/prompt's params as the fake received them.
+type sentPrompt struct {
+	SessionID string      `json:"sessionId"`
+	Prompt    []sentBlock `json:"prompt"`
+}
+
+// sentBlock is one of a prompt's content blocks: text, an image, a link.
+type sentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+	URI      string `json:"uri"`
+	Name     string `json:"name"`
+	Size     int64  `json:"size"`
+}
 
 // fakeACPEntry is one message the fake received.
 type fakeACPEntry struct {
@@ -230,6 +247,9 @@ func (f *fakeACP) handle(raw []byte) {
 		}
 		if f.has("dirs") {
 			session["additionalDirectories"] = map[string]any{}
+		}
+		if f.has("images") {
+			caps["promptCapabilities"] = map[string]any{"image": true}
 		}
 		caps["sessionCapabilities"] = session
 		f.reply(m.ID, map[string]any{

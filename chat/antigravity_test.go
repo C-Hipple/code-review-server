@@ -99,7 +99,7 @@ func TestAntigravityTurnLetsItsOwnToolsThrough(t *testing.T) {
 			} `json:"antigravity"`
 		} `json:"_meta"`
 	}
-	var prompt acpPromptRequest
+	var prompt sentPrompt
 	for _, e := range entries {
 		switch e.method() {
 		case "session/new":

@@ -33,10 +33,17 @@
 ;; reply streams, the text it grew by — and the message being written, point,
 ;; each window's place and the input's undo history are left as they were.
 ;; A window whose point is in the input follows the conversation down.
+;;
+;; A message can attach images, which the agent sees with it: C-c C-i
+;; attaches a file, dropping one on the buffer does too, and C-c C-p (or
+;; `yank', when the clipboard holds an image and no text, or `yank-media')
+;; pastes a screenshot from the clipboard.  They are listed under the line
+;; until the message goes, and the transcript shows each message's.
 
 ;;; Code:
 
 (require 'cl-lib)
+(require 'dnd)
 (require 'parse-time)
 (require 'tabulated-list)
 (require 'crs-vars)
@@ -73,6 +80,10 @@ below the line under it.
   (setq-local font-lock-extra-managed-props
               (remq 'rear-nonsticky font-lock-extra-managed-props))
   (setq-local header-line-format '(:eval (crs--chat-header-line)))
+  ;; Images: pasted with `yank-media', dropped on the buffer.
+  (when (fboundp 'yank-media-handler)
+    (yank-media-handler "image/\\(png\\|jpeg\\|gif\\|webp\\)" #'crs--chat-yank-media-image))
+  (setq-local dnd-protocol-alist (cons '("^file:" . crs--chat-dnd-file) dnd-protocol-alist))
   (visual-line-mode 1))
 
 
@@ -286,9 +297,14 @@ NOW is the time to count to, by default the current time."
           (format "%dm %02ds" (/ seconds 60) (% seconds 60)))))))
 
 (defun crs--chat-keys (command)
-  "The key that runs COMMAND in a chat buffer, as text."
-  (substring-no-properties
-   (substitute-command-keys (format "\\<crs-chat-mode-map>\\[%s]" command))))
+  "The key that runs COMMAND in a chat buffer, as text.
+A control key the terminal sends as another reads as the control key
+it was bound as: C-c C-i, not C-c TAB."
+  (replace-regexp-in-string
+   "\\_<TAB\\_>" "C-i"
+   (substring-no-properties
+    (substitute-command-keys (format "\\<crs-chat-mode-map>\\[%s]" command)))
+   t t))
 
 
 ;;; The transcript
@@ -359,9 +375,12 @@ as code."
       (format (concat "Ask %s about %s/%s #%s.  Your first message goes with the PR's "
                       "description and diff, and %s can read the repository, but not "
                       "change anything.\n\n"
-                      "*%s sends · %s%s picks the model · %s lists the PR's sessions · %s closes*\n\n")
+                      "*%s sends · %s attaches an image, %s pastes one · "
+                      "%s%s picks the model · %s lists the PR's sessions · %s closes*\n\n")
               name crs--chat-owner crs--chat-repo crs--chat-number name
               (crs--chat-keys 'crs-chat-send)
+              (crs--chat-keys 'crs-chat-attach-image)
+              (crs--chat-keys 'crs-chat-paste-image)
               (if others
                   (format "%s picks the agent · " (crs--chat-keys 'crs-chat-select-agent))
                 "")
@@ -392,9 +411,13 @@ new chat: the buffer's intro, or a note that the chat is loading."
             (push "\n" parts)
             (setq in-quote nil))
           (if (equal role "user")
-              (let ((label (crs--chat-attached-label message)))
+              (let ((label (crs--chat-attached-label message))
+                    (images (append (cdr (assq 'images message)) nil)))
                 (setq in-answer nil)
-                (push (concat "# You\n\n" content "\n\n") parts)
+                (push (concat "# You\n\n" (if (string-empty-p content) "" (concat content "\n\n")))
+                      parts)
+                (when images
+                  (push (crs--chat-images-markdown images) parts))
                 (when label
                   (push (format "*%s*\n\n" label) parts)))
             (unless in-answer
@@ -431,6 +454,388 @@ new chat: the buffer's intro, or a note that the chat is loading."
                       (crs--chat-keys 'crs-chat-new))
               parts))
       (apply #'concat (nreverse parts))))))
+
+
+;;; Images
+;;
+;; A message can attach images — a screenshot, say — which the agent sees
+;; with it.  `crs-chat-attach-image' attaches a file, dropping one on the
+;; buffer does too, and `crs-chat-paste-image' pastes the clipboard's: Emacs
+;; reads it itself where it can (as `yank-media' does, which works here
+;; too), and elsewhere runs a program that can (wl-paste, xclip, pngpaste,
+;; osascript).  `yank' pastes one as well, when the clipboard holds an image
+;; and no text.  The images wait, listed under the line, until the message
+;; is sent; the transcript shows the ones each message attached.
+
+(defconst crs--chat-image-types
+  '(("image/png" png "png")
+    ("image/jpeg" jpeg "jpg" "jpeg")
+    ("image/gif" gif "gif")
+    ("image/webp" webp "webp"))
+  "The kinds of image a message can attach: (MIME TYPE EXTENSION...).
+The ones the models read; TYPE is Emacs's image type.")
+
+(defconst crs--chat-max-images 10
+  "The most images a message can attach, as the server has it.")
+(defconst crs--chat-max-image-bytes (* 20 1024 1024)
+  "The biggest image a message can attach, in bytes.")
+(defconst crs--chat-max-images-bytes (* 40 1024 1024)
+  "The most a message's images can come to together, in bytes.")
+
+(defconst crs--chat-text-targets
+  '("UTF8_STRING" "STRING" "TEXT" "COMPOUND_TEXT" "text/plain"
+    "text/plain;charset=utf-8" "public.utf8-plain-text" "NSStringPboardType")
+  "Clipboard targets that mean it holds text, which `yank' pastes.")
+
+(defun crs--chat-unibyte (data)
+  "DATA, a string of bytes, as a unibyte string without text properties."
+  (let ((data (substring-no-properties data)))
+    (if (multibyte-string-p data)
+        (encode-coding-string data 'raw-text-unix)
+      data)))
+
+(defun crs--chat-image-mime (data)
+  "The MIME type of the image whose bytes are DATA, by how they start.
+Nil when it isn't a kind a message can attach (`crs--chat-image-types')."
+  (let ((head (substring data 0 (min 12 (length data)))))
+    (cond ((string-prefix-p "\x89PNG\r\n\x1a\n" head) "image/png")
+          ((string-prefix-p "\xff\xd8\xff" head) "image/jpeg")
+          ((or (string-prefix-p "GIF87a" head) (string-prefix-p "GIF89a" head)) "image/gif")
+          ((and (string-prefix-p "RIFF" head) (= (length head) 12)
+                (equal (substring head 8 12) "WEBP"))
+           "image/webp"))))
+
+(defun crs--chat-image-file-p (file)
+  "Non-nil for a directory, or a FILE named as an image a message can attach.
+The predicate `crs-chat-attach-image' reads a file name with."
+  (or (file-directory-p file)
+      (seq-some (lambda (type) (member (downcase (or (file-name-extension file) ""))
+                                       (nthcdr 2 type)))
+                crs--chat-image-types)))
+
+(defun crs--chat-size-label (bytes)
+  "BYTES for a person: \"12 MB\", \"340 KB\", \"800 bytes\"."
+  (cond ((>= bytes (* 1024 1024)) (format "%d MB" (round bytes (* 1024 1024))))
+        ((>= bytes 1024) (format "%d KB" (round bytes 1024)))
+        (t (format "%d bytes" bytes))))
+
+(defun crs--chat-image-label (name index)
+  "How the INDEXth (from 0) of a message's images, called NAME, is named.
+Its NAME, else \"Image 2\" and so on for one pasted."
+  (if (and (stringp name) (not (string-empty-p name)))
+      name
+    (format "Image %d" (1+ index))))
+
+(defun crs--chat-images-bytes (images)
+  "What IMAGES, pending ones (`crs--chat-images'), come to in bytes."
+  (apply #'+ (mapcar (lambda (img) (length (plist-get img :data))) images)))
+
+(defun crs--chat-add-image (data name)
+  "Attach the image whose bytes are DATA to the message being written.
+NAME is its file's name, \"\" for one pasted.  An image the server
+wouldn't take — not a PNG, JPEG, GIF or WebP, too big, one too many —
+is refused with a `user-error' saying why."
+  (crs--chat-check-buffer)
+  (let* ((data (crs--chat-unibyte data))
+         (mime (crs--chat-image-mime data))
+         (label (if (string-empty-p name) "The image" name)))
+    (cond
+     ((null mime)
+      (user-error "%s isn't a PNG, JPEG, GIF or WebP image" label))
+     ((> (length data) crs--chat-max-image-bytes)
+      (user-error "%s is %s; an image can be at most %s" label
+                  (crs--chat-size-label (length data))
+                  (crs--chat-size-label crs--chat-max-image-bytes)))
+     ((>= (length crs--chat-images) crs--chat-max-images)
+      (user-error "A message can attach at most %d images" crs--chat-max-images))
+     ((> (+ (crs--chat-images-bytes crs--chat-images) (length data)) crs--chat-max-images-bytes)
+      (user-error "A message's images can come to at most %s"
+                  (crs--chat-size-label crs--chat-max-images-bytes))))
+    (setq crs--chat-images (append crs--chat-images (list (list :name name :mime mime :data data))))
+    (crs--chat-update-prompt)
+    (message "Attached %s: %s sends it with your message, %s takes it off"
+             (crs--chat-image-label name (1- (length crs--chat-images)))
+             (crs--chat-keys 'crs-chat-send) (crs--chat-keys 'crs-chat-remove-image))))
+
+(defun crs--chat-read-image-file (file)
+  "The bytes of FILE, a unibyte string, unless it is too big to attach."
+  (let ((size (file-attribute-size (file-attributes file))))
+    (when (and size (> size crs--chat-max-image-bytes))
+      (user-error "%s is %s; an image can be at most %s" (file-name-nondirectory file)
+                  (crs--chat-size-label size) (crs--chat-size-label crs--chat-max-image-bytes))))
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(defun crs-chat-attach-image (file)
+  "Attach the image FILE to the message being written.
+A PNG, JPEG, GIF or WebP, at most 20 MB; a message can attach ten.
+The agent sees it with the message.  Dropping an image file on the
+buffer attaches it too, \\<crs-chat-mode-map>\\[crs-chat-paste-image] pastes one from the clipboard, and \\[crs-chat-remove-image]
+takes one off again."
+  (interactive (progn (crs--chat-check-buffer)
+                      (list (read-file-name "Attach image: " nil nil t nil
+                                            #'crs--chat-image-file-p))))
+  (crs--chat-check-buffer)
+  (when (file-directory-p file)
+    (user-error "%s is a directory" file))
+  (crs--chat-add-image (crs--chat-read-image-file file) (file-name-nondirectory file)))
+
+(defun crs--chat-clipboard-targets ()
+  "The kinds of data the clipboard holds, as strings, when Emacs can ask.
+Nil in a terminal, or where the window system won't say."
+  (when (display-graphic-p)
+    (let ((targets (ignore-errors (gui-get-selection 'CLIPBOARD 'TARGETS))))
+      (mapcar (lambda (target) (format "%s" target))
+              (cond ((vectorp targets) (append targets nil))
+                    ((and targets (symbolp targets)) (list targets))
+                    ((listp targets) targets))))))
+
+(defun crs--chat-clipboard-image-native (&optional targets)
+  "The clipboard's image as (MIME . DATA), when Emacs can read one itself.
+TARGETS are the clipboard's (`crs--chat-clipboard-targets'), when known."
+  (let ((targets (or targets (crs--chat-clipboard-targets))))
+    (seq-some (lambda (type)
+                (when (member (car type) targets)
+                  (let ((data (ignore-errors (gui-get-selection 'CLIPBOARD (intern (car type))))))
+                    (when (and (stringp data) (> (length data) 0))
+                      (cons (car type) (crs--chat-unibyte data))))))
+              crs--chat-image-types)))
+
+(defun crs--chat-clipboard-command ()
+  "The command that writes the clipboard's image out, or nil when there is none.
+`crs-chat-clipboard-image-command', else one installed here; the symbol
+`osascript' stands for asking macOS's own."
+  (cond (crs-chat-clipboard-image-command)
+        ((and (getenv "WAYLAND_DISPLAY") (executable-find "wl-paste"))
+         '("wl-paste" "--no-newline" "--type" "image/png"))
+        ((and (getenv "DISPLAY") (executable-find "xclip"))
+         '("xclip" "-selection" "clipboard" "-target" "image/png" "-out"))
+        ((and (eq system-type 'darwin) (executable-find "pngpaste"))
+         '("pngpaste" "-"))
+        ((and (eq system-type 'darwin) (executable-find "osascript"))
+         'osascript)))
+
+(defun crs--chat-command-output (program &rest args)
+  "What PROGRAM run with ARGS wrote out, as a unibyte string.
+Nil when it failed or wrote nothing; what it said on stderr is dropped."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (let* ((coding-system-for-read 'binary)
+           (status (ignore-errors (apply #'call-process program nil '(t nil) nil args))))
+      (and (eql status 0) (> (buffer-size) 0) (buffer-string)))))
+
+(defun crs--chat-osascript-png (output)
+  "The PNG in OUTPUT, as osascript prints the clipboard as PNG, or nil.
+osascript prints it as «data PNGf89504E47…», the bytes in hex."
+  (when (and (stringp output)
+             (string-match "«data PNGf\\([0-9A-Fa-f]+\\)»" output))
+    (let* ((hex (match-string 1 output))
+           (bytes (make-string (/ (length hex) 2) 0)))
+      (dotimes (i (length bytes))
+        (aset bytes i (string-to-number (substring hex (* 2 i) (+ 2 (* 2 i))) 16)))
+      bytes)))
+
+(defun crs--chat-clipboard-image-external ()
+  "The clipboard's image as (MIME . DATA), read by `crs--chat-clipboard-command'.
+Nil when it holds none, or there is no command to read it with."
+  (let* ((command (crs--chat-clipboard-command))
+         (data (cond ((eq command 'osascript)
+                      (with-temp-buffer
+                        (let ((coding-system-for-read 'utf-8))
+                          (when (eql 0 (ignore-errors
+                                         (call-process "osascript" nil '(t nil) nil
+                                                       "-e" "the clipboard as «class PNGf»")))
+                            (crs--chat-osascript-png (buffer-string))))))
+                     (command (apply #'crs--chat-command-output command))))
+         (mime (and data (crs--chat-image-mime data))))
+    (and mime (cons mime data))))
+
+(defun crs-chat-paste-image ()
+  "Attach the image on the clipboard — a screenshot, say — to the message.
+Emacs reads it itself where it can, in a graphical frame; elsewhere,
+as in a terminal, it runs `crs-chat-clipboard-image-command', else a
+program it finds: wl-paste on Wayland, xclip on X, pngpaste or osascript
+on macOS.  \\<crs-chat-mode-map>\\[yank] pastes the clipboard's image too, when it holds no text,
+and so does `yank-media'."
+  (interactive)
+  (crs--chat-check-buffer)
+  (let ((image (or (crs--chat-clipboard-image-native)
+                   (crs--chat-clipboard-image-external))))
+    (unless image
+      (user-error (if (or (display-graphic-p) (crs--chat-clipboard-command))
+                      "The clipboard holds no PNG, JPEG, GIF or WebP image"
+                    "Emacs can't read the clipboard here; install wl-paste, xclip or pngpaste, or set `crs-chat-clipboard-image-command'")))
+    (crs--chat-add-image (cdr image) "")))
+
+(defun crs--chat-clipboard-image-only ()
+  "The clipboard's image as (MIME . DATA) when it holds one and no text.
+Only in a graphical frame, where the clipboard is the window system's:
+in a terminal, `yank' yanks as it does anywhere."
+  (when (display-graphic-p)
+    (let ((targets (crs--chat-clipboard-targets)))
+      (cond ((seq-intersection targets crs--chat-text-targets) nil)
+            (targets (crs--chat-clipboard-image-native targets))
+            ;; The window system won't say what it holds: with no text on
+            ;; it, ask a program for an image.
+            ((not (ignore-errors (gui-get-selection 'CLIPBOARD)))
+             (crs--chat-clipboard-image-external))))))
+
+(defun crs-chat-yank (&optional arg)
+  "Yank, or attach the clipboard's image when it holds an image and no text.
+A screenshot copied to the clipboard is attached to the message being
+written, as pasting it does in a browser; otherwise this is `yank', ARG
+and all."
+  (interactive "P")
+  (let ((image (and (null arg) (derived-mode-p 'crs-chat-mode)
+                    (crs--chat-clipboard-image-only))))
+    (if image
+        (crs--chat-add-image (cdr image) "")
+      (setq this-command 'yank)
+      (yank arg))))
+
+(defun crs--chat-yank-media-image (_mime data)
+  "Attach DATA, an image `yank-media' pasted, to the message being written."
+  (crs--chat-add-image data ""))
+
+(defun crs--chat-dnd-file (url action)
+  "Attach the image file a drop on the buffer names by URL.
+Any other file opens as a drop anywhere else opens it (ACTION)."
+  (let ((file (dnd-get-local-file-name url t)))
+    (if (and file (not (file-directory-p file)) (crs--chat-image-file-p file))
+        (progn (crs-chat-attach-image file) 'private)
+      (dnd-open-file url action))))
+
+(defun crs-chat-remove-image (&optional all)
+  "Take an image off the message being written: the one picked, of several.
+With a prefix argument ALL, take every one off."
+  (interactive "P")
+  (crs--chat-check-buffer)
+  (unless crs--chat-images
+    (user-error "The message attaches no images"))
+  (if (or all (null (cdr crs--chat-images)))
+      (let ((n (length crs--chat-images)))
+        (setq crs--chat-images nil)
+        (message (if (= n 1) "Took the image off" "Took the %d images off") n))
+    (let* ((choices (seq-map-indexed
+                     (lambda (img i)
+                       (cons (format "%d. %s (%s)" (1+ i)
+                                     (crs--chat-image-label (plist-get img :name) i)
+                                     (crs--chat-size-label (length (plist-get img :data))))
+                             img))
+                     crs--chat-images))
+           (choice (completing-read "Take off image: " choices nil t nil nil (caar (last choices)))))
+      (setq crs--chat-images (remq (cdr (assoc choice choices)) crs--chat-images))))
+  (crs--chat-update-prompt))
+
+(defun crs--chat-images-param (images)
+  "IMAGES, pending ones (`crs--chat-images'), as the chat RPCs take them.
+StartChat and SendChatMessage: each one's name and bytes in base64."
+  (vconcat (mapcar (lambda (img)
+                     (list (cons 'Name (plist-get img :name))
+                           (cons 'Data (base64-encode-string (plist-get img :data) t))))
+                   images)))
+
+(defun crs--chat-thumbnail (data mime height)
+  "A string showing the image whose bytes are DATA, HEIGHT pixels tall.
+MIME is its type.  \"\" where Emacs can't show it."
+  (let ((type (nth 1 (assoc mime crs--chat-image-types))))
+    (if (and crs-chat-show-images type (display-images-p) (image-type-available-p type))
+        (concat (propertize " " 'display (create-image data type t :max-height height
+                                                       :ascent 'center))
+                " ")
+      "")))
+
+(defun crs--chat-pending-images-string ()
+  "The line under the rule listing the images the message attaches; \"\" for none."
+  (if (null crs--chat-images)
+      ""
+    (concat (propertize "📎 " 'face 'crs-chat-prompt-face)
+            (mapconcat #'identity
+                       (seq-map-indexed
+                        (lambda (img i)
+                          ;; Made once: the line is drawn again as a reply streams in.
+                          (unless (plist-member img :thumbnail)
+                            (plist-put img :thumbnail
+                                       (crs--chat-thumbnail (plist-get img :data) (plist-get img :mime)
+                                                            (* 2 (frame-char-height)))))
+                          (concat (plist-get img :thumbnail)
+                                  (crs--chat-image-label (plist-get img :name) i)))
+                        crs--chat-images)
+                       "  ")
+            (propertize (format "  · %s takes one off" (crs--chat-keys 'crs-chat-remove-image))
+                        'face 'crs-chat-prompt-face)
+            "\n")))
+
+(defun crs--chat-images-markdown (images)
+  "IMAGES, a message's as GetChat lists them, as Markdown for the transcript.
+Each an image link to its file, carrying the file as `crs-chat-image',
+which `crs--chat-show-images' draws the image over; one the server gave
+no file for is named."
+  (concat
+   (mapconcat
+    #'identity
+    (seq-map-indexed
+     (lambda (img i)
+       (let ((label (crs--chat-image-label (cdr (assq 'name img)) i))
+             (path (cdr (assq 'path img))))
+         (if (and (stringp path) (not (string-empty-p path)))
+             (propertize (format (if (string-match-p "[ ()]" path) "![%s](<%s>)" "![%s](%s)")
+                                 (replace-regexp-in-string "[][]" "" label) path)
+                         'crs-chat-image path)
+           (format "📎 %s" label))))
+     images)
+    "\n")
+   "\n\n"))
+
+(defvar-keymap crs--chat-image-map
+  :doc "Keys on an image in a chat's transcript."
+  "RET" #'crs-chat-open-image
+  "<mouse-2>" #'crs-chat-open-image
+  "<follow-link>" 'mouse-face)
+
+(defun crs-chat-open-image (&optional event)
+  "Open the image at point (or where EVENT was) in a window of its own, whole."
+  (interactive (list last-nonmenu-event))
+  (let* ((pos (if (mouse-event-p event) (posn-point (event-start event)) (point)))
+         (path (seq-some (lambda (ov) (overlay-get ov 'crs-chat-image-path))
+                         (overlays-at pos))))
+    (unless path
+      (user-error "No image here"))
+    (find-file-other-window path)))
+
+(defun crs--chat-transcript-image (path)
+  "The image at PATH as the transcript draws it, or nil where Emacs can't."
+  (when (and crs-chat-show-images (display-images-p) (file-readable-p path))
+    (let ((type (and (fboundp 'image-supported-file-p) (image-supported-file-p path))))
+      (when type
+        (create-image path type nil
+                      :max-width (car crs-chat-image-max-size)
+                      :max-height (cdr crs-chat-image-max-size))))))
+
+(defun crs--chat-show-images ()
+  "Draw the transcript's images over their links, and make each open its file.
+Called after each render: the overlays are made afresh."
+  (remove-overlays (point-min) (point-max) 'crs-chat-image t)
+  (let ((pos (point-min))
+        (end (marker-position crs--chat-input-start)))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'crs-chat-image nil end))
+            (path (get-text-property pos 'crs-chat-image)))
+        (when path
+          (let ((ov (make-overlay pos next))
+                (image (crs--chat-transcript-image path)))
+            (overlay-put ov 'crs-chat-image t)
+            (overlay-put ov 'crs-chat-image-path path)
+            (overlay-put ov 'evaporate t)
+            (when image
+              (overlay-put ov 'display image))
+            (overlay-put ov 'keymap crs--chat-image-map)
+            (overlay-put ov 'mouse-face 'highlight)
+            (overlay-put ov 'help-echo (concat (file-name-nondirectory path)
+                                               ": RET or a click opens it"))))
+        (setq pos next)))))
 
 
 ;;; Drawing
@@ -544,7 +949,8 @@ was in the input is scrolled to show the end."
                  (crs--chat (format " Reply · %s sends " (crs--chat-keys 'crs-chat-send)))
                  (t (format " Your message · %s sends " (crs--chat-keys 'crs-chat-send)))))
          (rule (concat "───" label (make-string (max 3 (- 72 (length label))) ?─))))
-    (concat (propertize rule 'face 'crs-chat-prompt-face) "\n")))
+    (concat (propertize rule 'face 'crs-chat-prompt-face) "\n"
+            (crs--chat-pending-images-string))))
 
 (defun crs--chat-update-prompt ()
   "Draw the line between the transcript and the input where the input starts."
@@ -700,6 +1106,7 @@ one wait for it."
     (with-current-buffer buffer
       (crs--chat-ensure-choice)
       (crs--chat-replace-transcript (crs--chat-transcript crs--chat))
+      (crs--chat-show-images)
       (crs--chat-update-prompt)
       (force-mode-line-update))
     (crs--chat-update-timer)))
@@ -921,7 +1328,10 @@ reads the PR's description and diff with your first message, and can
 read the repository but not change it.
 
 Write below the line and send with \\<crs-chat-mode-map>\\[crs-chat-send].  The answer streams in as
-the agent writes it.  \\[crs-chat-stop] stops it, \\[crs-chat-select-agent] and \\[crs-chat-select-model] pick the agent
+the agent writes it.  A message can attach images: \\[crs-chat-attach-image] attaches a file
+(dropping one on the buffer does too), \\[crs-chat-paste-image] pastes the clipboard's (as \\[yank]
+does when the clipboard holds an image and no text), and \\[crs-chat-remove-image] takes
+one off.  \\[crs-chat-stop] stops the agent, \\[crs-chat-select-agent] and \\[crs-chat-select-model] pick the agent
 and model for new sessions, and \\[crs-chat-quit] closes the window.
 
 A PR can have several sessions, each a context of its own: \\[crs-chat-new]
@@ -977,10 +1387,11 @@ Whatever was written after it while it was on its way stays."
           (delete-region start (match-end 0))))
       (undo-boundary))))
 
-(defun crs--chat-on-sent (buffer ticket sent result)
-  "Handle RESULT, the reply to sending SENT from BUFFER.
-TICKET is the request's.  A message the server took leaves the input;
-one it refused stays there, and the echo area says why."
+(defun crs--chat-on-sent (buffer ticket sent result &optional images)
+  "Handle RESULT, the reply to sending SENT, with IMAGES, from BUFFER.
+TICKET is the request's.  A message the server took leaves the input,
+and its images the list of those attached; one it refused stays there,
+and the echo area says why."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq crs--chat-sending nil)
@@ -990,7 +1401,10 @@ one it refused stays there, and the echo area says why."
          (t
           (crs--chat-show ticket (cdr (assq 'chat result)))
           (if (eq (cdr (assq 'okay result)) t)
-              (crs--chat-clear-input sent)
+              (progn
+                (crs--chat-clear-input sent)
+                (setq crs--chat-images (seq-remove (lambda (img) (memq img images))
+                                                   crs--chat-images)))
             (message "%s" (let ((why (cdr (assq 'message result))))
                             (if (and (stringp why) (not (string-empty-p why)))
                                 why
@@ -1000,16 +1414,19 @@ one it refused stays there, and the echo area says why."
 (put 'crs-chat-send :advertised-binding (kbd "C-c C-c"))
 
 (defun crs-chat-send ()
-  "Send the message written below the line.
+  "Send the message written below the line, with the images it attaches.
 The first message of a new chat starts it, with the agent and model
 the header line names; later ones continue it.  The agent answers in
-the background, and its answer streams into the buffer."
+the background, and its answer streams into the buffer.  A message
+may be images alone (\\<crs-chat-mode-map>\\[crs-chat-attach-image], \\[crs-chat-paste-image])."
   (interactive)
   (crs--chat-check-buffer)
   (let ((raw (crs--chat-input))
+        (images crs--chat-images)
         (buffer (current-buffer)))
-    (when (string-empty-p (string-trim raw))
-      (user-error "Nothing to send: write a message below the line"))
+    (when (and (string-empty-p (string-trim raw)) (null images))
+      (user-error "Nothing to send: write a message below the line, or attach an image (%s)"
+                  (crs--chat-keys 'crs-chat-attach-image)))
     (when crs--chat-sending
       (user-error "The last message is still on its way"))
     (when (crs--chat-running-p)
@@ -1030,16 +1447,19 @@ the background, and its answer streams into the buffer."
       (condition-case err
           (crs--send-request
            (if crs--chat-id "RPCHandler.SendChatMessage" "RPCHandler.StartChat")
-           (vector (if crs--chat-id
-                       (list (cons 'ChatID crs--chat-id)
-                             (cons 'Message text))
-                     (list (cons 'Owner crs--chat-owner)
-                           (cons 'Repo crs--chat-repo)
-                           (cons 'Number crs--chat-number)
-                           (cons 'Agent (or crs--chat-backend ""))
-                           (cons 'Model (or crs--chat-model ""))
-                           (cons 'Message text))))
-           (lambda (result) (crs--chat-on-sent buffer ticket raw result)))
+           (vector (append
+                    (if crs--chat-id
+                        (list (cons 'ChatID crs--chat-id)
+                              (cons 'Message text))
+                      (list (cons 'Owner crs--chat-owner)
+                            (cons 'Repo crs--chat-repo)
+                            (cons 'Number crs--chat-number)
+                            (cons 'Agent (or crs--chat-backend ""))
+                            (cons 'Model (or crs--chat-model ""))
+                            (cons 'Message text)))
+                    (when images
+                      (list (cons 'Images (crs--chat-images-param images))))))
+           (lambda (result) (crs--chat-on-sent buffer ticket raw result images)))
         (error (setq crs--chat-sending nil)
                (crs--chat-update-prompt)
                (signal (car err) (cdr err)))))))

@@ -1059,6 +1059,7 @@ A reviewer can chat with a local coding agent about the PR they are reviewing. T
 - **Antigravity** (`antigravity`, the built-in `antigravity` agent): Google's Antigravity CLI over ACP (`agy acp`), with what it does its own way taken care of — its own read-only tools reported as kind `other` let through, its asking `default` mode, its questions shown in the reply, its sign-in and quota errors explained ([Antigravity](configuration.md#antigravity)).
 
 - **The first message** tells the agent we're reviewing the PR (`owner/repo#N`, its title, author, branches and head commit), then carries the reviewer's words, then the PR's description and diff, so the agent has them in context from the start. The diff goes in as GitHub sent it, cut at 200 KB; the same description and the whole diff are written to `pr.md` and `pr.diff` in the working directory, where the agent can read them again.
+- **Images**: a message can attach images — a screenshot pasted into the chat, an image file picked or dropped there — as PNG, JPEG, GIF or WebP, up to ten of them, 20 MB each and 40 MB together. The server tells the kind from the bytes and keeps each one under `images/` in the chat's working directory, named by its content (`images/<hash>.png`), and the message lists them (`images`). The prompt says they come with the message and where they are, and the agent gets them with it: Claude Code as image blocks beside the text (the turn's stdin is then a `--input-format stream-json` user message), an ACP agent as `image` content blocks when its `initialize` says it takes them (`promptCapabilities.image`), else as `resource_link`s to the files, which it reads itself. A message may be images alone. A fork copies its original's images, and the history it hands the agent says where each earlier one is.
 - **Later messages** resume the agent's own session (Claude Code's `--resume`; an ACP agent's session, picked up again with `session/resume` or `session/load` when its process has exited), which keeps the full transcript; the server keeps only its handle. If the agent no longer has the session, the server starts a new one carrying what was said so far, and the PR again.
 - **Read-only**: the agent may read and search files — the working directory and a checkout of the repository (the PR's worktree when there is one, else the local clone) — but not edit them, run commands or reach the network. Claude Code gets only `Read`, `Grep` and `Glob`, and the checkout with `--add-dir`. An ACP agent is offered file reads (of those directories only) and no writing or terminals; the server answers its permission requests itself (yes to `read`, `search` and `think` calls, no to the rest), and stops a turn in which the agent completes any other call — an edit, a command, a fetch, a tool of kind `other` or none (bar Antigravity's own tools that only read, plan or hand work to a subagent) — without asking, or after it was refused. A system prompt says so, and where the files are (an ACP agent, which takes no system prompt, gets it ahead of the first message; Antigravity takes it with the session).
 - **In the background**: `StartChat` and `SendChatMessage` reply as soon as the message is stored; the agent answers afterwards, announcing each step with [`Server.ChatChanged`](#serverchatchanged). One turn runs per chat at a time, for at most 20 minutes; `StopChat` ends one sooner (an ACP agent gets `session/cancel`).
@@ -1085,7 +1086,7 @@ Agents are configured in the optional [`[Chat]`](configuration.md#review-chat) t
 | `owner`, `repo`, `number` | | The PR |
 | `backend`     | string | The ID of the agent the chat talks to |
 | `model`       | string | The model asked for; empty for the backend's default |
-| `title`       | string | The start of the first message, on one line, unless `RenameChat` set another (a fork's is `Fork: ` and its original's) |
+| `title`       | string | The start of the first message, on one line (`Image: shot.png`, `2 images` for one of images alone), unless `RenameChat` set another (a fork's is `Fork: ` and its original's) |
 | `head_sha`    | string | The PR head whose description and diff the chat's conversation attached; empty for a fork whose first turn hasn't run |
 | `current_sha` | string | The PR head now, from the caches; differs from `head_sha` once the PR has moved on (fork the chat, or start a new one, to give the agent the new diff) |
 | `cost_usd`    | float  | What the agent reported its turns cost, summed |
@@ -1113,6 +1114,19 @@ Agents are configured in the optional [`[Chat]`](configuration.md#review-chat) t
 | `attached`       | string[] | What a reviewer's message carried besides their words — `["description", "diff"]` on the message that started a conversation with the agent |
 | `diff_truncated` | bool     | The attached diff was cut to fit |
 | `head_sha`       | string   | The head the attached diff came from |
+| `images`         | `ChatImage[]` | The images a reviewer's message attached, in order; omitted when it attached none |
+
+#### `ChatImage` Object
+
+| Field       | Type   | Description |
+|-------------|--------|-------------|
+| `file`      | string | Where it is in the chat's working directory, `images/<hash>.png`: what `GetChatImage` takes |
+| `name`      | string | What the reviewer called it, the file's name; omitted for an image pasted from the clipboard |
+| `mime_type` | string | `image/png`, `image/jpeg`, `image/gif` or `image/webp` |
+| `size`      | int    | Bytes |
+| `path`      | string | The file on the server's machine, for a client there to show it from (the Emacs client does); the web client asks its bridge, which asks `GetChatImage` |
+
+A `ChatImageArg`, as `StartChat` and `SendChatMessage` take an image, is `{"Name": "shot.png", "Data": "<base64>"}`: `Name` the file's name (empty for one pasted), `Data` the image's bytes in standard, padded base64.
 
 ### `RPCHandler.ListChatBackends`
 
@@ -1136,9 +1150,10 @@ Opens a chat about a PR with the reviewer's first message and starts the agent o
   - `Owner`, `Repo`, `Number`: the PR.
   - `Agent` (string): the `id` of the agent to talk to, one of `ListChatBackends`' `backends`; empty takes the default (`ListChatBackends`' `agent`). A `Backend` param, which older clients sent, is ignored.
   - `Model` (string): one of the agent's models; empty takes its `default_model`.
-  - `Message` (string): what the reviewer asks.
+  - `Message` (string): what the reviewer asks; may be empty when `Images` isn't.
+  - `Images` (`ChatImageArg[]`): images the message attaches (see [`ChatImage`](#chatimage-object)).
 - **Result**:
-  - `okay` (bool): false when the message was refused — empty, or the agent unknown or unavailable.
+  - `okay` (bool): false when the message was refused — empty (neither words nor images), an image the server won't take (too big, too many, not a PNG, JPEG, GIF or WebP; `message` names it), or the agent unknown or unavailable.
   - `message` (string): why, when it was.
   - `chat` (`Chat`): the chat right after the message was stored, already `running`; `null` when refused.
 
@@ -1146,7 +1161,7 @@ Opens a chat about a PR with the reviewer's first message and starts the agent o
 
 Continues a chat with the reviewer's next message. Refused (`okay: false`) while the agent is still answering the last one.
 
-- **Params**: `{"ChatID": "...", "Message": "..."}`
+- **Params**: `{"ChatID": "...", "Message": "...", "Images": [ChatImageArg, ...]}` — `Images` as `StartChat`'s, and optional.
 - **Result**: as `StartChat`; `chat` is the chat as it now stands either way. An unknown `ChatID` is an error.
 
 ### `RPCHandler.ForkChat`
@@ -1172,6 +1187,13 @@ Reads a chat: its messages, and while the agent is answering, the reply it is wr
 
 - **Params**: `{"ChatID": "..."}`
 - **Result**: `{"chat": Chat}`; an unknown `ChatID` is an error.
+
+### `RPCHandler.GetChatImage`
+
+Says where one of the images a chat's messages attached is, for a client to show it: the web client's bridge serves it at `GET /api/chat-image?chat=<id>&file=<file>`.
+
+- **Params**: `{"ChatID": "...", "File": "images/<hash>.png"}` — `File` as a message's `images` name it; nothing else is served.
+- **Result**: `{"okay": true, "path": "/home/me/.crs/chats/<id>/images/<hash>.png", "content_type": "image/png"}`, or `{"okay": false, "error": "..."}` for an unknown chat, a `File` that isn't an image's, or one gone from the working directory.
 
 ### `RPCHandler.StopChat`
 

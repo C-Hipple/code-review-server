@@ -837,6 +837,18 @@ or × closes it. On a touch screen the button toggles it.
   **Stop** calls `StopChat`.
 - **Continuing**: later messages call `SendChatMessage`. Reopening the PR reopens
   its most recent session (`ListChats`).
+- **Images**: a message can attach images — a PNG, JPEG, GIF or WebP, up to ten,
+  20 MB each and 40 MB together — which the agent sees with it. Paste one into the
+  message box (Ctrl+V / ⌘V with a screenshot on the clipboard; a paste that carries
+  text too pastes the text as well), drop image files anywhere on the panel (it says
+  *Drop images to attach them* while they're dragged over it), or pick them with the
+  attach button left of the box. They wait above the box as thumbnails, each with a
+  × to take it off, and keep the panel open as a half-written message does; one the
+  server wouldn't take is turned away with a line saying why. With images attached
+  the message may be empty. They go to `StartChat` / `SendChatMessage` as `Images`
+  (base64), and the conversation shows each message's as thumbnails that open full
+  size, served by the bridge's `GET /api/chat-image?chat=&file=`, which asks the
+  server where the file is (`GetChatImage`).
 - **Sessions**: a PR can hold several chats, each a context of its own. The header
   names the open session and counts the PR's; clicking it lists them in place of
   the conversation (`SessionList`), the most recently active first, each with its
@@ -867,7 +879,7 @@ Called by the current client:
 `GetHunkContext`, `GetConfig`, `UpdateConfig`, `ListAIFeatures`, `RunAIFeature`,
 `GetAIOutput`, and the review chat's `ListChatBackends`, `ListChats`, `StartChat`,
 `SendChatMessage`, `GetChat`, `StopChat`, `ForkChat`, `RenameChat` and `DeleteChat`
-(through `/api/rpc`).
+(through `/api/rpc`), and `GetChatImage` (through `/api/chat-image`).
 
 Bridged in `server.ts` but not called by the UI: `RemovePRComments`, `ListPlugins`.
 

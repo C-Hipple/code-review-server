@@ -2,6 +2,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { spawn } from 'bun';
+import { type GetChatImageReply, parseChatImageParams } from './chat_images';
 import { type GetImageReply, parseGitHubImageUrl } from './github_images';
 import {
     commandRuns,
@@ -547,6 +548,38 @@ Bun.serve<{
                 });
             } catch (err) {
                 console.error(`[Image] could not load ${target.href}:`, err);
+                return new Response('Image unavailable', { status: 502, headers: CORS_HEADERS });
+            }
+        }
+
+        // Serve an image a review chat message attached, from the chat's
+        // working directory on this machine: the Go server says where it is.
+        if (url.pathname === '/api/chat-image' && req.method === 'GET') {
+            const wanted = parseChatImageParams(url.searchParams);
+            if (!wanted) {
+                return new Response('Not a chat image', { status: 400, headers: CORS_HEADERS });
+            }
+            try {
+                const image = (await bridge.call('RPCHandler.GetChatImage', [
+                    { ChatID: wanted.chat, File: wanted.file },
+                ])) as GetChatImageReply;
+                const file = image?.okay && image.path ? Bun.file(image.path) : null;
+                if (!file || !(await file.exists())) {
+                    return new Response(image?.error || 'No such image', {
+                        status: 404,
+                        headers: CORS_HEADERS,
+                    });
+                }
+                return new Response(file, {
+                    headers: {
+                        ...CORS_HEADERS,
+                        'Content-Type': image.content_type || 'application/octet-stream',
+                        // Named by its content, so it never changes.
+                        'Cache-Control': 'private, max-age=86400, immutable',
+                    },
+                });
+            } catch (err) {
+                console.error(`[Chat image] could not load ${wanted.file}:`, err);
                 return new Response('Image unavailable', { status: 502, headers: CORS_HEADERS });
             }
         }

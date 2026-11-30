@@ -8,7 +8,7 @@
 // generic `/api/rpc` endpoint. `E2E.Calls` returns every RPC received since
 // the last reset so tests can assert on exactly what the UI sent.
 
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
     buildFixtures,
@@ -94,6 +94,17 @@ interface FakeChatMessage {
     tool_status?: string;
     attached?: string[];
     head_sha?: string;
+    images?: FakeChatImage[];
+}
+
+/** An image a message attached, as GetChat lists it (docs/protocol.md's ChatImage). */
+interface FakeChatImage {
+    file: string;
+    name?: string;
+    mime_type: string;
+    size: number;
+    /** The file on this machine, which the Emacs client shows. */
+    path: string;
 }
 
 interface FakeChat {
@@ -424,13 +435,61 @@ function findChat(id: string): FakeChat {
     return chat;
 }
 
+// The images messages attach are written where the server would keep them,
+// a directory per chat, for the bridge to serve (GetChatImage names the file).
+const CHAT_IMAGES_DIR = `/tmp/crs-e2e/chat-images/${process.pid}`;
+const CHAT_IMAGE_TYPES: Array<[string, string, (b: Uint8Array) => boolean]> = [
+    ['image/png', 'png', b => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47],
+    ['image/jpeg', 'jpg', b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+    ['image/gif', 'gif', b => String.fromCharCode(...b.subarray(0, 4)) === 'GIF8'],
+    ['image/webp', 'webp', b => String.fromCharCode(...b.subarray(8, 12)) === 'WEBP'],
+];
+
+interface DecodedImage {
+    name: string;
+    bytes: Uint8Array;
+    mime: string;
+    ext: string;
+}
+
+/** A message's images as StartChat and SendChatMessage take them, or why the server would refuse them. */
+function decodeChatImages(images: unknown): DecodedImage[] | string {
+    const out: DecodedImage[] = [];
+    for (const [i, img] of (Array.isArray(images) ? images : []).entries()) {
+        const name = String(img?.Name ?? '');
+        const bytes = new Uint8Array(Buffer.from(String(img?.Data ?? ''), 'base64'));
+        const type = CHAT_IMAGE_TYPES.find(([, , test]) => test(bytes));
+        if (!type) return `${name || `Image ${i + 1}`} isn't a PNG, JPEG, GIF or WebP image`;
+        out.push({ name: name.split('/').pop() ?? '', bytes, mime: type[0], ext: type[1] });
+    }
+    return out;
+}
+
+function saveChatImages(chat: FakeChat, images: DecodedImage[]): FakeChatImage[] {
+    return images.map(img => {
+        const hash = new Bun.CryptoHasher('sha256').update(img.bytes).digest('hex').slice(0, 32);
+        const file = `images/${hash}.${img.ext}`;
+        mkdirSync(join(CHAT_IMAGES_DIR, chat.id, 'images'), { recursive: true });
+        writeFileSync(join(CHAT_IMAGES_DIR, chat.id, file), img.bytes);
+        return {
+            file,
+            ...(img.name ? { name: img.name } : {}),
+            mime_type: img.mime,
+            size: img.bytes.length,
+            path: join(CHAT_IMAGES_DIR, chat.id, file),
+        };
+    });
+}
+
 /** Stores the reviewer's message and answers it in the background. */
-function chatTurn(chat: FakeChat, message: string, attach: boolean) {
+function chatTurn(chat: FakeChat, message: string, attach: boolean, images: DecodedImage[] = []) {
+    const stored = saveChatImages(chat, images);
     chat.messages.push(
         chatMessage({
             role: 'user',
             content: message,
             ...(attach ? { attached: ['description', 'diff'], head_sha: CHAT_HEAD_SHA } : {}),
+            ...(stored.length > 0 ? { images: stored } : {}),
         })
     );
     chat.status = 'running';
@@ -457,10 +516,11 @@ function chatTurn(chat: FakeChat, message: string, attach: boolean) {
                         p.item.repo === chat.repo &&
                         p.item.number === chat.number
                 );
+                const seen = images.length > 0 ? ` (and ${images.length} image(s))` : '';
                 chat.messages.push(
                     chatMessage({
                         role: 'assistant',
-                        content: pr?.chatReply ?? `**Fake answer** to: ${message}`,
+                        content: pr?.chatReply ?? `**Fake answer** to: ${message}${seen}`,
                     })
                 );
                 chat.status = 'idle';
@@ -1039,7 +1099,10 @@ const handlers: Record<string, (args: any) => unknown> = {
     'RPCHandler.StartChat': args => {
         const pr = findPR(args);
         const message = String(args.Message ?? '').trim();
-        if (!message) return { okay: false, message: 'the message is empty', chat: null };
+        const images = decodeChatImages(args.Images);
+        if (typeof images === 'string') return { okay: false, message: images, chat: null };
+        if (!message && images.length === 0)
+            return { okay: false, message: 'the message is empty', chat: null };
         // The agent asked for, else the config's default.
         const agent = offeredAgent(String(args.Agent || DEFAULT_CHAT_AGENT));
         if (typeof agent === 'string') return { okay: false, message: agent, chat: null };
@@ -1051,7 +1114,9 @@ const handlers: Record<string, (args: any) => unknown> = {
             number: pr.item.number,
             backend: agent.id,
             model: args.Model || agent.default_model,
-            title: message.slice(0, 80),
+            title:
+                message.slice(0, 80) ||
+                (images.length === 1 ? 'An image' : `${images.length} images`),
             head_sha: CHAT_HEAD_SHA,
             cost_usd: 0,
             status: 'idle',
@@ -1062,14 +1127,17 @@ const handlers: Record<string, (args: any) => unknown> = {
             turn: 0,
         };
         state.chats.set(chat.id, chat);
-        chatTurn(chat, message, true);
+        chatTurn(chat, message, true, images);
         return { okay: true, message: '', chat: chatPayload(chat) };
     },
 
     'RPCHandler.SendChatMessage': args => {
         const chat = findChat(args.ChatID);
         const message = String(args.Message ?? '').trim();
-        if (!message)
+        const images = decodeChatImages(args.Images);
+        if (typeof images === 'string')
+            return { okay: false, message: images, chat: chatPayload(chat) };
+        if (!message && images.length === 0)
             return { okay: false, message: 'the message is empty', chat: chatPayload(chat) };
         if (chat.status === 'running') {
             return {
@@ -1081,7 +1149,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         // A fork's first turn opens its conversation, attaching the PR.
         const attach = !chat.head_sha;
         if (attach) chat.head_sha = CHAT_HEAD_SHA;
-        chatTurn(chat, message, attach);
+        chatTurn(chat, message, attach, images);
         return { okay: true, message: '', chat: chatPayload(chat) };
     },
 
@@ -1146,6 +1214,19 @@ const handlers: Record<string, (args: any) => unknown> = {
     },
 
     'RPCHandler.GetChat': args => ({ chat: chatPayload(findChat(args.ChatID)) }),
+
+    'RPCHandler.GetChatImage': args => {
+        const chat = state.chats.get(String(args.ChatID));
+        const image = chat?.messages
+            .flatMap(m => m.images ?? [])
+            .find(img => img.file === args.File);
+        if (!chat || !image) return { okay: false, error: "that isn't one of the chat's images" };
+        return {
+            okay: true,
+            path: join(CHAT_IMAGES_DIR, chat.id, image.file),
+            content_type: image.mime_type,
+        };
+    },
 
     'RPCHandler.StopChat': args => {
         const chat = findChat(args.ChatID);

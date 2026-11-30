@@ -1,15 +1,26 @@
 import { describe, expect, test } from 'bun:test';
 import {
+    acceptImages,
     agentBackend,
     agentLabel,
     agentOptions,
     anySessionRunning,
     attachedLabel,
+    byteSize,
+    chatImageUrl,
     chatIsStale,
     elapsedLabel,
+    encodeImages,
     findAgent,
     formatCost,
+    imageLabel,
     isSendKey,
+    MAX_CHAT_IMAGE_BYTES,
+    MAX_CHAT_IMAGES,
+    toBase64,
+    transferHasFiles,
+    transferHasText,
+    transferImages,
     loadChatModel,
     modelLabel,
     otherAgents,
@@ -213,6 +224,13 @@ describe('panel behavior', () => {
         expect(shouldCloseOnLeave({ pinned: true, focusInside: false, draft: '' })).toBe(false);
         expect(shouldCloseOnLeave({ pinned: false, focusInside: true, draft: '' })).toBe(false);
         expect(shouldCloseOnLeave({ pinned: false, focusInside: false, draft: 'Why' })).toBe(false);
+        // Images waiting to be sent are a message half written too.
+        expect(
+            shouldCloseOnLeave({ pinned: false, focusInside: false, draft: '', images: 1 })
+        ).toBe(false);
+        expect(
+            shouldCloseOnLeave({ pinned: false, focusInside: false, draft: '', images: 0 })
+        ).toBe(true);
     });
 
     test('Enter sends; Shift+Enter and composing do not', () => {
@@ -280,5 +298,84 @@ describe('sessions', () => {
             anySessionRunning([session, { ...session, id: 'c2', status: 'running' }], null)
         ).toBe(true);
         expect(anySessionRunning([session], open)).toBe(true);
+    });
+});
+
+describe('chat images', () => {
+    const png = (name: string, size = 100) => ({ name, type: 'image/png', size });
+
+    test('acceptImages takes the images the server would, and says why not the rest', () => {
+        expect(acceptImages([], [png('a.png'), png('b.png')])).toEqual({
+            accepted: [png('a.png'), png('b.png')],
+            error: null,
+        });
+        const svg = { name: 'logo.svg', type: 'image/svg+xml', size: 10 };
+        expect(acceptImages([], [svg, png('a.png')])).toEqual({
+            accepted: [png('a.png')],
+            error: "logo.svg isn't a PNG, JPEG, GIF or WebP image.",
+        });
+        for (const type of ['image/jpeg', 'image/gif', 'image/webp']) {
+            expect(acceptImages([], [{ name: 'x', type, size: 1 }]).accepted).toHaveLength(1);
+        }
+        expect(acceptImages([], [png('', 0)]).error).toBe('The image is empty.');
+        expect(acceptImages([], [png('huge.png', MAX_CHAT_IMAGE_BYTES + 1)]).error).toBe(
+            'huge.png is 20 MB; an image can be at most 20 MB.'
+        );
+        // Counted with the ones already attached.
+        const pending = Array.from({ length: MAX_CHAT_IMAGES - 1 }, () => ({ file: { size: 1 } }));
+        const full = acceptImages(pending, [png('a.png'), png('b.png')]);
+        expect(full.accepted).toEqual([png('a.png')]);
+        expect(full.error).toBe('A message can attach at most 10 images.');
+        const heavy = [{ file: { size: 15 * 1024 * 1024 } }, { file: { size: 15 * 1024 * 1024 } }];
+        expect(acceptImages(heavy, [png('c.png', 15 * 1024 * 1024)]).error).toBe(
+            "A message's images can come to at most 40 MB."
+        );
+    });
+
+    test('transferImages finds the images a paste or drop carries', () => {
+        const file = (name: string, type: string) => new File(['x'], name, { type });
+        const shot = file('image.png', 'image/png');
+        const notes = file('notes.txt', 'text/plain');
+        expect(transferImages({ types: ['Files'], files: [shot, notes] })).toEqual([shot]);
+        // A paste that hands it over as an item only.
+        expect(
+            transferImages({
+                types: ['Files'],
+                files: [],
+                items: [
+                    { kind: 'string', type: 'text/plain', getAsFile: () => null },
+                    { kind: 'file', type: 'image/png', getAsFile: () => shot },
+                ],
+            })
+        ).toEqual([shot]);
+        expect(transferImages({ types: ['text/plain'], files: [] })).toEqual([]);
+        expect(transferImages(null)).toEqual([]);
+
+        expect(transferHasText({ types: ['Files', 'text/plain'] })).toBe(true);
+        expect(transferHasText({ types: ['Files'] })).toBe(false);
+        expect(transferHasFiles({ types: ['Files'] })).toBe(true);
+        expect(transferHasFiles({ types: ['text/plain'] })).toBe(false);
+    });
+
+    test('images are labelled, sized and loaded through the bridge', () => {
+        expect(imageLabel({ name: 'shot.png' }, 0)).toBe('shot.png');
+        expect(imageLabel({}, 1)).toBe('Image 2');
+        expect(byteSize(800)).toBe('800 bytes');
+        expect(byteSize(340 * 1024)).toBe('340 KB');
+        expect(byteSize(12 * 1024 * 1024)).toBe('12 MB');
+        expect(chatImageUrl('c 1', 'images/ab.png')).toBe(
+            '/api/chat-image?chat=c+1&file=images%2Fab.png'
+        );
+    });
+
+    test('images are sent as base64', async () => {
+        expect(toBase64(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe('iVBORw==');
+        // Large enough to need more than one piece.
+        const big = new Uint8Array(100_000).map((_, i) => i % 251);
+        expect(toBase64(big)).toBe(Buffer.from(big).toString('base64'));
+        const file = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+        expect(await encodeImages([{ id: '1', name: 'a.png', file, url: '' }])).toEqual([
+            { Name: 'a.png', Data: 'AQID' },
+        ]);
     });
 });

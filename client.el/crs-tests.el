@@ -46,6 +46,8 @@
                 crs-chat crs-chat-send crs-chat-stop crs-chat-new crs-chat-switch
                 crs-chat-select-model crs-chat-select-agent crs-chat-fork
                 crs-chat-refresh crs-chat-delete crs-chat-quit
+                crs-chat-attach-image crs-chat-paste-image crs-chat-remove-image
+                crs-chat-yank crs-chat-open-image
                 crs-show-filtered-diff crs-show-full-diff
                 crs-show-diff-since-last-review crs-show-diff-since-last-interaction
                 crs-show-discussion crs-discussion-visit-thread
@@ -114,7 +116,8 @@
                  crs--chat-timer crs--chat-owner crs--chat-id crs--chat
                  crs--chat-backend crs--chat-backend-picked crs--chat-model crs--chat-shown
                  crs--chat-fetching crs--chat-sending crs--chat-input-start
-                 crs--chat-prompt))
+                 crs--chat-prompt crs--chat-images crs-chat-show-images
+                 crs-chat-image-max-size crs-chat-clipboard-image-command))
     (should (boundp var))))
 
 ;;; --- Modes can be entered without error ---
@@ -3072,6 +3075,251 @@ the transcript, so the transcript's `read-only' must not rely on it."
         (should-error (crs-chat-send) :type 'user-error)
         (should-not calls)))))
 
+;;; --- Review chat images ---
+
+(defconst crs-test--png (concat "\x89PNG\r\n\x1a\n" (make-string 24 ?\0))
+  "The start of a PNG: enough for the chat to tell it is one.")
+(defconst crs-test--jpeg (concat "\xff\xd8\xff\xe0" (make-string 24 ?\0))
+  "The start of a JPEG.")
+
+(defun crs-test--image-file (name data)
+  "A temporary file called NAME holding DATA, a unibyte string; its path."
+  (let ((file (expand-file-name name (make-temp-file "crs-chat-images" t))))
+    (let ((coding-system-for-write 'binary))
+      (write-region data nil file nil 'silent))
+    file))
+
+(ert-deftest crs-test-chat-image-mime ()
+  "An image's kind is told by its bytes: PNG, JPEG, GIF and WebP only."
+  (should (equal (crs--chat-image-mime crs-test--png) "image/png"))
+  (should (equal (crs--chat-image-mime crs-test--jpeg) "image/jpeg"))
+  (should (equal (crs--chat-image-mime "GIF89a......") "image/gif"))
+  (should (equal (crs--chat-image-mime "RIFF\x24\0\0\0WEBPVP8 ") "image/webp"))
+  (should-not (crs--chat-image-mime "<svg xmlns='http://www.w3.org/2000/svg'/>"))
+  (should-not (crs--chat-image-mime "RIFF\x24\0\0\0WAVEfmt "))
+  (should-not (crs--chat-image-mime ""))
+  ;; Bytes that come as a multibyte string, as a selection can.
+  (should (equal (crs--chat-image-mime (string-to-multibyte crs-test--png)) "image/png"))
+  (should (equal (crs--chat-unibyte (string-to-multibyte crs-test--png)) crs-test--png))
+  (should (crs--chat-image-file-p "/tmp/Shot.PNG"))
+  (should (crs--chat-image-file-p "/tmp/a.jpeg"))
+  (should-not (crs--chat-image-file-p "/tmp/notes.txt"))
+  (should (equal (crs--chat-size-label 800) "800 bytes"))
+  (should (equal (crs--chat-size-label (* 340 1024)) "340 KB"))
+  (should (equal (crs--chat-size-label (* 12 1024 1024)) "12 MB")))
+
+(ert-deftest crs-test-chat-attaches-and-sends-images ()
+  "Images attached from a file and the clipboard go with the message, then leave."
+  (let ((reply `((okay . t) (message . "")
+                 (chat . ,(crs-test--chat 'status "running")))))
+    (crs-test--with-chat
+        `(("RPCHandler.StartChat" . ,(lambda (_params) reply)))
+      (setq crs-chat-backends crs-test--chat-backends)
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (should (string-match-p "C-c C-i attaches an image, C-c C-p pastes one" (crs-test--chat-text)))
+        (crs-chat-attach-image (crs-test--image-file "login.png" crs-test--png))
+        (cl-letf (((symbol-function 'crs--chat-clipboard-image-native)
+                   (lambda (&rest _) (cons "image/jpeg" crs-test--jpeg))))
+          (crs-chat-paste-image))
+        (should (equal (mapcar (lambda (img) (plist-get img :name)) crs--chat-images) '("login.png" "")))
+        (let ((line (overlay-get crs--chat-prompt 'before-string)))
+          (should (string-match-p "📎 login.png  Image 2  · C-c DEL takes one off" line)))
+        ;; What isn't an image the server would take is refused.
+        (should-error (crs-chat-attach-image (crs-test--image-file "notes.png" "just text"))
+                      :type 'user-error)
+        (should-error (crs--chat-add-image (make-string (1+ crs--chat-max-image-bytes) ?\0) "big.png")
+                      :type 'user-error)
+        (should (= (length crs--chat-images) 2))
+        ;; Images alone are a message.
+        (goto-char (point-max))
+        (setq calls nil)
+        (crs-chat-send)
+        (let ((params (aref (cdar calls) 0)))
+          (should (equal (cdr (assq 'Message params)) ""))
+          (should (equal (append (cdr (assq 'Images params)) nil)
+                         `(((Name . "login.png") (Data . ,(base64-encode-string crs-test--png t)))
+                           ((Name . "") (Data . ,(base64-encode-string crs-test--jpeg t)))))))
+        (should-not crs--chat-images)
+        (should-not (string-match-p "📎" (overlay-get crs--chat-prompt 'before-string)))))))
+
+(ert-deftest crs-test-chat-refused-images-stay ()
+  "A message the server refuses keeps its images, to send again; one without any sends none."
+  (let ((reply `((okay . :json-false) (message . "notes.png isn't a PNG")
+                 (chat . ,(crs-test--chat)))))
+    (crs-test--with-chat
+        `(("RPCHandler.SendChatMessage" . ,(lambda (_params) reply)))
+      (setq crs-chat-backends crs-test--chat-backends)
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+        (crs--chat-render (current-buffer))
+        (crs--chat-add-image crs-test--png "")
+        (goto-char (point-max))
+        (insert "Look")
+        (crs-chat-send)
+        (should (= (length crs--chat-images) 1))
+        (should (equal (crs--chat-input) "Look"))
+        ;; Taken off, the message goes without.
+        (crs-chat-remove-image)
+        (should-not crs--chat-images)
+        (should-error (crs-chat-remove-image) :type 'user-error)
+        (setq reply `((okay . t) (chat . ,(crs-test--chat))))
+        (crs-chat-send)
+        (should (equal (json-encode (cdar calls)) "[{\"ChatID\":\"chat-1\",\"Message\":\"Look\"}]"))))))
+
+(ert-deftest crs-test-chat-remove-image-asks-which ()
+  "Of several images, the one picked is taken off; with a prefix argument, all."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (crs--chat-add-image crs-test--png "a.png")
+      (crs--chat-add-image crs-test--jpeg "")
+      (crs--chat-add-image crs-test--png "c.png")
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _)
+                   (should (equal (mapcar #'car choices)
+                                  '("1. a.png (32 bytes)" "2. Image 2 (28 bytes)" "3. c.png (32 bytes)")))
+                   "2. Image 2 (28 bytes)")))
+        (crs-chat-remove-image))
+      (should (equal (mapcar (lambda (img) (plist-get img :name)) crs--chat-images) '("a.png" "c.png")))
+      (crs-chat-remove-image t)
+      (should-not crs--chat-images)
+      ;; Eleven is one too many.
+      (dotimes (_ crs--chat-max-images) (crs--chat-add-image crs-test--png ""))
+      (should-error (crs--chat-add-image crs-test--png "") :type 'user-error))))
+
+(ert-deftest crs-test-chat-transcript-shows-images ()
+  "A message's images are image links to their files, which open on RET."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (let ((file (crs-test--image-file "0123456789abcdef.png" crs-test--png)))
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket)
+                        (crs-test--chat 'messages
+                                        (vector `((id . 1) (role . "user") (content . "Why so red?")
+                                                  (images . [((file . "images/0123456789abcdef.png")
+                                                              (name . "shot [1].png") (mime_type . "image/png")
+                                                              (size . 32) (path . ,file))
+                                                             ((file . "images/fedcba9876543210.jpg")
+                                                              (mime_type . "image/jpeg") (size . 9))]))
+                                                '((id . 2) (role . "user") (content . "")
+                                                  (images . [((file . "images/0123456789abcdef.png")
+                                                              (mime_type . "image/png") (size . 32)
+                                                              (path . "/no where/x.png"))])))))
+        (crs--chat-render (current-buffer))
+        (should (equal (crs-test--chat-text)
+                       (concat "# You\n\nWhy so red?\n\n"
+                               "![shot 1.png](" file ")\n📎 Image 2\n\n"
+                               "# You\n\n![Image 1](</no where/x.png>)\n\n")))
+        ;; The link carries its file, which an overlay opens.
+        (goto-char (point-min))
+        (search-forward "![shot")
+        (let ((ov (seq-find (lambda (ov) (overlay-get ov 'crs-chat-image)) (overlays-at (point)))))
+          (should ov)
+          (should (equal (overlay-get ov 'crs-chat-image-path) file))
+          (should (eq (lookup-key (overlay-get ov 'keymap) (kbd "RET")) #'crs-chat-open-image))
+          (let ((opened nil))
+            (cl-letf (((symbol-function 'find-file-other-window) (lambda (f) (setq opened f))))
+              (crs-chat-open-image))
+            (should (equal opened file))))
+        ;; Drawn again, the overlays are made afresh rather than piling up.
+        (crs--chat-render (current-buffer))
+        (should (= (length (seq-filter (lambda (ov) (overlay-get ov 'crs-chat-image))
+                                       (overlays-in (point-min) (point-max))))
+                   2))))))
+
+(ert-deftest crs-test-chat-yank-pastes-an-image-from-the-clipboard ()
+  "In a graphical frame, `yank' attaches the clipboard's image when it holds no text."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (goto-char (point-max))
+      (let ((targets [TARGETS TIMESTAMP image/png])
+            (yanked nil))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'gui-get-selection)
+                   (lambda (_selection &optional type)
+                     (pcase type
+                       ('TARGETS targets)
+                       ('image/png crs-test--png)
+                       ('UTF8_STRING "copied text"))))
+                  ((symbol-function 'yank) (lambda (&optional _arg) (setq yanked t))))
+          (crs-chat-yank)
+          (should (= (length crs--chat-images) 1))
+          (should-not yanked)
+          ;; Text on the clipboard too: a plain yank.
+          (setq targets [TARGETS UTF8_STRING image/png])
+          (crs-chat-yank)
+          (should yanked)
+          (should (= (length crs--chat-images) 1))
+          ;; A prefix argument always yanks.
+          (setq targets [TARGETS image/png] yanked nil)
+          (crs-chat-yank 2)
+          (should yanked)
+          ;; The explicit paste takes the image whatever else is there.
+          (setq targets [TARGETS UTF8_STRING image/png])
+          (crs-chat-paste-image)
+          (should (= (length crs--chat-images) 2))))
+      ;; In a terminal, `yank' is just `yank'.
+      (let ((yanked nil))
+        (cl-letf (((symbol-function 'yank) (lambda (&optional _arg) (setq yanked t)))
+                  ((symbol-function 'crs--chat-clipboard-image-external) (lambda () (error "Not asked"))))
+          (crs-chat-yank)
+          (should yanked))))))
+
+(ert-deftest crs-test-chat-paste-image-runs-a-program ()
+  "Where Emacs can't read the clipboard, a program that can is run."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (let ((ran nil))
+        (cl-letf (((symbol-function 'call-process)
+                   (lambda (program _infile destination _display &rest args)
+                     (setq ran (cons program args))
+                     (should (equal destination '(t nil)))
+                     (insert crs-test--png)
+                     0)))
+          (let ((crs-chat-clipboard-image-command '("my-paste" "--png")))
+            (crs-chat-paste-image))
+          (should (equal ran '("my-paste" "--png")))
+          (should (equal (plist-get (car crs--chat-images) :data) crs-test--png))))
+      ;; One that writes nothing: no image.
+      (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 1)))
+        (let ((crs-chat-clipboard-image-command '("my-paste")))
+          (should-error (crs-chat-paste-image) :type 'user-error))))
+    ;; The program is picked by what is installed.
+    (cl-letf (((symbol-function 'executable-find) (lambda (name) (member name '("xclip" "pngpaste"))))
+              ((symbol-function 'getenv) (lambda (name) (and (equal name "DISPLAY") ":0"))))
+      (let ((crs-chat-clipboard-image-command nil))
+        (should (equal (crs--chat-clipboard-command)
+                       '("xclip" "-selection" "clipboard" "-target" "image/png" "-out")))
+        (let ((system-type 'darwin))
+          (cl-letf (((symbol-function 'getenv) #'ignore))
+            (should (equal (crs--chat-clipboard-command) '("pngpaste" "-")))))))
+    ;; What osascript prints for the clipboard as PNG.
+    (should (equal (crs--chat-osascript-png "«data PNGf89504E470D0A1A0A»\n") "\x89PNG\r\n\x1a\n"))
+    (should-not (crs--chat-osascript-png "execution error: Can't make some data into the expected type."))))
+
+(ert-deftest crs-test-chat-drops-and-yank-media-attach-images ()
+  "An image file dropped on the buffer is attached, as is an image `yank-media' pastes."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (let ((file (crs-test--image-file "drop.png" crs-test--png)))
+        (should (eq (cdr (assoc "^file:" dnd-protocol-alist)) #'crs--chat-dnd-file))
+        (should (eq (crs--chat-dnd-file (concat "file://" file) 'copy) 'private))
+        (should (equal (plist-get (car crs--chat-images) :name) "drop.png"))
+        ;; Anything else opens as a drop would elsewhere.
+        (let ((opened nil))
+          (cl-letf (((symbol-function 'dnd-open-file) (lambda (url _action) (setq opened url))))
+            (crs--chat-dnd-file "file:///tmp/notes.txt" 'copy))
+          (should (equal opened "file:///tmp/notes.txt"))))
+      (crs--chat-yank-media-image 'image/jpeg crs-test--jpeg)
+      (should (equal (plist-get (cadr crs--chat-images) :mime) "image/jpeg"))
+      (when (boundp 'yank-media--registered-handlers)
+        (should (rassq #'crs--chat-yank-media-image yank-media--registered-handlers))))))
+
 (ert-deftest crs-test-chat-follows-notifications-one-read-at-a-time ()
   "Server.ChatChanged re-reads the chat it names; reads don't pile up."
   (let ((pending '())
@@ -3231,8 +3479,11 @@ the transcript, so the transcript's `read-only' must not rely on it."
                      ("C-c C-v" . crs-chat-sessions) ("C-c {" . crs-chat-previous-session)
                      ("C-c }" . crs-chat-next-session)
                      ("C-c C-r" . crs-chat-refresh) ("C-c C-d" . crs-chat-delete)
+                     ("C-c C-i" . crs-chat-attach-image) ("C-c C-p" . crs-chat-paste-image)
+                     ("C-c DEL" . crs-chat-remove-image)
                      ("C-c C-q" . crs-chat-quit)))
     (should (eq (lookup-key crs-chat-mode-map (kbd (car binding))) (cdr binding))))
+  (should (eq (lookup-key crs-chat-mode-map [remap yank]) #'crs-chat-yank))
   (should (eq (lookup-key crs-chat-mode-map (kbd "C-c C-f")) #'markdown-outline-next-same-level))
   (should (eq (lookup-key crs-chat-mode-map (kbd "C-c C-o")) #'markdown-follow-thing-at-point))
   (dolist (binding '(("RET" . crs-chat-sessions-open) ("n" . crs-chat-sessions-new)

@@ -2017,6 +2017,7 @@ canvas {
 }
 
 .crs-chat-panel {
+    position: relative;
     order: -1;
     width: 80vw;
     height: min(560px, calc(100vh - 120px));
@@ -2419,6 +2420,50 @@ canvas {
     color: var(--text-secondary);
 }
 
+/* The images a reviewer's message attached, as thumbnails that open full size. */
+.crs-chat-images {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+}
+
+.crs-chat-user-text + .crs-chat-images {
+    margin-top: 6px;
+}
+
+.crs-chat-image {
+    display: block;
+    line-height: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg-primary);
+}
+
+.crs-chat-image img {
+    display: block;
+    height: 96px;
+    max-width: 220px;
+    object-fit: cover;
+}
+
+/* Files dragged over the panel: drop them to attach them. */
+.crs-chat-drop {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--accent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bg-secondary) 85%, transparent);
+    color: var(--text-primary);
+    font-weight: 600;
+    pointer-events: none;
+}
+
 .crs-chat-message--assistant {
     align-self: stretch;
     background: var(--bg-primary);
@@ -2510,10 +2555,92 @@ canvas {
 
 .crs-chat-compose {
     display: flex;
+    flex-direction: column;
     gap: 8px;
-    align-items: flex-end;
     padding: 8px 10px 10px;
     border-top: 1px solid var(--border);
+}
+
+.crs-chat-compose-row {
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+}
+
+.crs-chat-attach {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    max-height: 2.6em;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text-secondary);
+    padding: 0 7px;
+    cursor: pointer;
+}
+
+.crs-chat-attach:hover:not(:disabled),
+.crs-chat-attach:focus-visible {
+    color: var(--text-primary);
+    border-color: var(--accent);
+    outline: none;
+}
+
+.crs-chat-attach:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* The images the message being written attaches, each with a remove button. */
+.crs-chat-pending {
+    list-style: none;
+    margin: 0;
+    padding: 6px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.crs-chat-pending-image {
+    position: relative;
+}
+
+.crs-chat-pending-image img {
+    display: block;
+    width: 52px;
+    height: 52px;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-primary);
+}
+
+.crs-chat-pending-remove {
+    position: absolute;
+    top: -7px;
+    right: -7px;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.crs-chat-pending-remove:hover,
+.crs-chat-pending-remove:focus-visible {
+    border-color: var(--danger);
+    color: var(--text-danger);
+    outline: none;
 }
 
 .crs-chat-input {
@@ -2569,6 +2696,11 @@ canvas {
     .crs-chat-text-button,
     .crs-chat-sessions-toggle {
         min-height: 32px;
+    }
+
+    .crs-chat-pending-remove {
+        width: 26px;
+        height: 26px;
     }
 
     /* Room for the session's title beside the buttons. */

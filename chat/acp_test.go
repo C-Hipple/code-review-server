@@ -91,7 +91,7 @@ func TestACPTurnStreamsTheReplyAndTheToolCalls(t *testing.T) {
 	if newSession.Cwd != dir || newSession.McpServers == nil || newSession.AdditionalDirectories != nil {
 		t.Errorf("session/new = %+v (no additionalDirectories for an agent that doesn't offer them)", newSession)
 	}
-	var prompt acpPromptRequest
+	var prompt sentPrompt
 	entries[2].params(&prompt)
 	if len(prompt.Prompt) != 2 || prompt.Prompt[0].Text != "Be brief." || prompt.Prompt[1].Text != "Is it fine?" {
 		t.Errorf("a new conversation's prompt should carry the system prompt first: %+v", prompt.Prompt)
@@ -135,7 +135,7 @@ func TestACPKeepsTheAgentRunningForTheChatsNextTurn(t *testing.T) {
 	if m := methods(entries); !slices.Equal(m, []string{"initialize", "session/new", "session/prompt", "session/prompt"}) {
 		t.Errorf("methods = %v", m)
 	}
-	var prompt acpPromptRequest
+	var prompt sentPrompt
 	entries[len(entries)-1].params(&prompt)
 	if len(prompt.Prompt) != 1 || prompt.Prompt[0].Text != "@plain again" {
 		t.Errorf("a resumed turn's prompt is the message alone: %+v", prompt.Prompt)
@@ -594,7 +594,7 @@ func TestACPManagerStartsOverForAnAgentThatCantResume(t *testing.T) {
 	var prompts []string
 	for _, e := range logs() {
 		if e.method() == "session/prompt" {
-			var p acpPromptRequest
+			var p sentPrompt
 			e.params(&p)
 			prompts = append(prompts, p.Prompt[len(p.Prompt)-1].Text)
 		}

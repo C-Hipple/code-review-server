@@ -1,19 +1,36 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type ClipboardEvent,
+    type DragEvent,
+    type KeyboardEvent,
+} from 'react';
+import {
+    acceptImages,
     agentOptions,
     anySessionRunning,
     attachedLabel,
+    byteSize,
+    CHAT_IMAGE_TYPES,
+    chatImageUrl,
     chatIsStale,
     elapsedLabel,
     formatCost,
+    imageLabel,
     isSendKey,
     modelLabel,
     otherAgents,
     sessionDetail,
     shouldCloseOnLeave,
+    transferHasFiles,
+    transferHasText,
+    transferImages,
     type ChatBackendInfo,
     type ChatMessage,
     type ChatSummary,
+    type PendingImage,
 } from '../chat_utils';
 import { useChat, type ChatState } from '../hooks/useChat';
 import GitHubMarkdown from './GitHubMarkdown';
@@ -42,12 +59,18 @@ const CLOSE_DELAY_MS = 400;
  * clears the context and Fork carries the open one into a fresh context. A
  * new session talks to the server's default agent unless the reviewer picks
  * another, and an open one can be carried over to another agent (a fork).
+ *
+ * A message can attach images: pasted into the box (a screenshot, Ctrl+V),
+ * dropped on the panel, or picked with the attach button. They wait under
+ * the box as thumbnails until the message is sent.
  */
 export default function ChatWidget({ owner, repo, number, raised = false }: ChatWidgetProps) {
     const state = useChat({ owner, repo, number });
     const [open, setOpen] = useState(false);
     const [pinned, setPinned] = useState(false);
     const [input, setInput] = useState('');
+    const [images, setImages] = useState<PendingImage[]>([]);
+    const [attachError, setAttachError] = useState<string | null>(null);
     const rootRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const hovering = useRef(false);
@@ -61,9 +84,14 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
     };
     useEffect(() => clearTimers, []);
 
+    // The thumbnails' object URLs go with the widget.
+    const imagesRef = useRef(images);
+    imagesRef.current = images;
+    useEffect(() => () => imagesRef.current.forEach(img => URL.revokeObjectURL(img.url)), []);
+
     // Read when a close timer fires, so it sees the state as it is then.
-    const closeState = useRef({ pinned, input });
-    closeState.current = { pinned, input };
+    const closeState = useRef({ pinned, input, images: images.length });
+    closeState.current = { pinned, input, images: images.length };
     const maybeClose = () => {
         const focusInside = !!rootRef.current?.contains(document.activeElement);
         if (
@@ -116,10 +144,42 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
         setTimeout(() => textareaRef.current?.focus(), 0);
     };
 
+    // Pasted (`pasted`), dropped or picked files join the message being
+    // written, the ones the server would refuse left out with a word why.
+    const attach = (files: File[], pasted: boolean) => {
+        const { accepted, error } = acceptImages(images, files);
+        setAttachError(error);
+        if (accepted.length === 0) return;
+        const added = accepted.map(file => ({
+            id: `${Date.now()}-${Math.random()}`,
+            // A browser names a pasted screenshot image.png, which says nothing.
+            name: pasted && /^image\.(png|jpe?g|gif|webp)$/i.test(file.name) ? '' : file.name,
+            file,
+            url: URL.createObjectURL(file),
+        }));
+        setImages(prev => [...prev, ...added]);
+    };
+    const removeImage = (id: string) => {
+        setAttachError(null);
+        setImages(prev =>
+            prev.filter(img => {
+                if (img.id !== id) return true;
+                URL.revokeObjectURL(img.url);
+                return false;
+            })
+        );
+    };
+
     const submit = async () => {
         const text = input;
-        if (!text.trim()) return;
-        if (await state.send(text)) setInput('');
+        const sent = images;
+        if (!text.trim() && sent.length === 0) return;
+        if (await state.send(text, sent)) {
+            setInput('');
+            setAttachError(null);
+            sent.forEach(img => URL.revokeObjectURL(img.url));
+            setImages(prev => prev.filter(img => !sent.includes(img)));
+        }
     };
 
     const running = anySessionRunning(state.chats, state.chat);
@@ -147,6 +207,10 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
                     state={state}
                     input={input}
                     onInput={setInput}
+                    images={images}
+                    onAttach={attach}
+                    onRemoveImage={removeImage}
+                    attachError={attachError}
                     onSubmit={submit}
                     pinned={pinned}
                     onTogglePin={() => setPinned(p => !p)}
@@ -174,6 +238,13 @@ interface ChatPanelProps {
     state: ChatState;
     input: string;
     onInput: (value: string) => void;
+    /** The images the message being written attaches. */
+    images: PendingImage[];
+    /** Files pasted (`pasted`), dropped or picked, to attach. */
+    onAttach: (files: File[], pasted: boolean) => void;
+    onRemoveImage: (id: string) => void;
+    /** Why files weren't attached, when some weren't. */
+    attachError: string | null;
     onSubmit: () => void;
     pinned: boolean;
     onTogglePin: () => void;
@@ -186,6 +257,10 @@ export function ChatPanel({
     state,
     input,
     onInput,
+    images,
+    onAttach,
+    onRemoveImage,
+    attachError,
     onSubmit,
     pinned,
     onTogglePin,
@@ -218,6 +293,36 @@ export function ChatPanel({
     const cost = chat ? formatCost(chat.cost_usd) : null;
     const disabled = !!unavailable || noBackends || backends === null;
 
+    // Images come pasted into the box, dropped anywhere on the panel, or
+    // picked with the attach button.
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const [dropping, setDropping] = useState(false);
+    const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+        const files = transferImages(e.clipboardData);
+        if (files.length === 0 || disabled) return;
+        // Copied with text too (an image on a web page), the text pastes as usual.
+        if (!transferHasText(e.clipboardData)) e.preventDefault();
+        onAttach(files, true);
+    };
+    const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+        if (disabled || !transferHasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        setDropping(true);
+    };
+    const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+    };
+    const onDrop = (e: DragEvent<HTMLDivElement>) => {
+        setDropping(false);
+        if (disabled || !transferHasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        const files = Array.from(e.dataTransfer.files);
+        if (files.length > 0) onAttach(files, false);
+        textareaRef.current?.focus();
+    };
+    const canSend = !disabled && !state.sending && (!!input.trim() || images.length > 0);
+
     // The list of the PR's sessions, shown in place of the conversation.
     const [listOpen, setListOpen] = useState(false);
     const newSession = () => {
@@ -232,7 +337,19 @@ export function ChatPanel({
     const canFork = !!chat && !running && !state.sending;
 
     return (
-        <div className="crs-chat-panel" role="dialog" aria-label="Review chat">
+        <div
+            className={`crs-chat-panel${dropping ? ' crs-chat-panel--dropping' : ''}`}
+            role="dialog"
+            aria-label="Review chat"
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+        >
+            {dropping && (
+                <div className="crs-chat-drop" aria-hidden="true">
+                    Drop images to attach them
+                </div>
+            )}
             <div className="crs-chat-header">
                 <span className="crs-chat-title">Chat</span>
                 <button
@@ -347,9 +464,9 @@ export function ChatPanel({
                 </>
             )}
 
-            {state.error && (
+            {(state.error || attachError) && (
                 <div className="crs-chat-error" role="alert">
-                    {state.error}
+                    {state.error || attachError}
                 </div>
             )}
 
@@ -360,36 +477,87 @@ export function ChatPanel({
                     if (!running) onSubmit();
                 }}
             >
-                <textarea
-                    ref={textareaRef}
-                    className="crs-chat-input"
-                    aria-label="Message"
-                    placeholder={
-                        chat ? 'Reply… (Enter to send)' : 'Ask about this PR… (Enter to send)'
-                    }
-                    rows={2}
-                    value={input}
-                    disabled={disabled}
-                    onChange={e => onInput(e.target.value)}
-                    onKeyDown={onKeyDown}
-                />
-                {running ? (
+                {images.length > 0 && (
+                    <ul className="crs-chat-pending" aria-label="Images to send">
+                        {images.map((img, i) => {
+                            const label = imageLabel(img, i);
+                            return (
+                                <li key={img.id} className="crs-chat-pending-image">
+                                    <img
+                                        src={img.url}
+                                        alt={label}
+                                        title={`${label} · ${byteSize(img.file.size)}`}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="crs-chat-pending-remove"
+                                        aria-label={`Remove ${label}`}
+                                        title="Remove"
+                                        onClick={() => onRemoveImage(img.id)}
+                                    >
+                                        ×
+                                    </button>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+                <div className="crs-chat-compose-row">
                     <button
                         type="button"
-                        className="crs-chat-send crs-chat-send--stop"
-                        onClick={state.stop}
+                        className="crs-chat-attach"
+                        aria-label="Attach images"
+                        title="Attach images: pick them, or paste (Ctrl+V) or drop them here"
+                        disabled={disabled}
+                        onClick={() => fileInputRef.current?.click()}
                     >
-                        Stop
+                        <ImageIcon />
                     </button>
-                ) : (
-                    <button
-                        type="submit"
-                        className="crs-chat-send"
-                        disabled={disabled || state.sending || !input.trim()}
-                    >
-                        {state.sending ? '…' : 'Send'}
-                    </button>
-                )}
+                    <input
+                        ref={fileInputRef}
+                        className="crs-chat-file-input"
+                        type="file"
+                        accept={CHAT_IMAGE_TYPES.join(',')}
+                        multiple
+                        hidden
+                        aria-hidden="true"
+                        tabIndex={-1}
+                        onChange={e => {
+                            const files = Array.from(e.target.files ?? []);
+                            // So picking the same file again still counts.
+                            e.target.value = '';
+                            if (files.length > 0) onAttach(files, false);
+                            textareaRef.current?.focus();
+                        }}
+                    />
+                    <textarea
+                        ref={textareaRef}
+                        className="crs-chat-input"
+                        aria-label="Message"
+                        placeholder={
+                            chat ? 'Reply… (Enter to send)' : 'Ask about this PR… (Enter to send)'
+                        }
+                        rows={2}
+                        value={input}
+                        disabled={disabled}
+                        onChange={e => onInput(e.target.value)}
+                        onKeyDown={onKeyDown}
+                        onPaste={onPaste}
+                    />
+                    {running ? (
+                        <button
+                            type="button"
+                            className="crs-chat-send crs-chat-send--stop"
+                            onClick={state.stop}
+                        >
+                            Stop
+                        </button>
+                    ) : (
+                        <button type="submit" className="crs-chat-send" disabled={!canSend}>
+                            {state.sending ? '…' : 'Send'}
+                        </button>
+                    )}
+                </div>
             </form>
         </div>
     );
@@ -485,7 +653,7 @@ function Conversation({
                 </div>
             )}
             {chat?.messages.map(m => (
-                <MessageView key={m.id} message={m} />
+                <MessageView key={m.id} message={m} chatId={chat.id} />
             ))}
             {running &&
                 (chat?.draft ? (
@@ -748,13 +916,34 @@ function ContinueWith({ state, disabled, onPick }: ContinueWithProps) {
     );
 }
 
-function MessageView({ message }: { message: ChatMessage }) {
+function MessageView({ message, chatId }: { message: ChatMessage; chatId: string }) {
     switch (message.role) {
         case 'user': {
             const attached = attachedLabel(message);
+            const images = message.images ?? [];
             return (
                 <div className="crs-chat-message crs-chat-message--user">
-                    <div className="crs-chat-user-text">{message.content}</div>
+                    {message.content && <div className="crs-chat-user-text">{message.content}</div>}
+                    {images.length > 0 && (
+                        <div className="crs-chat-images">
+                            {images.map((img, i) => {
+                                const url = chatImageUrl(chatId, img.file);
+                                const label = imageLabel(img, i);
+                                return (
+                                    <a
+                                        key={`${img.file}-${i}`}
+                                        className="crs-chat-image"
+                                        href={url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title={`${label} · ${byteSize(img.size)}`}
+                                    >
+                                        <img src={url} alt={label} loading="lazy" />
+                                    </a>
+                                );
+                            })}
+                        </div>
+                    )}
                     {attached && <div className="crs-chat-attached">📎 {attached}</div>}
                 </div>
             );
@@ -789,6 +978,29 @@ function MessageView({ message }: { message: ChatMessage }) {
         default:
             return <div className="crs-chat-notice">{message.content}</div>;
     }
+}
+
+function ImageIcon() {
+    return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect
+                x="3.5"
+                y="4.5"
+                width="17"
+                height="15"
+                rx="2.5"
+                stroke="currentColor"
+                strokeWidth="1.8"
+            />
+            <circle cx="9" cy="10" r="1.7" fill="currentColor" />
+            <path
+                d="m5 18 4.5-4.5 3 3 2.5-2.5L20 19"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
 }
 
 function ChatIcon() {

@@ -1,8 +1,11 @@
 // The review chat: a conversation with a local agent about the PR under
 // review, held by the server. The server config defines the agents and names
 // the default ([Chat] Agent), which a new session starts with; the reviewer
-// can pick another, or carry a session over to one by forking it. See
-// docs/protocol.md#review-chat for the RPCs these types mirror.
+// can pick another, or carry a session over to one by forking it. A message
+// can attach images — pasted, dropped or picked — which the agent sees with
+// it. See docs/protocol.md#review-chat for the RPCs these types mirror.
+
+import { API_BASE } from './api';
 
 /** A model a backend offers; `id` empty means "whatever the agent defaults to". */
 export interface ChatModel {
@@ -73,6 +76,24 @@ export interface ChatMessage {
     attached?: string[];
     diff_truncated?: boolean;
     head_sha?: string;
+    /** The images a reviewer's message attached. */
+    images?: ChatImage[];
+}
+
+/** An image a reviewer's message attached, as the server keeps it. */
+export interface ChatImage {
+    /** Where it is in the chat's working directory: `images/<hash>.png`. */
+    file: string;
+    /** What the reviewer called it; absent for one pasted. */
+    name?: string;
+    mime_type: string;
+    size: number;
+}
+
+/** An image as StartChat and SendChatMessage take one: its name and its bytes in base64. */
+export interface ChatImageArg {
+    Name: string;
+    Data: string;
 }
 
 export interface Chat extends ChatSummary {
@@ -279,14 +300,16 @@ export function attachedLabel(message: ChatMessage): string | null {
 /**
  * Whether the hover-opened panel should close now the pointer has left it.
  * It stays while the reviewer is working in it: pinned open, focus inside it,
- * or a message half written.
+ * or a message half written (words or images).
  */
 export function shouldCloseOnLeave(state: {
     pinned: boolean;
     focusInside: boolean;
     draft: string;
+    /** How many images the message being written attaches. */
+    images?: number;
 }): boolean {
-    return !state.pinned && !state.focusInside && state.draft.trim() === '';
+    return !state.pinned && !state.focusInside && state.draft.trim() === '' && !state.images;
 }
 
 /** The send keystroke: Enter alone sends; Shift+Enter (or an IME composing) is a newline. */
@@ -297,6 +320,137 @@ export function isSendKey(e: {
     nativeEvent?: { isComposing?: boolean };
 }): boolean {
     return e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing;
+}
+
+/** The kinds of image a message can attach: the ones the models read. */
+export const CHAT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+/** The most a message can attach, as the server has it. */
+export const MAX_CHAT_IMAGES = 10;
+export const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_CHAT_IMAGES_BYTES = 40 * 1024 * 1024;
+
+/** An image attached to the message being written, not sent yet. */
+export interface PendingImage {
+    id: string;
+    /** The file's name; empty for an image pasted from the clipboard. */
+    name: string;
+    file: Blob;
+    /** An object URL for its thumbnail, revoked once it is sent or removed. */
+    url: string;
+}
+
+/** A file, as a paste, a drop or a file picker hands one over. */
+interface ImageFile {
+    name: string;
+    type: string;
+    size: number;
+}
+
+/** "12 MB", "340 KB", "800 bytes". */
+export function byteSize(n: number): string {
+    if (n >= 1024 * 1024) return `${Math.round(n / (1024 * 1024))} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} bytes`;
+}
+
+/**
+ * Which of `files` the message being written can attach, beside the images it
+ * has (`pending`): those the server will take, while they fit. `error` says
+ * why the others can't.
+ */
+export function acceptImages<F extends ImageFile>(
+    pending: { file: { size: number } }[],
+    files: F[]
+): { accepted: F[]; error: string | null } {
+    const accepted: F[] = [];
+    let error: string | null = null;
+    let count = pending.length;
+    let total = pending.reduce((sum, p) => sum + p.file.size, 0);
+    for (const f of files) {
+        const label = f.name || 'The image';
+        if (!CHAT_IMAGE_TYPES.includes(f.type)) {
+            error = `${label} isn't a PNG, JPEG, GIF or WebP image.`;
+        } else if (f.size === 0) {
+            error = `${label} is empty.`;
+        } else if (f.size > MAX_CHAT_IMAGE_BYTES) {
+            error = `${label} is ${byteSize(f.size)}; an image can be at most ${byteSize(MAX_CHAT_IMAGE_BYTES)}.`;
+        } else if (count >= MAX_CHAT_IMAGES) {
+            error = `A message can attach at most ${MAX_CHAT_IMAGES} images.`;
+        } else if (total + f.size > MAX_CHAT_IMAGES_BYTES) {
+            error = `A message's images can come to at most ${byteSize(MAX_CHAT_IMAGES_BYTES)}.`;
+        } else {
+            accepted.push(f);
+            count++;
+            total += f.size;
+        }
+    }
+    return { accepted, error };
+}
+
+/** What a paste or a drop carries, as much of a DataTransfer as is read here. */
+interface Transfer {
+    types: readonly string[];
+    files?: ArrayLike<File> | null;
+    items?: ArrayLike<{ kind: string; type: string; getAsFile(): File | null }> | null;
+}
+
+/** The images a paste or a drop carries: its files that are images. */
+export function transferImages(data: Transfer | null | undefined): File[] {
+    if (!data) return [];
+    const out: File[] = [];
+    const files = Array.from(data.files ?? []);
+    if (files.length > 0) {
+        for (const f of files) if (f.type.startsWith('image/')) out.push(f);
+        return out;
+    }
+    // Some browsers hand a pasted screenshot over only as an item.
+    for (const item of Array.from(data.items ?? [])) {
+        if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+        const f = item.getAsFile();
+        if (f) out.push(f);
+    }
+    return out;
+}
+
+/** Whether a paste carries text too, which then pastes into the message as usual. */
+export function transferHasText(data: Transfer | null | undefined): boolean {
+    return !!data && data.types.includes('text/plain');
+}
+
+/** Whether a drag carries files, which the panel takes when they are images. */
+export function transferHasFiles(data: Transfer | null | undefined): boolean {
+    return !!data && data.types.includes('Files');
+}
+
+/** How an attached image is labelled: its name, else "Image 2". */
+export function imageLabel(image: { name?: string }, index: number): string {
+    return image.name || `Image ${index + 1}`;
+}
+
+/** Where the page loads one of a chat's images: the bridge, which asks the server. */
+export function chatImageUrl(chatId: string, file: string): string {
+    const params = new URLSearchParams({ chat: chatId, file });
+    return `${API_BASE}/api/chat-image?${params}`;
+}
+
+/** Bytes in base64, as StartChat and SendChatMessage take an image's. */
+export function toBase64(bytes: Uint8Array): string {
+    let binary = '';
+    // In pieces: String.fromCharCode takes only so many arguments.
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+}
+
+/** The images of the message being written, as the RPCs take them. */
+export async function encodeImages(images: PendingImage[]): Promise<ChatImageArg[]> {
+    return Promise.all(
+        images.map(async img => ({
+            Name: img.name,
+            Data: toBase64(new Uint8Array(await img.file.arrayBuffer())),
+        }))
+    );
 }
 
 const MODEL_KEY = 'crs.chat.model';

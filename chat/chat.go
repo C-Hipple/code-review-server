@@ -14,7 +14,8 @@
 // The first message of a conversation tells the agent we're reviewing the PR,
 // carries what the reviewer asked, then the PR's description and diff, so the
 // agent starts with them in context; the same are written to files in the
-// working directory, where it can read them again. Later turns resume the
+// working directory, where it can read them again. A message can attach
+// images too (images.go): a screenshot, say. Later turns resume the
 // agent's own session, which keeps the full transcript. The agent can read
 // and search files but not change anything or run commands.
 //
@@ -92,6 +93,10 @@ type Turn struct {
 	ReadDirs []string
 	Model    string
 	Prompt   string
+	// Images are the images the reviewer attached to this message, in the
+	// working directory; Prompt says where. A backend that can hand them to
+	// the agent with the prompt does.
+	Images []TurnImage
 	// SystemPrompt is appended to the agent's own system prompt. An agent
 	// that takes none is given it ahead of a new conversation's first prompt.
 	SystemPrompt string
@@ -100,6 +105,15 @@ type Turn struct {
 	// agent that names its own reports that one with EventSession).
 	SessionID string
 	Resume    bool
+}
+
+// TurnImage is an image a turn's prompt attaches.
+type TurnImage struct {
+	// Path is the image's file, in the chat's working directory.
+	Path     string
+	MIMEType string
+	// Name is what the reviewer called it; empty for one pasted.
+	Name string
 }
 
 // EventKind says what a step of a turn was.
@@ -196,7 +210,7 @@ type Store interface {
 var (
 	ErrNotFound    = errors.New("there is no such chat")
 	ErrBusy        = errors.New("the agent is still answering; wait for it, or stop it")
-	ErrEmpty       = errors.New("the message is empty")
+	ErrEmpty       = errors.New("the message is empty: write something, or attach an image")
 	ErrEmptyTitle  = errors.New("the title is empty")
 	ErrNoStore     = errors.New("chats need the server's database, which isn't open")
 	ErrUnavailable = errors.New("no chat agent is configured")
@@ -318,14 +332,19 @@ type StartRequest struct {
 	// Model is the model to run; empty takes the agent's default.
 	Model   string
 	Message string
+	// Images are the images the message attaches; it may be images alone.
+	Images []Image
 }
 
 // Start creates a chat, stores the reviewer's first message, and starts the
 // agent on it in the background. The chat it returns is already running.
 func (m *Manager) Start(ctx context.Context, req StartRequest) (database.ChatSession, error) {
 	message := strings.TrimSpace(req.Message)
-	if message == "" {
+	if message == "" && len(req.Images) == 0 {
 		return database.ChatSession{}, ErrEmpty
+	}
+	if err := checkImages(req.Images); err != nil {
+		return database.ChatSession{}, err
 	}
 	store, err := m.store()
 	if err != nil {
@@ -357,13 +376,16 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (database.ChatSes
 		HeadSHA: pr.HeadSHA,
 		Title:   titleFor(message),
 	}
+	if session.Title == "" {
+		session.Title = imagesTitle(req.Images)
+	}
 	if err := store.CreateChatSession(session); err != nil {
 		return database.ChatSession{}, fmt.Errorf("storing the chat: %w", err)
 	}
 	if stored, ok, err := store.GetChatSession(session.ID); err == nil && ok {
 		session = stored
 	}
-	if err := m.begin(store, session, backend, message, &pr); err != nil {
+	if err := m.begin(store, session, backend, message, req.Images, &pr); err != nil {
 		return database.ChatSession{}, err
 	}
 	return session, nil
@@ -389,12 +411,16 @@ func (m *Manager) agentBackend(id string) (Backend, BackendInfo, error) {
 	return b, info, nil
 }
 
-// Send stores the reviewer's next message in a chat and starts the agent on
-// it in the background. A chat whose agent is still answering refuses it.
-func (m *Manager) Send(ctx context.Context, id, message string) error {
+// Send stores the reviewer's next message in a chat, with the images it
+// attaches, and starts the agent on it in the background. A chat whose agent
+// is still answering refuses it.
+func (m *Manager) Send(ctx context.Context, id, message string, images ...Image) error {
 	message = strings.TrimSpace(message)
-	if message == "" {
+	if message == "" && len(images) == 0 {
 		return ErrEmpty
+	}
+	if err := checkImages(images); err != nil {
+		return err
 	}
 	store, err := m.store()
 	if err != nil {
@@ -424,7 +450,7 @@ func (m *Manager) Send(ctx context.Context, id, message string) error {
 		}
 		pr = &loaded
 	}
-	return m.begin(store, session, backend, message, pr)
+	return m.begin(store, session, backend, message, images, pr)
 }
 
 // forkedRoles are the messages a fork copies: the conversation and the tools
@@ -484,6 +510,14 @@ func (m *Manager) Fork(id, agent, model string) (database.ChatSession, error) {
 	if err := store.ForkChatSession(fork, forkedRoles); err != nil {
 		return database.ChatSession{}, fmt.Errorf("storing the fork: %w", err)
 	}
+	// The messages it copied name their images, which it gets copies of.
+	if m.Dir != nil {
+		if root, err := m.Dir(); err == nil {
+			if err := copyImages(filepath.Join(root, from.ID), filepath.Join(root, fork.ID)); err != nil {
+				slog.Warn("Could not copy a chat's images into its fork", "chat", from.ID, "fork", fork.ID, "error", err)
+			}
+		}
+	}
 	origin := fmt.Sprintf("“%s”", from.Title)
 	if from.Backend != backend.ID() {
 		origin += ", a conversation with " + m.agentName(from.Backend)
@@ -529,10 +563,10 @@ func (m *Manager) Rename(id, title string) (database.ChatSession, error) {
 	return session, nil
 }
 
-// begin claims the chat, stores the reviewer's message, and runs the turn on
-// a goroutine of its own. pr is set when the turn opens a new conversation
-// with the agent, which attaches the PR.
-func (m *Manager) begin(store Store, session database.ChatSession, backend Backend, message string, pr *PRContext) error {
+// begin claims the chat, stores the reviewer's message and its images, and
+// runs the turn on a goroutine of its own. pr is set when the turn opens a new
+// conversation with the agent, which attaches the PR.
+func (m *Manager) begin(store Store, session database.ChatSession, backend Backend, message string, images []Image, pr *PRContext) error {
 	timeout := m.TurnTimeout
 	if timeout <= 0 {
 		timeout = DefaultTurnTimeout
@@ -549,6 +583,19 @@ func (m *Manager) begin(store Store, session database.ChatSession, backend Backe
 	m.running[session.ID] = ts
 	m.mu.Unlock()
 
+	var stored []StoredImage
+	if len(images) > 0 {
+		dir, err := m.workDir(session.ID)
+		if err == nil {
+			stored, err = saveImages(dir, images)
+		}
+		if err != nil {
+			m.finish(session.ID)
+			cancel()
+			return fmt.Errorf("storing the images: %w", err)
+		}
+	}
+
 	// The history a new conversation is given is read before the message
 	// joins it.
 	var history []historyEntry
@@ -556,7 +603,7 @@ func (m *Manager) begin(store Store, session database.ChatSession, backend Backe
 		history = m.history(store, session.ID)
 	}
 	if _, err := store.AddChatMessage(database.ChatMessage{
-		SessionID: session.ID, Role: RoleUser, Content: message, Meta: userMeta(pr),
+		SessionID: session.ID, Role: RoleUser, Content: message, Meta: userMeta(pr, stored),
 	}); err != nil {
 		m.finish(session.ID)
 		cancel()
@@ -566,19 +613,27 @@ func (m *Manager) begin(store Store, session database.ChatSession, backend Backe
 
 	go func() {
 		defer cancel()
-		m.run(ctx, store, session, backend, ts, message, pr, history)
+		m.run(ctx, store, session, backend, ts, message, stored, pr, history)
 	}()
 	return nil
 }
 
-// userMeta is the meta of the reviewer's message: what it attached.
-func userMeta(pr *PRContext) string {
-	if pr == nil {
-		return ""
+// userMeta is the meta of the reviewer's message: what it attached, the PR
+// for a message that opens a conversation, and its images.
+func userMeta(pr *PRContext, images []StoredImage) string {
+	meta := map[string]any{}
+	if pr != nil {
+		meta["attached"] = []string{AttachedDescription, AttachedDiff}
+		meta["head_sha"] = pr.HeadSHA
+		if len(pr.Diff) > maxPromptDiffBytes {
+			meta["diff_truncated"] = true
+		}
 	}
-	meta := map[string]any{"attached": []string{AttachedDescription, AttachedDiff}, "head_sha": pr.HeadSHA}
-	if len(pr.Diff) > maxPromptDiffBytes {
-		meta["diff_truncated"] = true
+	if len(images) > 0 {
+		meta["images"] = images
+	}
+	if len(meta) == 0 {
+		return ""
 	}
 	data, _ := json.Marshal(meta)
 	return string(data)
@@ -596,7 +651,7 @@ func (m *Manager) history(store Store, id string) []historyEntry {
 	for _, msg := range messages {
 		switch msg.Role {
 		case RoleUser:
-			history = append(history, historyEntry{reviewer: true, text: msg.Content})
+			history = append(history, historyEntry{reviewer: true, text: msg.Content, images: MessageImages(msg.Meta)})
 		case RoleAssistant:
 			history = append(history, historyEntry{text: msg.Content})
 		}
@@ -606,7 +661,7 @@ func (m *Manager) history(store Store, id string) []historyEntry {
 
 // run is one turn, from the agent's start to the chat going idle again.
 func (m *Manager) run(ctx context.Context, store Store, session database.ChatSession, backend Backend,
-	ts *turnState, message string, pr *PRContext, history []historyEntry) {
+	ts *turnState, message string, images []StoredImage, pr *PRContext, history []historyEntry) {
 	defer func() {
 		m.finish(session.ID)
 		m.changed(session, StatusIdle)
@@ -630,7 +685,7 @@ func (m *Manager) run(ctx context.Context, store Store, session database.ChatSes
 		}
 	}
 
-	result, err := m.turn(ctx, store, session, backend, ts, workDir, message, pr, promptPR, history)
+	result, err := m.turn(ctx, store, session, backend, ts, workDir, message, images, pr, promptPR, history)
 	// The agent no longer has the conversation (its transcript went, or it
 	// never got going): start a new one that carries what was said.
 	if err != nil && pr == nil && !result.Answered && !result.Resumed && ctx.Err() == nil && m.LoadPR != nil {
@@ -640,7 +695,7 @@ func (m *Manager) run(ctx context.Context, store Store, session database.ChatSes
 			if n := len(history); n > 0 && history[n-1].reviewer {
 				history = history[:n-1] // the message being answered
 			}
-			result, err = m.turn(ctx, store, session, backend, ts, workDir, message, &loaded, &loaded, history)
+			result, err = m.turn(ctx, store, session, backend, ts, workDir, message, images, &loaded, &loaded, history)
 		}
 	}
 
@@ -670,11 +725,13 @@ func (m *Manager) timeout() time.Duration {
 // turn runs the backend once. pr is set when the turn opens a new
 // conversation; promptPR is what its system prompt describes.
 func (m *Manager) turn(ctx context.Context, store Store, session database.ChatSession, backend Backend,
-	ts *turnState, workDir, message string, pr, promptPR *PRContext, history []historyEntry) (TurnResult, error) {
+	ts *turnState, workDir, message string, images []StoredImage, pr, promptPR *PRContext, history []historyEntry) (TurnResult, error) {
+	message = withImageNote(message, images)
 	t := Turn{
 		WorkDir:   workDir,
 		Model:     session.Model,
 		Prompt:    message,
+		Images:    turnImages(workDir, images),
 		SessionID: session.BackendSessionID,
 		Resume:    true,
 	}

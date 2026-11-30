@@ -220,7 +220,8 @@ says whether the diagram still describes the PR.
 
 `t` in a review buffer (`crs-chat`) opens the [review chat](protocol.md#review-chat):
 a conversation about the PR with a coding agent the server runs on your machine:
-the one its config picks (`[Chat] Agent`), Claude Code by default. The chat opens in a window
+its config's default (`[Chat] Agent`, Claude Code unless it names another), or any
+other agent the config defines (`C-c C-a`). The chat opens in a window
 split off the bottom of the review's, which keeps the top three quarters
 (`crs-chat-window-height`), and shows the PR's most recent session, or a new
 one. The agent gets the PR's description and diff with your first message, and can
@@ -236,20 +237,21 @@ below the line at the bottom; the header line says which of the PR's sessions th
 is (`Session 2/3`), and names the agent, the model, what the session has cost and,
 while the agent works, for how long.
 
-A PR can hold several sessions, each a conversation of its own with the agent:
+A PR can hold several sessions, each a conversation of its own with an agent:
 start a new one to clear the context, fork one to carry it into a fresh context
-(and the PR's latest diff), and go back to any of them later.
+(and the PR's latest diff, or to another agent), and go back to any of them later.
 
 | Key | Command | |
 |-----|---------|-|
 | `C-c C-c` | `crs-chat-send` | Send the message below the line (also `C-c RET`) |
 | `C-c C-k` | `crs-chat-stop` | Stop the agent answering |
 | `C-c C-n` | `crs-chat-new` | Start a new session (clears the context), which gets the PR's diff as it is now |
-| `C-c C-y` | `crs-chat-fork` | Fork this session: a new one carrying its messages, whose first turn gets them and the PR's latest diff |
+| `C-c C-y` | `crs-chat-fork` | Fork this session: a new one carrying its messages, whose first turn gets them and the PR's latest diff; with `C-u`, asks which agent the fork talks to |
 | `C-c {` / `C-c }` | `crs-chat-previous-session` / `crs-chat-next-session` | Open the session started before / after this one |
 | `C-c C-w` | `crs-chat-switch` | Pick another of the PR's sessions by name |
 | `C-c C-v` | `crs-chat-sessions` | List the PR's sessions (below) |
 | `C-c C-t` | `crs-chat-rename` | Retitle this session |
+| `C-c C-a` | `crs-chat-select-agent` | Pick the agent for new sessions, of those the server's config defines; in a session that has started, offers to fork it to that agent |
 | `C-c C-e` | `crs-chat-select-model` | Pick the model for new sessions, of those the agent offers |
 | `C-c C-r` | `crs-chat-refresh` | Read the chat from the server again |
 | `C-c C-d` | `crs-chat-delete` | Delete this session |
@@ -257,13 +259,13 @@ start a new one to clear the context, fork one to carry it into a fresh context
 
 With evil, the chat opens in insert state; in normal state `q` closes it and
 `, c`, `, k`, `, n`, `, f` (fork), `, [`, `, ]`, `, w`, `, s` (sessions), `, t`
-(rename), `, e`, `, r` and `, d` do as the `C-c` keys above.
+(rename), `, a` (agent), `, e`, `, r` and `, d` do as the `C-c` keys above.
 
 `crs-chat-sessions` shows the PR's sessions in the chat's window
 (`crs-chat-sessions-mode`, a tabulated list), the most recently active first: when
-each was last active, its turns, its title and a line of its last reply, `▸` by the
+each was last active, its turns, its agent, its title and a line of its last reply, `▸` by the
 one the chat shows and `●` by one whose agent is answering. `RET` opens the session
-on the line in the chat, `n` starts a new one, `f` forks the one on the line, `R`
+on the line in the chat, `n` starts a new one, `f` forks the one on the line (`C-u f` to another agent), `R`
 renames it, `d` deletes it, `g` lists them again and `q` goes back to the chat. The
 list follows `Server.ChatChanged` like the chat does.
 
@@ -274,9 +276,15 @@ The answer streams in as the agent writes it: the server announces each step
 changed. What you are writing, where point is and your undo history stay as they
 were, and a window whose point is in your message follows the conversation down.
 When the PR has new commits since the session attached its diff, the chat says so;
-`C-c C-y` forks it with the new diff, and `C-c C-n` starts afresh with it. The agent is the server config's choice, not the
-client's; `crs-chat-model` sets the model new chats start with (by default the
-agent's own), and `C-c C-r` reads the agents again after the config changes.
+`C-c C-y` forks it with the new diff, and `C-c C-n` starts afresh with it.
+
+A chat buffer starts with the server config's default agent; `C-c C-a` picks
+another for the buffer's new sessions (a session keeps the agent it started with,
+so in one that has started it offers to fork it to the agent picked, carrying the
+conversation over). The pick lasts while the server still offers that agent.
+`crs-chat-model` sets the model new chats start with (by default the agent's own),
+`C-c C-e` picks one, remembered per agent for the rest of the Emacs session, and
+`C-c C-r` reads the agents again after the config changes.
 
 ### Embedded screenshots
 

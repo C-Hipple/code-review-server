@@ -20,9 +20,10 @@ import (
 // --- Review chat ---
 //
 // A reviewer can chat with a local agent about the PR they're reviewing; the
-// chat package runs it. Which agent is the config's choice ([Chat] Agent):
-// Claude Code, Antigravity, or any agent that speaks ACP
-// ([Chat.Agents.<id>]). The server
+// chat package runs it. The agents are the config's: Claude Code,
+// Antigravity, or any agent that speaks ACP ([Chat.Agents.<id>]). A new chat
+// talks to the one its client names, else to the config's default ([Chat]
+// Agent), and a fork can carry a conversation to another. The server
 // holds the conversations: StartChat opens one and SendChatMessage continues
 // it, each returning as soon as the reviewer's message is stored while the
 // agent answers in the background, and GetChat reads a chat back. A
@@ -325,16 +326,16 @@ func chatJSON(v chat.View) ChatJSON {
 type ListChatBackendsArgs struct{}
 
 type ListChatBackendsReply struct {
-	// Backends lists every chat agent the config defines, available or not:
-	// the one new chats talk to, and any an older chat may still talk to.
+	// Backends lists every chat agent the config defines, available or not,
+	// for a client to offer the ones that are.
 	Backends []chat.BackendInfo `json:"backends"`
-	// Agent is the ID of the agent new chats talk to ([Chat] Agent); clients
-	// don't choose it.
+	// Agent is the ID of the default agent ([Chat] Agent): the one a new chat
+	// talks to when its client names none, and the one to preselect.
 	Agent string `json:"agent"`
 }
 
 // ListChatBackends lists the chat agents and the models each offers, and says
-// which one new chats talk to.
+// which one is the default.
 func (h *RPCHandler) ListChatBackends(args *ListChatBackendsArgs, reply *ListChatBackendsReply) error {
 	reply.Backends = chatManager.Backends()
 	reply.Agent = chatManager.Agent()
@@ -369,8 +370,10 @@ type StartChatArgs struct {
 	Owner  string `json:"Owner"`
 	Repo   string `json:"Repo"`
 	Number int    `json:"Number"`
-	// Model is one of the agent's models; empty takes its default. The agent
-	// is the config's ([Chat] Agent), not the client's.
+	// Agent is the ID of the agent to talk to, one of ListChatBackends'
+	// backends; empty takes the default ([Chat] Agent).
+	Agent string `json:"Agent"`
+	// Model is one of the agent's models; empty takes its default.
 	Model   string `json:"Model"`
 	Message string `json:"Message"`
 }
@@ -392,7 +395,7 @@ type ChatReply struct {
 func (h *RPCHandler) StartChat(args *StartChatArgs, reply *ChatReply) error {
 	session, err := chatManager.Start(context.Background(), chat.StartRequest{
 		Owner: args.Owner, Repo: args.Repo, Number: args.Number,
-		Model: args.Model, Message: args.Message,
+		Agent: args.Agent, Model: args.Model, Message: args.Message,
 	})
 	if err != nil {
 		reply.Message = err.Error()
@@ -436,18 +439,23 @@ func fillChatReply(id string, reply *ChatReply) error {
 
 type ForkChatArgs struct {
 	ChatID string `json:"ChatID"`
-	// Model is one of the agent's models; empty takes the forked chat's when
-	// the config's agent is the one it talks to, else the agent's default.
+	// Agent is the ID of the agent the fork talks to; empty takes the forked
+	// chat's while it can run, else the default ([Chat] Agent). Naming
+	// another is how a conversation moves to another agent.
+	Agent string `json:"Agent"`
+	// Model is one of that agent's models; empty takes the forked chat's
+	// when the agent is the one it talks to, else the agent's default.
 	Model string `json:"Model"`
 }
 
 // ForkChat starts a new chat (a session) carrying a chat's messages, for the
-// reviewer to continue with a fresh context: their next message starts a new
-// conversation with the config's agent, which gets those messages and the
-// PR's description and diff as they are then. Nothing runs until it. Refused
-// (okay false) while the forked chat's agent is still answering.
+// reviewer to continue with a fresh context, with the same agent or another:
+// their next message starts a new conversation with it, which gets those
+// messages and the PR's description and diff as they are then. Nothing runs
+// until it. Refused (okay false) while the forked chat's agent is still
+// answering, or when the agent asked for can't run.
 func (h *RPCHandler) ForkChat(args *ForkChatArgs, reply *ChatReply) error {
-	fork, err := chatManager.Fork(args.ChatID, args.Model)
+	fork, err := chatManager.Fork(args.ChatID, args.Agent, args.Model)
 	if errors.Is(err, chat.ErrNotFound) {
 		return fmt.Errorf("there is no chat %q", args.ChatID)
 	}

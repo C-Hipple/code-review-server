@@ -133,6 +133,7 @@
 ;; C-b still step between turns, C-c C-o follows a link.  The session keys:
 ;; C-c C-v views the PR's sessions, C-c C-y forks this one (a Y is a fork),
 ;; C-c C-t retitles it, and C-c { / C-c } step to the previous / next.
+;; C-c C-a picks the agent and C-c C-e the model.
 (define-keymap :keymap crs-chat-mode-map
   "C-c C-c" #'crs-chat-send
   "C-c RET" #'crs-chat-send
@@ -144,6 +145,7 @@
   "C-c C-v" #'crs-chat-sessions
   "C-c {" #'crs-chat-previous-session
   "C-c }" #'crs-chat-next-session
+  "C-c C-a" #'crs-chat-select-agent
   "C-c C-e" #'crs-chat-select-model
   "C-c C-r" #'crs-chat-refresh
   "C-c C-d" #'crs-chat-delete
@@ -307,6 +309,7 @@
     (kbd ", s") #'crs-chat-sessions
     (kbd ", [") #'crs-chat-previous-session
     (kbd ", ]") #'crs-chat-next-session
+    (kbd ", a") #'crs-chat-select-agent
     (kbd ", e") #'crs-chat-select-model
     (kbd ", r") #'crs-chat-refresh
     (kbd ", d") #'crs-chat-delete

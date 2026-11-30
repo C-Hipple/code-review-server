@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
+    agentOptions,
     anySessionRunning,
     attachedLabel,
     chatIsStale,
@@ -7,6 +8,7 @@ import {
     formatCost,
     isSendKey,
     modelLabel,
+    otherAgents,
     sessionDetail,
     shouldCloseOnLeave,
     type ChatBackendInfo,
@@ -37,7 +39,9 @@ const CLOSE_DELAY_MS = 400;
  *
  * A PR can hold several sessions, each a context of its own: the header names
  * the open one and lists them all, to switch to, rename or delete; New session
- * clears the context and Fork carries the open one into a fresh context.
+ * clears the context and Fork carries the open one into a fresh context. A
+ * new session talks to the server's default agent unless the reviewer picks
+ * another, and an open one can be carried over to another agent (a fork).
  */
 export default function ChatWidget({ owner, repo, number, raised = false }: ChatWidgetProps) {
     const state = useChat({ owner, repo, number });
@@ -221,9 +225,9 @@ export function ChatPanel({
         state.newChat();
         textareaRef.current?.focus();
     };
-    const fork = async () => {
+    const fork = async (agentId?: string) => {
         setListOpen(false);
-        if (await state.forkChat()) textareaRef.current?.focus();
+        if (await state.forkChat(agentId)) textareaRef.current?.focus();
     };
     const canFork = !!chat && !running && !state.sending;
 
@@ -264,7 +268,7 @@ export function ChatPanel({
                     title="Continue in a new session: the agent starts afresh with this conversation and the PR's latest diff. This one stays under Sessions."
                     aria-label="Fork session"
                     disabled={!canFork}
-                    onClick={fork}
+                    onClick={() => void fork()}
                 >
                     Fork
                 </button>
@@ -303,21 +307,28 @@ export function ChatPanel({
                 <>
                     {chat ? (
                         <div className="crs-chat-meta">
-                            <span>
+                            <span className="crs-chat-meta-text">
                                 {agentName} · {modelLabel(chatBackend, chat.model)}
                                 {cost && ` · ${cost}`}
                             </span>
-                            <button
-                                type="button"
-                                className="crs-chat-link-button crs-chat-link-button--danger"
-                                title="Delete this session"
-                                onClick={() => {
-                                    if (window.confirm('Delete this session?'))
-                                        state.deleteChat(chat.id);
-                                }}
-                            >
-                                Delete
-                            </button>
+                            <span className="crs-chat-meta-actions">
+                                <ContinueWith
+                                    state={state}
+                                    disabled={!canFork}
+                                    onPick={agentId => void fork(agentId)}
+                                />
+                                <button
+                                    type="button"
+                                    className="crs-chat-link-button crs-chat-link-button--danger"
+                                    title="Delete this session"
+                                    onClick={() => {
+                                        if (window.confirm('Delete this session?'))
+                                            state.deleteChat(chat.id);
+                                    }}
+                                >
+                                    Delete
+                                </button>
+                            </span>
                         </div>
                     ) : (
                         <AgentLine state={state} />
@@ -330,7 +341,7 @@ export function ChatPanel({
                         noBackends={noBackends}
                         now={now}
                         canFork={canFork}
-                        onFork={fork}
+                        onFork={() => void fork()}
                         onNew={newSession}
                     />
                 </>
@@ -637,18 +648,44 @@ function SessionRow({ session, current, detail, onOpen, onRename, onDelete }: Se
 }
 
 /**
- * The agent a new chat talks to — the server config's choice, not the
- * page's — and the model it asks for, when the agent offers more than its
- * default.
+ * The agent a new chat talks to — the server config's default until the
+ * reviewer picks another, when it has more than one — and the model it asks
+ * for, when the agent offers more than its default.
  */
 function AgentLine({ state }: { state: ChatState }) {
     const agent: ChatBackendInfo | null = state.agent;
     if (!agent) return null;
+    const backends = state.backends ?? [];
+    const options = agentOptions({ backends, agent: state.defaultAgent });
+    // A default the server names but doesn't list stays the one shown, so the
+    // panel can say why it can't run, with the others to pick instead.
+    if (!backends.some(b => b.id === agent.id)) {
+        options.unshift({ id: agent.id, label: `${agent.name} (unavailable)`, available: false });
+    }
     return (
         <div className="crs-chat-picker">
-            <span className="crs-chat-agent" title="The server's config picks the chat agent">
-                {agent.name}
-            </span>
+            {options.length > 1 ? (
+                <label>
+                    <span>Agent</span>
+                    <select
+                        className="crs-chat-select"
+                        aria-label="Agent"
+                        title="The agent this session talks to; the server's config names the default"
+                        value={agent.id}
+                        onChange={e => state.selectAgent(e.target.value)}
+                    >
+                        {options.map(o => (
+                            <option key={o.id} value={o.id}>
+                                {o.label}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            ) : (
+                <span className="crs-chat-agent" title="The server's config names the chat agent">
+                    {agent.name}
+                </span>
+            )}
             {agent.models.length > 1 && (
                 <label>
                     <span>Model</span>
@@ -668,6 +705,46 @@ function AgentLine({ state }: { state: ChatState }) {
                 </label>
             )}
         </div>
+    );
+}
+
+interface ContinueWithProps {
+    state: ChatState;
+    disabled: boolean;
+    onPick: (agentId: string) => void;
+}
+
+/**
+ * Carries the open session over to another agent: picking one forks the
+ * session to it, the agent getting the conversation so far with the next
+ * message. Nothing shows when there is no other agent that can run.
+ */
+function ContinueWith({ state, disabled, onPick }: ContinueWithProps) {
+    const { chat } = state;
+    if (!chat) return null;
+    const others = otherAgents(state.backends, chat.backend);
+    if (others.length === 0) return null;
+    return (
+        <select
+            className="crs-chat-select crs-chat-continue"
+            aria-label="Continue with another agent"
+            title="Continue in a new session with another agent: it gets this conversation and the PR's latest diff. This one stays under Sessions."
+            value=""
+            disabled={disabled}
+            onChange={e => {
+                const id = e.target.value;
+                if (id) onPick(id);
+            }}
+        >
+            <option value="" disabled>
+                Continue with…
+            </option>
+            {others.map(b => (
+                <option key={b.id} value={b.id}>
+                    {b.name}
+                </option>
+            ))}
+        </select>
     );
 }
 

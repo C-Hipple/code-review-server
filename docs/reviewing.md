@@ -42,7 +42,9 @@ every thread under its line — in a buffer beside it.
 ### Asking an agent about the PR
 The review chat talks to a local coding agent (Claude Code, or any agent that
 speaks ACP) about the PR under review: it reads the description and diff with
-your first message, and can read the repository but not change it. See
+your first message, and can read the repository but not change it. The config
+names the default agent; both clients let you pick another for a session, or
+carry a session over to another agent. See
 [Review chat](protocol.md#review-chat) and its [`[Chat]`](configuration.md#review-chat) config.
 
 ![Review chat in the web client](img/bun-review-chat.png)

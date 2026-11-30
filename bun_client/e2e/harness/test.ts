@@ -108,6 +108,11 @@ class Backend {
         return this.rpc('E2E.SetChatAvailable', { available });
     }
 
+    /** Offer these chat agents ("claude", the default, and "hermes"). */
+    setChatAgents(ids: string[]) {
+        return this.rpc('E2E.SetChatAgents', { ids });
+    }
+
     /** Stop or resume the backend's heartbeats. */
     setHeartbeat(beating: boolean) {
         return this.rpc('E2E.SetHeartbeat', { beating });

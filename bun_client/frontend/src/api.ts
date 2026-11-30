@@ -172,7 +172,7 @@ export async function getFilteredDiff(
 // The review chat (chat_utils.ts). These go through the bridge's generic
 // /api/rpc endpoint: the chat needs nothing a specialized one would add.
 
-/** The chat agents, the models each offers, and the one new chats talk to. */
+/** The chat agents, the models each offers, and the default. */
 export async function listChatBackends(): Promise<ChatAgents> {
     const reply = await rpcCall<{ backends: ChatBackendInfo[] | null; agent?: string }>(
         'RPCHandler.ListChatBackends',
@@ -189,12 +189,12 @@ export async function listChats(args: PRRef): Promise<ChatSummary[]> {
 
 /**
  * Opens a chat about a PR with the reviewer's first message, which the agent
- * the server's config names gets with the PR's description and diff. It
- * answers in the background; the server announces each step
+ * (`Agent`, empty for the server's default) gets with the PR's description
+ * and diff. It answers in the background; the server announces each step
  * (Server.ChatChanged) and getChat reads it.
  */
 export async function startChat(
-    args: PRRef & { Model: string; Message: string }
+    args: PRRef & { Agent: string; Model: string; Message: string }
 ): Promise<ChatReply> {
     return rpcCall<ChatReply>('RPCHandler.StartChat', [args]);
 }
@@ -218,11 +218,15 @@ export async function stopChat(chatId: string): Promise<boolean> {
 /**
  * Forks a session: a new one carrying its messages, which the agent gets with
  * the reviewer's next message, along with the PR's description and diff as
- * they are then. Nothing runs until that message. Refused (okay: false) while
- * the agent is answering in the session forked.
+ * they are then. Nothing runs until that message. The fork talks to `agent`
+ * (empty: the session's own), so naming another carries the conversation over
+ * to it. Refused (okay: false) while the agent is answering in the session
+ * forked, or when the agent asked for can't run.
  */
-export async function forkChat(chatId: string, model = ''): Promise<ChatReply> {
-    return rpcCall<ChatReply>('RPCHandler.ForkChat', [{ ChatID: chatId, Model: model }]);
+export async function forkChat(chatId: string, agent = '', model = ''): Promise<ChatReply> {
+    return rpcCall<ChatReply>('RPCHandler.ForkChat', [
+        { ChatID: chatId, Agent: agent, Model: model },
+    ]);
 }
 
 /** Retitles a session; an empty title is refused (okay: false). */

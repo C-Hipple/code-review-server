@@ -54,10 +54,20 @@ const chat: Chat = {
     ],
 };
 
+const gemini: ChatBackendInfo = {
+    id: 'gemini',
+    name: 'Gemini CLI',
+    available: true,
+    models: [{ id: '', name: 'Default' }],
+    default_model: '',
+};
+
 function state(fields: Partial<ChatState> = {}): ChatState {
     return {
         backends: [claude],
+        defaultAgent: 'claude',
         agent: claude,
+        selectAgent: () => {},
         model: '',
         selectModel: () => {},
         chats: [],
@@ -110,7 +120,7 @@ describe('ChatWidget', () => {
 describe('ChatPanel', () => {
     test('a new chat names the agent, offers its models, and says what goes with the message', () => {
         const html = panel();
-        // The server's config picks the agent: it is named, not offered.
+        // The server's only agent: it is named, with nothing to pick.
         expect(html).toContain('<span class="crs-chat-agent"');
         expect(html).toContain('>Claude Code</span>');
         expect(html).not.toContain('aria-label="Agent"');
@@ -128,17 +138,60 @@ describe('ChatPanel', () => {
     });
 
     test('an agent with only its default model offers no model to pick', () => {
-        const gemini: ChatBackendInfo = {
-            id: 'gemini',
-            name: 'Gemini CLI',
-            available: true,
-            models: [{ id: '', name: 'Default' }],
-            default_model: '',
-        };
-        const html = panel({ backends: [claude, gemini], agent: gemini });
+        const html = panel({ backends: [gemini], defaultAgent: 'gemini', agent: gemini });
         expect(html).toContain('>Gemini CLI</span>');
         expect(html).not.toContain('aria-label="Model"');
         expect(html).toContain('Ask Gemini CLI about this PR');
+    });
+
+    test('a new chat offers every agent, the default preselected', () => {
+        const codex = {
+            ...gemini,
+            id: 'codex',
+            name: 'Codex',
+            available: false,
+            reason: 'not installed',
+        };
+        const html = panel({ backends: [claude, gemini, codex] });
+        expect(html).toContain('aria-label="Agent"');
+        expect(html).toContain('<option value="claude" selected="">Claude Code (default)</option>');
+        expect(html).toContain('<option value="gemini">Gemini CLI</option>');
+        expect(html).toContain('<option value="codex">Codex (unavailable)</option>');
+        expect(html).not.toContain('<span class="crs-chat-agent"');
+        // The default's models.
+        expect(html).toContain('>Sonnet</option>');
+        expect(html).toContain('Ask Claude Code about this PR');
+
+        // Another picked: its name, and no models when it offers only its default.
+        const picked = panel({ backends: [claude, gemini, codex], agent: gemini });
+        expect(picked).toContain('<option value="gemini" selected="">Gemini CLI</option>');
+        expect(picked).not.toContain('aria-label="Model"');
+        expect(picked).toContain('Ask Gemini CLI about this PR');
+
+        // A default the server names but doesn't list is shown, the others offered.
+        const missing = {
+            ...gemini,
+            id: 'codex',
+            name: 'codex',
+            available: false,
+            reason: 'not defined',
+        };
+        const undefinedDefault = panel({
+            backends: [claude, gemini],
+            defaultAgent: 'codex',
+            agent: missing,
+        });
+        expect(undefinedDefault).toContain(
+            '<option value="codex" selected="">codex (unavailable)</option>'
+        );
+        expect(undefinedDefault).toContain('<option value="gemini">Gemini CLI</option>');
+        expect(undefinedDefault).toContain('codex isn&#x27;t available.');
+
+        // One that can't run says why, and can't be written to.
+        const unavailable = panel({ backends: [claude, gemini, codex], agent: codex });
+        expect(unavailable).toContain('Codex isn&#x27;t available.');
+        expect(unavailable).toContain('not installed');
+        expect(unavailable).toMatch(/<textarea[^>]*disabled=""/);
     });
 
     test('an unavailable agent says why and can’t be written to', () => {
@@ -166,6 +219,27 @@ describe('ChatPanel', () => {
         expect(html).not.toMatch(/aria-label="Fork session" disabled=""/);
         expect(html).not.toContain('crs-chat-picker');
         expect(html).toContain('>Send</button>');
+        // With no other agent, there is nothing to carry it over to.
+        expect(html).not.toContain('Continue with');
+    });
+
+    test('a chat can be carried over to another agent that can run', () => {
+        const codex = { ...gemini, id: 'codex', name: 'Codex', available: false };
+        const html = panel({ backends: [claude, gemini, codex], chat, chats: [chat] });
+        expect(html).toContain('aria-label="Continue with another agent"');
+        expect(html).toContain('<option value="gemini">Gemini CLI</option>');
+        // Not to its own agent, nor one that can't run.
+        expect(html).not.toContain('<option value="claude"');
+        expect(html).not.toContain('<option value="codex"');
+        // The agent is named in the meta line, not picked: the session keeps it.
+        expect(html).not.toContain('aria-label="Agent"');
+        expect(html).toContain('Claude Code · Sonnet · $0.04');
+
+        // Not while the agent is answering.
+        const running = panel({ backends: [claude, gemini], chat: { ...chat, status: 'running' } });
+        expect(running).toMatch(
+            /<select[^>]*aria-label="Continue with another agent"[^>]*disabled=""/
+        );
     });
 
     test('a running chat streams its draft and offers Stop', () => {
@@ -221,7 +295,8 @@ describe('SessionList', () => {
             forked_from: 'c1',
             status: 'running',
             turns: 1,
-            model: 'sonnet',
+            backend: 'gemini',
+            model: '',
             preview: 'Reading the diff again',
         }),
         summary({ turns: 2, cost_usd: 0.04, preview: 'It adds **punctuation**.' }),
@@ -230,7 +305,7 @@ describe('SessionList', () => {
     const list = (fields: Partial<ChatState> = {}) =>
         renderToStaticMarkup(
             <SessionList
-                state={state({ chats: sessions, ...fields })}
+                state={state({ backends: [claude, gemini], chats: sessions, ...fields })}
                 onOpen={() => {}}
                 onNew={() => {}}
                 onClose={() => {}}
@@ -248,8 +323,9 @@ describe('SessionList', () => {
         // The running fork is marked and tagged; the details and preview read.
         expect(html).toContain('class="crs-chat-session-dot"');
         expect(html).toContain('<span class="crs-chat-session-tag">fork</span>');
-        expect(html).toContain('1 turn · Sonnet');
-        expect(html).toContain('2 turns · Default · $0.04');
+        // Each names its agent: a PR's sessions may talk to different ones.
+        expect(html).toContain('1 turn · Gemini CLI · Default');
+        expect(html).toContain('2 turns · Claude Code · Default · $0.04');
         expect(html).toContain('0 turns');
         expect(html).toContain('Reading the diff again');
         // The open session is marked as current.

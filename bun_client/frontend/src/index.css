@@ -2315,6 +2315,25 @@ canvas {
     justify-content: space-between;
 }
 
+.crs-chat-meta-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.crs-chat-meta-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+    max-width: 60%;
+}
+
+.crs-chat-continue {
+    min-width: 0;
+}
+
 .crs-chat-picker label {
     display: flex;
     align-items: center;

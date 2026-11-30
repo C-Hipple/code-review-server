@@ -5,10 +5,11 @@
 // it, and each turn runs the agent headless in a working directory of the
 // chat's own.
 //
-// Which agent a new chat talks to is the config's choice ([Chat] Agent), not
-// the client's. Each agent is run over a Protocol (agents.go): Claude Code's
-// own CLI (claude.go), or the Agent Client Protocol that many agents speak
-// (acp.go). A Source lists the agents; ConfigSource reads them from config.
+// A new chat talks to the agent its client names, else to the config's
+// default ([Chat] Agent); each chat keeps the agent it started with. Each
+// agent is run over a Protocol (agents.go): Claude Code's own CLI
+// (claude.go), or the Agent Client Protocol that many agents speak (acp.go).
+// A Source lists the agents; ConfigSource reads them from config.
 //
 // The first message of a conversation tells the agent we're reviewing the PR,
 // carries what the reviewer asked, then the PR's description and diff, so the
@@ -21,7 +22,8 @@
 // reviewer can clear the context by starting another and go back to an older
 // one later. Fork starts a new conversation that carries an old one's
 // messages: the agent gets them, and the PR as it is now, with the next
-// message. Rename titles a chat.
+// message. The fork may talk to another agent, which is how a reviewer
+// switches agents partway through a conversation. Rename titles a chat.
 //
 // Nothing here waits on the agent: Start and Send store the reviewer's
 // message and return, the turn runs in the background, and the Manager's
@@ -253,8 +255,9 @@ func (m *Manager) Backends() []BackendInfo {
 	return infos
 }
 
-// Agent is the ID of the agent new chats talk to: the source's default, else
-// the first available agent, else the first; empty when there are none.
+// Agent is the ID of the agent new chats talk to when they name none: the
+// source's default, else the first available agent, else the first; empty
+// when there are none.
 func (m *Manager) Agent() string {
 	if m.source != nil {
 		if id := m.source.Default(); id != "" {
@@ -271,6 +274,17 @@ func (m *Manager) Agent() string {
 		return backends[0].ID()
 	}
 	return ""
+}
+
+// agentName is what clients call agent id: its name while it is listed,
+// else its ID.
+func (m *Manager) agentName(id string) string {
+	if b, ok := m.backend(id); ok {
+		if name := b.Info().Name; name != "" {
+			return name
+		}
+	}
+	return id
 }
 
 func (m *Manager) backend(id string) (Backend, bool) {
@@ -298,8 +312,10 @@ type StartRequest struct {
 	Owner  string
 	Repo   string
 	Number int
-	// Model is the model to run; empty takes the agent's default. The agent
-	// is Agent's.
+	// Agent is the ID of the agent to talk to, one of Backends; empty takes
+	// Agent's, the config's default.
+	Agent string
+	// Model is the model to run; empty takes the agent's default.
 	Model   string
 	Message string
 }
@@ -315,7 +331,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (database.ChatSes
 	if err != nil {
 		return database.ChatSession{}, err
 	}
-	backend, info, err := m.agentBackend()
+	backend, info, err := m.agentBackend(req.Agent)
 	if err != nil {
 		return database.ChatSession{}, err
 	}
@@ -353,9 +369,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (database.ChatSes
 	return session, nil
 }
 
-// agentBackend is the agent new chats talk to, when it can run.
-func (m *Manager) agentBackend() (Backend, BackendInfo, error) {
-	id := m.Agent()
+// agentBackend is the agent called id, else (id empty) the one new chats
+// talk to by default, when it can run.
+func (m *Manager) agentBackend(id string) (Backend, BackendInfo, error) {
+	if id == "" {
+		id = m.Agent()
+	}
 	if id == "" {
 		return nil, BackendInfo{}, ErrUnavailable
 	}
@@ -413,14 +432,15 @@ func (m *Manager) Send(ctx context.Context, id, message string) error {
 var forkedRoles = []string{RoleUser, RoleAssistant, RoleTool}
 
 // Fork starts a new chat that carries the messages of chat id: a fresh
-// conversation with the agent that picks up where that one left off. Nothing
+// conversation with an agent that picks up where that one left off. Nothing
 // runs yet. The reviewer's next message starts it, and the agent gets this
 // chat's history with it, and the PR's description and diff as they are by
-// then; so a fork is also how a chat follows a PR that has moved on. The new
-// chat talks to the agent new chats do, with model (empty: the old chat's
-// when it is the same agent, else the agent's default). A chat whose agent
-// is still answering can't be forked.
-func (m *Manager) Fork(id, model string) (database.ChatSession, error) {
+// then; so a fork is also how a chat follows a PR that has moved on, and how
+// it moves to another agent. The new chat talks to agent (empty: the old
+// chat's while it can run, else the one new chats talk to by default), with
+// model (empty: the old chat's when it is the same agent, else the agent's
+// default). A chat whose agent is still answering can't be forked.
+func (m *Manager) Fork(id, agent, model string) (database.ChatSession, error) {
 	store, err := m.store()
 	if err != nil {
 		return database.ChatSession{}, err
@@ -435,7 +455,12 @@ func (m *Manager) Fork(id, model string) (database.ChatSession, error) {
 	if m.Running(id) {
 		return database.ChatSession{}, ErrBusy
 	}
-	backend, info, err := m.agentBackend()
+	if agent == "" {
+		if b, ok := m.backend(from.Backend); ok && b.Info().Available {
+			agent = from.Backend
+		}
+	}
+	backend, info, err := m.agentBackend(agent)
 	if err != nil {
 		return database.ChatSession{}, err
 	}
@@ -459,8 +484,12 @@ func (m *Manager) Fork(id, model string) (database.ChatSession, error) {
 	if err := store.ForkChatSession(fork, forkedRoles); err != nil {
 		return database.ChatSession{}, fmt.Errorf("storing the fork: %w", err)
 	}
-	notice := fmt.Sprintf("Forked from “%s”. Your next message starts a new conversation with %s, "+
-		"which gets the messages above and the PR's description and diff as they are then.", from.Title, info.Name)
+	origin := fmt.Sprintf("“%s”", from.Title)
+	if from.Backend != backend.ID() {
+		origin += ", a conversation with " + m.agentName(from.Backend)
+	}
+	notice := fmt.Sprintf("Forked from %s. Your next message starts a new conversation with %s, "+
+		"which gets the messages above and the PR's description and diff as they are then.", origin, info.Name)
 	if _, err := store.AddChatMessage(database.ChatMessage{SessionID: fork.ID, Role: RoleNotice, Content: notice}); err != nil {
 		slog.Warn("Could not note a chat's fork", "chat", fork.ID, "error", err)
 	}

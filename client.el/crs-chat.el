@@ -4,9 +4,11 @@
 
 ;; The server can run a local coding agent to chat about the PR under review
 ;; (docs/protocol.md#review-chat): Claude Code, Antigravity, or any agent that
-;; speaks the Agent Client Protocol.  Which agent is the server config's
-;; choice ([Chat] Agent), not the client's.  The server holds the
-;; conversations and runs the agent; this module shows them.
+;; speaks the Agent Client Protocol.  The server's config defines the agents
+;; and names the default ([Chat] Agent), which a chat buffer starts with;
+;; `crs-chat-select-agent' picks another for the buffer's new sessions, or
+;; carries the session shown over to it.  The server holds the conversations
+;; and runs the agents; this module shows them.
 ;;
 ;; `crs-chat' (`t' in a review buffer) opens the PR's chat in a window split
 ;; off the bottom of the review's: the review keeps the top three quarters
@@ -19,7 +21,8 @@
 ;; or a new one when it has none; the header line says which of the PR's
 ;; sessions it is ("Session 2/3").  `crs-chat-new' clears the context with
 ;; a new session, `crs-chat-fork' carries this one into a new session (and
-;; the PR's latest diff), `crs-chat-previous-session' / `crs-chat-next-session'
+;; the PR's latest diff, and with a prefix argument to another agent),
+;; `crs-chat-previous-session' / `crs-chat-next-session'
 ;; step between them, and `crs-chat-sessions' lists them all in a buffer of
 ;; their own, to open, fork, rename or delete one.
 ;;
@@ -88,7 +91,7 @@ below the line under it.
   (seq-find (lambda (b) (equal (cdr (assq 'id b)) id)) (crs--chat-backends)))
 
 (defun crs--chat-agent-backend (backends agent)
-  "The agent of BACKENDS new chats talk to: the one whose ID is AGENT.
+  "The agent of BACKENDS whose ID is AGENT, the one a new chat talks to.
 An AGENT the server names but doesn't list stands in as unavailable, so
 the buffer says why.  AGENT nil or empty (an older server that doesn't
 say) takes the first agent it can run, else the first listed."
@@ -99,6 +102,10 @@ say) takes the first agent it can run, else the first listed."
             (models . []) (default_model . "")))
     (or (seq-find #'crs--chat-available-p backends)
         (car backends))))
+
+(defun crs--chat-default-agent-id ()
+  "ID of the server's default agent, once the agents are known."
+  (cdr (assq 'id (crs--chat-agent-backend (crs--chat-backends) crs-chat-agent))))
 
 (defun crs--chat-models (backend)
   "The models BACKEND offers, as a list of alists with `id' and `name'."
@@ -122,21 +129,31 @@ PREFERRED, a model's ID, when BACKEND offers it; else its default."
           ((and (stringp model) (not (string-empty-p model))) model)
           (t "Default"))))
 
+(defun crs--chat-model-for (backend)
+  "The model a new chat with BACKEND starts with.
+The last one chosen for it this session, else `crs-chat-model', when
+BACKEND offers it; else its default."
+  (crs--chat-pick-model
+   backend
+   (let ((last (assoc (cdr (assq 'id backend)) crs--chat-last-models)))
+     (if last (cdr last) crs-chat-model))))
+
 (defun crs--chat-ensure-choice ()
   "Choose the agent and model of the buffer's next new chat.
-Once the agents are known: the agent is the server's, and the model the
-last one chosen for it this session, else `crs-chat-model'."
-  (when (and crs-chat-backends (null crs--chat-backend))
-    (let* ((last crs--chat-last-choice)
-           (backend (crs--chat-agent-backend (crs--chat-backends) crs-chat-agent))
-           (id (cdr (assq 'id backend))))
-      (when backend
-        (setq crs--chat-backend id
-              crs--chat-model (crs--chat-pick-model
-                               backend
-                               (if (and last (equal (car last) id))
-                                   (cdr last)
-                                 crs-chat-model)))))))
+Once the agents are known: the agent is the server's default, unless
+one was picked here that the server still lists, and the model as
+`crs--chat-model-for' has it."
+  (when crs-chat-backends
+    (when (and crs--chat-backend-picked
+               (not (crs--chat-find-backend crs--chat-backend)))
+      ;; The agent picked here is gone: back to the server's default.
+      (setq crs--chat-backend nil
+            crs--chat-backend-picked nil))
+    (when (null crs--chat-backend)
+      (let ((backend (crs--chat-agent-backend (crs--chat-backends) crs-chat-agent)))
+        (when backend
+          (setq crs--chat-backend (cdr (assq 'id backend))
+                crs--chat-model (crs--chat-model-for backend)))))))
 
 (defun crs--chat-backend-id (&optional chat)
   "ID of CHAT's agent; CHAT is the buffer's, else its next new chat's."
@@ -179,6 +196,39 @@ A server that can't list them is taken to offer none."
                                      [])
                crs-chat-agent (and (not err) (cdr (assq 'agent result)))))
        (funcall callback)))))
+
+(defun crs--chat-backends-now ()
+  "Make sure the chat agents are known, fetching them and waiting when not.
+For a command that asks the user something with them."
+  (unless crs-chat-backends
+    (let* ((result (crs--chat-call "RPCHandler.ListChatBackends" (vector)))
+           (err (crs--chat-reply-error result)))
+      (when err
+        (user-error "Could not list the chat agents: %s" err))
+      (setq crs-chat-backends (or (cdr (assq 'backends result)) [])
+            crs-chat-agent (cdr (assq 'agent result)))))
+  (crs--chat-ensure-choice))
+
+(defun crs--chat-read-agent (prompt current)
+  "Read one of the server's chat agents with PROMPT, CURRENT's ID the default.
+Returns the agent, which the server can run: one it can't is offered
+too, marked, and picking it says why not."
+  (let* ((default (crs--chat-default-agent-id))
+         (choices (mapcar (lambda (b)
+                            (cons (concat (cdr (assq 'name b))
+                                          (if (equal (cdr (assq 'id b)) default) " (default)" "")
+                                          (if (crs--chat-available-p b) "" " (unavailable)"))
+                                  b))
+                          (crs--chat-backends)))
+         (initial (car (seq-find (lambda (c) (equal (cdr (assq 'id (cdr c))) current))
+                                 choices))))
+    (unless choices
+      (user-error "The server offers no chat agents"))
+    (let ((backend (cdr (assoc (completing-read prompt choices nil t nil nil initial) choices))))
+      (unless (crs--chat-available-p backend)
+        (user-error "%s isn't available: %s"
+                    (cdr (assq 'name backend)) (or (cdr (assq 'reason backend)) "")))
+      backend)))
 
 
 ;;; Small helpers
@@ -292,20 +342,29 @@ as code."
 (defun crs--chat-intro ()
   "What the buffer shows before its chat has started."
   (let* ((backend (crs--chat-backend-shown))
-         (name (or (cdr (assq 'name backend)) "the agent")))
+         (name (or (cdr (assq 'name backend)) "the agent"))
+         (others (seq-some (lambda (b) (and (crs--chat-available-p b)
+                                            (not (equal (cdr (assq 'id b)) crs--chat-backend))))
+                           (crs--chat-backends))))
     (cond
      ((null crs-chat-backends) "Loading the chat agents…\n\n")
      ((null backend) "The server offers no chat agents.\n\n")
      ((not (crs--chat-available-p backend))
-      (format "**%s isn't available.** %s\n\n"
-              name (or (cdr (assq 'reason backend)) "")))
+      (concat (format "**%s isn't available.** %s\n\n"
+                      name (or (cdr (assq 'reason backend)) ""))
+              (if others
+                  (format "%s picks another agent.\n\n" (crs--chat-keys 'crs-chat-select-agent))
+                "")))
      (t
       (format (concat "Ask %s about %s/%s #%s.  Your first message goes with the PR's "
                       "description and diff, and %s can read the repository, but not "
                       "change anything.\n\n"
-                      "*%s sends · %s picks the model · %s lists the PR's sessions · %s closes*\n\n")
+                      "*%s sends · %s%s picks the model · %s lists the PR's sessions · %s closes*\n\n")
               name crs--chat-owner crs--chat-repo crs--chat-number name
               (crs--chat-keys 'crs-chat-send)
+              (if others
+                  (format "%s picks the agent · " (crs--chat-keys 'crs-chat-select-agent))
+                "")
               (crs--chat-keys 'crs-chat-select-model)
               (crs--chat-keys 'crs-chat-sessions)
               (crs--chat-keys 'crs-chat-quit))))))
@@ -791,9 +850,11 @@ It may offer other agents, and replies the old one owed never come."
       (setq crs--chat-fetching nil
             crs--chat-sending nil
             crs--chat-listing nil
-            crs--chat-list-callbacks nil
-            ;; Its config may name another agent.
-            crs--chat-backend nil))
+            crs--chat-list-callbacks nil)
+      ;; Its config may name another default; an agent picked here stays
+      ;; while it is still offered.
+      (unless crs--chat-backend-picked
+        (setq crs--chat-backend nil)))
     (crs--chat-load buffer nil))
   (dolist (buffer (crs--chat-sessions-buffers))
     (with-current-buffer buffer
@@ -854,19 +915,20 @@ current line, or one read from the minibuffer."
   "Chat with a local agent about PR OWNER/REPO #NUMBER.
 From a review buffer, the chat opens below the review, which keeps the
 top three quarters of its window (`crs-chat-window-height').  It shows
-the PR's most recent conversation, or a new one; the agent the server's
-config picks (Claude Code, say, or any ACP agent) reads the PR's
-description and diff with your first message, and can read the
-repository but not change it.
+the PR's most recent conversation, or a new one; the agent (the
+server config's default, Claude Code say, or any other it defines)
+reads the PR's description and diff with your first message, and can
+read the repository but not change it.
 
 Write below the line and send with \\<crs-chat-mode-map>\\[crs-chat-send].  The answer streams in as
-the agent writes it.  \\[crs-chat-stop] stops it, \\[crs-chat-select-model] picks the model for new
-sessions, and \\[crs-chat-quit] closes the window.
+the agent writes it.  \\[crs-chat-stop] stops it, \\[crs-chat-select-agent] and \\[crs-chat-select-model] pick the agent
+and model for new sessions, and \\[crs-chat-quit] closes the window.
 
 A PR can have several sessions, each a context of its own: \\[crs-chat-new]
 starts a new one (clearing the context), \\[crs-chat-fork] forks this one into a
-new one, \\[crs-chat-previous-session] and \\[crs-chat-next-session] step between them, \\[crs-chat-switch] picks one,
-and \\[crs-chat-sessions] lists them to open, fork, rename or delete.
+new one (with a prefix argument, to another agent), \\[crs-chat-previous-session] and \\[crs-chat-next-session] step
+between them, \\[crs-chat-switch] picks one, and \\[crs-chat-sessions] lists them to open, fork,
+rename or delete.
 
 Interactively, the PR is the current review's or chat's, the one on
 the current line, or else one read from the minibuffer."
@@ -974,6 +1036,7 @@ the background, and its answer streams into the buffer."
                      (list (cons 'Owner crs--chat-owner)
                            (cons 'Repo crs--chat-repo)
                            (cons 'Number crs--chat-number)
+                           (cons 'Agent (or crs--chat-backend ""))
                            (cons 'Model (or crs--chat-model ""))
                            (cons 'Message text))))
            (lambda (result) (crs--chat-on-sent buffer ticket raw result)))
@@ -1087,12 +1150,15 @@ From a new session, the one before is the PR's latest."
   (interactive)
   (crs--chat-step-session 1))
 
-(defun crs--chat-fork (owner repo number id)
+(defun crs--chat-fork (owner repo number id &optional agent model)
   "Fork chat ID of OWNER/REPO #NUMBER, and show the fork in the PR's chat buffer.
-The buffer is shown in the selected window when it isn't on screen."
+The fork talks to AGENT, an agent's ID, with MODEL; nil or empty takes
+the chat's agent (else the server's default) and the server's choice
+of model.  The buffer is shown in the selected window when it isn't on
+screen."
   (crs--send-request
    "RPCHandler.ForkChat"
-   (vector (list (cons 'ChatID id) (cons 'Model "")))
+   (vector (list (cons 'ChatID id) (cons 'Agent (or agent "")) (cons 'Model (or model ""))))
    (lambda (result)
      (let ((err (crs--chat-reply-error result))
            (chat (cdr (assq 'chat result))))
@@ -1109,20 +1175,37 @@ The buffer is shown in the selected window when it isn't on screen."
            (message "Forked: %s sends the first message of the new session"
                     (crs--chat-keys 'crs-chat-send)))))))))
 
-(defun crs-chat-fork ()
+(defun crs--chat-read-fork-agent (current)
+  "Read the agent a fork talks to, CURRENT's ID (the forked chat's) the default.
+Returns (AGENT . MODEL) for `crs--chat-fork': nil for CURRENT, whose
+model the fork keeps."
+  (crs--chat-backends-now)
+  (let* ((backend (crs--chat-read-agent "Fork to agent: " current))
+         (id (cdr (assq 'id backend))))
+    (if (equal id current)
+        nil
+      (cons id (crs--chat-model-for backend)))))
+
+(defun crs-chat-fork (&optional pick-agent)
   "Fork this session: a new one carrying its messages, with a fresh context.
 Your next message starts it, and the agent gets the conversation so far
 with it, and the PR's description and diff as they are then; so a fork
 is how a session follows a PR that has moved on.  This session stays,
-to come back to."
-  (interactive)
+to come back to.
+
+The fork talks to this session's agent.  With a prefix argument
+PICK-AGENT, it asks which agent: forking to another is how the
+conversation moves to it."
+  (interactive "P")
   (crs--chat-check-buffer)
   (unless crs--chat-id
     (user-error "This session hasn't started, so there is nothing to fork"))
   (when (crs--chat-running-p)
     (user-error "%s is still answering; %s stops it"
                 (crs--chat-agent-name) (crs--chat-keys 'crs-chat-stop)))
-  (crs--chat-fork crs--chat-owner crs--chat-repo crs--chat-number crs--chat-id))
+  (let ((to (and pick-agent (crs--chat-read-fork-agent (crs--chat-backend-id)))))
+    (crs--chat-fork crs--chat-owner crs--chat-repo crs--chat-number crs--chat-id
+                    (car to) (cdr to))))
 
 (defun crs--chat-rename (buffer id title)
   "Retitle chat ID TITLE, then list the sessions of BUFFER's PR again."
@@ -1158,21 +1241,51 @@ to come back to."
   (crs--chat-rename (current-buffer) crs--chat-id
                     (crs--chat-read-title (cdr (assq 'title crs--chat)))))
 
-(defun crs-chat-select-model ()
-  "Choose the model this buffer's next new chat asks its agent for.
-The agent is the server config's choice ([Chat] Agent); the model is
-one of those it offers.  The choice is remembered for the chats opened
-after it this session."
+(defun crs--chat-new-session-label ()
+  "How a message about the buffer's next new chat starts."
+  (if crs--chat
+      (format "New sessions (%s) will use " (crs--chat-keys 'crs-chat-new))
+    "Using "))
+
+(defun crs-chat-select-agent ()
+  "Choose the agent this buffer's next new session talks to.
+A chat buffer starts with the server config's default agent ([Chat]
+Agent); this picks any other the config defines, for the sessions
+started here after it.  The model is the one last chosen for that agent
+\(`crs-chat-select-model'), else its default.
+
+A session that has started keeps its agent.  When the buffer shows one,
+picking another agent offers to fork the session to it, so that agent
+picks the conversation up (`crs-chat-fork')."
   (interactive)
   (crs--chat-check-buffer)
-  (unless crs-chat-backends
-    (let* ((result (crs--chat-call "RPCHandler.ListChatBackends" (vector)))
-           (err (crs--chat-reply-error result)))
-      (when err
-        (user-error "Could not list the chat agents: %s" err))
-      (setq crs-chat-backends (or (cdr (assq 'backends result)) [])
-            crs-chat-agent (cdr (assq 'agent result)))))
-  (crs--chat-ensure-choice)
+  (crs--chat-backends-now)
+  (let* ((backend (crs--chat-read-agent "Agent: " (crs--chat-backend-id)))
+         (id (cdr (assq 'id backend)))
+         (name (cdr (assq 'name backend)))
+         (model (if (equal id crs--chat-backend) crs--chat-model (crs--chat-model-for backend)))
+         (fork (and crs--chat-id
+                    (not (equal id (crs--chat-backend-id)))
+                    (not (crs--chat-running-p))
+                    (y-or-n-p (format "Fork this session to %s, carrying the conversation over? "
+                                      name)))))
+    (setq crs--chat-backend id
+          crs--chat-backend-picked (not (equal id (crs--chat-default-agent-id)))
+          crs--chat-model model)
+    (crs--chat-render (current-buffer))
+    (if fork
+        (crs--chat-fork crs--chat-owner crs--chat-repo crs--chat-number crs--chat-id id model)
+      (message "%s%s · %s" (crs--chat-new-session-label) name
+               (crs--chat-model-label backend model)))))
+
+(defun crs-chat-select-model ()
+  "Choose the model this buffer's next new chat asks its agent for.
+The agent is the buffer's (`crs-chat-select-agent'), and the model one
+of those it offers.  The choice is remembered for that agent's chats
+opened after it this session."
+  (interactive)
+  (crs--chat-check-buffer)
+  (crs--chat-backends-now)
   (let ((backend (crs--chat-next-backend)))
     (unless backend
       (user-error "The server offers no chat agents"))
@@ -1189,11 +1302,10 @@ after it this session."
                                 models nil t nil nil
                                 (crs--chat-model-label backend crs--chat-model))
                                models))))
-        (setq crs--chat-model (or model "")
-              crs--chat-last-choice (cons id crs--chat-model))
+        (setq crs--chat-model (or model ""))
+        (setf (alist-get id crs--chat-last-models nil nil #'equal) crs--chat-model)
         (crs--chat-render (current-buffer))
-        (message "%s%s · %s"
-                 (if crs--chat (format "New chats (%s) will use " (crs--chat-keys 'crs-chat-new)) "Using ")
+        (message "%s%s · %s" (crs--chat-new-session-label)
                  (cdr (assq 'name backend))
                  (crs--chat-model-label backend crs--chat-model))))))
 
@@ -1203,8 +1315,9 @@ after it this session."
   (crs--chat-check-buffer)
   (setq crs-chat-backends nil
         crs-chat-agent nil
-        crs--chat-backend nil
         crs--chat-fetching nil)
+  (unless crs--chat-backend-picked
+    (setq crs--chat-backend nil))
   (crs--chat-load (current-buffer) nil))
 
 (defun crs-chat-delete ()
@@ -1253,6 +1366,7 @@ is answering ●.
         [("" 2 nil)
          ("Active" 16 nil)
          ("Turns" 5 nil :right-align t)
+         ("Agent" 14 nil)
          ("Session" 50 nil)
          ("Last reply" 0 nil)]
         tabulated-list-padding 1)
@@ -1275,12 +1389,16 @@ is answering ●.
          (time (crs--chat-parse-time (cdr (assq 'updated_at session))))
          (turns (cdr (assq 'turns session)))
          (preview (or (cdr (assq 'preview session)) ""))
-         (running (equal (cdr (assq 'status session)) "running")))
+         (running (equal (cdr (assq 'status session)) "running"))
+         (agent (cdr (assq 'backend session))))
     (list id
           (vector (concat (if (equal id current) "▸" " ")
                           (if running (propertize "●" 'face 'success 'help-echo "The agent is answering") " "))
                   (if time (format-time-string "%Y-%m-%d %H:%M" time) "")
                   (if (integerp turns) (number-to-string turns) "")
+                  (if (and (stringp agent) (not (string-empty-p agent)))
+                      (crs--chat-agent-name session)
+                    "")
                   (propertize (if (string-empty-p title) "Untitled session" title)
                               'face (if (equal id current) 'bold 'default))
                   (propertize preview 'face 'shadow)))))
@@ -1338,8 +1456,9 @@ than bringing the list back."
 (defun crs-chat-sessions (owner repo number)
   "List the review chat sessions about PR OWNER/REPO #NUMBER.
 The list takes the chat's window: \\<crs-chat-sessions-mode-map>\\[crs-chat-sessions-open] opens the session on the
-line there, \\[crs-chat-sessions-new] starts a new one, \\[crs-chat-sessions-fork] forks the one on the line,
-\\[crs-chat-sessions-rename] renames it and \\[crs-chat-sessions-delete] deletes it; \\[quit-window] goes back to the chat.
+line there, \\[crs-chat-sessions-new] starts a new one, \\[crs-chat-sessions-fork] forks the one on the line (with
+a prefix argument, to another agent), \\[crs-chat-sessions-rename] renames it and \\[crs-chat-sessions-delete] deletes it;
+\\[quit-window] goes back to the chat.
 
 Interactively, the PR is the current chat's or review's, the one on the
 current line, or else one read from the minibuffer."
@@ -1378,16 +1497,18 @@ current line, or else one read from the minibuffer."
   (crs--chat-sessions-redraw)
   (message "New session: %s sends its first message" (crs--chat-keys 'crs-chat-send)))
 
-(defun crs-chat-sessions-fork ()
+(defun crs-chat-sessions-fork (&optional pick-agent)
   "Fork the session on this line, and open the fork in the PR's chat buffer.
+With a prefix argument PICK-AGENT, ask which agent the fork talks to.
 See `crs-chat-fork'."
-  (interactive)
+  (interactive "P")
   (let ((session (crs--chat-sessions-at-point)))
     (when (equal (cdr (assq 'status session)) "running")
       (user-error "The agent is still answering in that session; wait for it, or stop it"))
-    (let ((owner crs--chat-owner) (repo crs--chat-repo) (number crs--chat-number))
+    (let ((owner crs--chat-owner) (repo crs--chat-repo) (number crs--chat-number)
+          (to (and pick-agent (crs--chat-read-fork-agent (cdr (assq 'backend session))))))
       (crs--chat-sessions-show-chat #'ignore)
-      (crs--chat-fork owner repo number (crs--chat-session-id session)))))
+      (crs--chat-fork owner repo number (crs--chat-session-id session) (car to) (cdr to)))))
 
 (defun crs-chat-sessions-rename ()
   "Retitle the session on this line."

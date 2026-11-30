@@ -76,12 +76,13 @@ interface State {
     // Heartbeats stop while this is set (E2E.SetHeartbeat), as if the server
     // had hung.
     heartbeatPaused: boolean;
-    // Review chats, by ID, and whether the Claude backend is available
-    // (E2E.SetChatAvailable).
+    // Review chats, by ID, whether the Claude backend is available
+    // (E2E.SetChatAvailable), and the agents offered (E2E.SetChatAgents).
     chats: Map<string, FakeChat>;
     nextChatId: number;
     nextChatMessageId: number;
     chatAvailable: boolean;
+    chatAgents: string[];
 }
 
 interface FakeChatMessage {
@@ -176,6 +177,7 @@ function freshState(): State {
         nextChatId: 1,
         nextChatMessageId: 1,
         chatAvailable: true,
+        chatAgents: ['claude'],
     };
 }
 
@@ -324,12 +326,34 @@ function pluginAnnotations(pr: PRFixture) {
 
 // --- Review chat --------------------------------------------------------------
 //
-// One backend, a stand-in for Claude Code. Each turn runs in the background as
-// the server's do: the reply is drafted, the agent reads pr.diff, then the
-// reply lands — each step announced with a Server.ChatChanged. A held run
-// (E2E.HoldRuns) stops short of the reply.
+// A stand-in for Claude Code, the default agent, and on request
+// (E2E.SetChatAgents) one for Hermes beside it. Each turn runs in the
+// background as the server's do: the reply is drafted, the agent reads
+// pr.diff, then the reply lands — each step announced with a
+// Server.ChatChanged. A held run (E2E.HoldRuns) stops short of the reply.
 
 const CHAT_HEAD_SHA = 'e2e-head-sha';
+const DEFAULT_CHAT_AGENT = 'claude';
+
+function chatAgent(id: string) {
+    if (id === 'hermes') {
+        return {
+            id: 'hermes',
+            name: 'Hermes',
+            available: true,
+            models: [{ id: '', name: 'Default' }],
+            default_model: '',
+        };
+    }
+    return chatBackend();
+}
+
+/** The agent called id when it is offered and can run; else why not. */
+function offeredAgent(id: string): ReturnType<typeof chatAgent> | string {
+    if (!state.chatAgents.includes(id)) return `there is no chat agent named "${id}"`;
+    const agent = chatAgent(id);
+    return agent.available ? agent : `${agent.name} isn't available: ${agent.reason}`;
+}
 
 function chatBackend() {
     return {
@@ -984,7 +1008,10 @@ const handlers: Record<string, (args: any) => unknown> = {
         return { output: Object.fromEntries(features.map(f => [f.id, aiOutput(pr, f)])) };
     },
 
-    'RPCHandler.ListChatBackends': () => ({ backends: [chatBackend()], agent: 'claude' }),
+    'RPCHandler.ListChatBackends': () => ({
+        backends: state.chatAgents.map(chatAgent),
+        agent: DEFAULT_CHAT_AGENT,
+    }),
 
     'RPCHandler.ListChats': args => {
         const pr = findPR(args);
@@ -1003,17 +1030,17 @@ const handlers: Record<string, (args: any) => unknown> = {
         const pr = findPR(args);
         const message = String(args.Message ?? '').trim();
         if (!message) return { okay: false, message: 'the message is empty', chat: null };
-        if (!state.chatAvailable) {
-            return { okay: false, message: `Claude Code isn't available`, chat: null };
-        }
+        // The agent asked for, else the config's default.
+        const agent = offeredAgent(String(args.Agent || DEFAULT_CHAT_AGENT));
+        if (typeof agent === 'string') return { okay: false, message: agent, chat: null };
         const now = new Date().toISOString();
         const chat: FakeChat = {
             id: `chat-${state.nextChatId++}`,
             owner: pr.item.owner,
             repo: pr.item.repo,
             number: pr.item.number,
-            backend: 'claude', // the config's agent, as the server picks it
-            model: args.Model ?? '',
+            backend: agent.id,
+            model: args.Model || agent.default_model,
             title: message.slice(0, 80),
             head_sha: CHAT_HEAD_SHA,
             cost_usd: 0,
@@ -1057,11 +1084,20 @@ const handlers: Record<string, (args: any) => unknown> = {
                 chat: null,
             };
         }
+        // The agent asked for, else the forked chat's while it can run, else the default.
+        const asked =
+            String(args.Agent ?? '') ||
+            (typeof offeredAgent(from.backend) === 'string' ? DEFAULT_CHAT_AGENT : from.backend);
+        const agent = offeredAgent(asked);
+        if (typeof agent === 'string') return { okay: false, message: agent, chat: null };
+        const fromName = chatAgent(from.backend).name;
+        const origin = agent.id === from.backend ? '' : `, a conversation with ${fromName}`;
         const now = new Date().toISOString();
         const chat: FakeChat = {
             ...from,
             id: `chat-${state.nextChatId++}`,
-            model: args.Model || from.model,
+            backend: agent.id,
+            model: args.Model || (agent.id === from.backend ? from.model : agent.default_model),
             title: `Fork: ${from.title}`.slice(0, 80),
             head_sha: '',
             cost_usd: 0,
@@ -1075,7 +1111,7 @@ const handlers: Record<string, (args: any) => unknown> = {
                     .map(m => ({ ...m, id: state.nextChatMessageId++ })),
                 chatMessage({
                     role: 'notice',
-                    content: `Forked from “${from.title}”. Your next message starts a new conversation with Claude Code, which gets the messages above and the PR's description and diff as they are then.`,
+                    content: `Forked from “${from.title}”${origin}. Your next message starts a new conversation with ${agent.name}, which gets the messages above and the PR's description and diff as they are then.`,
                 }),
             ],
             draft: '',
@@ -1212,6 +1248,12 @@ const handlers: Record<string, (args: any) => unknown> = {
     // Make the Claude chat backend available or not.
     'E2E.SetChatAvailable': args => {
         state.chatAvailable = !!args.available;
+        return { okay: true };
+    },
+
+    // Offer these chat agents ("claude", "hermes"), the default first.
+    'E2E.SetChatAgents': args => {
+        state.chatAgents = Array.isArray(args.ids) ? args.ids.map(String) : ['claude'];
         return { okay: true };
     },
 

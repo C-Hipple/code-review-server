@@ -1052,7 +1052,7 @@ The body and annotations follow the [plugin response contract](plugins.md#plugin
 
 ### Review chat
 
-A reviewer can chat with a local coding agent about the PR they are reviewing. The server holds the conversations — in its database, so a client can leave a chat and come back to it — and runs the agent, in a working directory of the chat's own under `$CRS_HOME/chats/<chat id>/`. **Which agent is the server config's choice** ([`[Chat] Agent`](configuration.md#review-chat)), not the client's: every new chat talks to it, and `ListChatBackends` says which it is. An agent is run over one of three protocols:
+A reviewer can chat with a local coding agent about the PR they are reviewing. The server holds the conversations — in its database, so a client can leave a chat and come back to it — and runs the agent, in a working directory of the chat's own under `$CRS_HOME/chats/<chat id>/`. **The agents are the server config's** ([`[Chat]`](configuration.md#review-chat)); `ListChatBackends` lists them and names the default (`[Chat] Agent`). A new chat talks to the agent its client names in `StartChat`, else to the default, and keeps that agent: switching agents partway through a conversation is a fork (`ForkChat` naming another agent), which hands the conversation so far to the new one. An agent is run over one of three protocols:
 
 - **Claude Code** (`claude-code`, the built-in `claude` agent): each turn runs the CLI headless (`claude -p --output-format stream-json`) with the prompt on stdin.
 - **ACP** (`acp`): any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) — Gemini CLI, `claude-code-acp`, opencode, goose, Hermes, ... — run as a process of the chat's own that the server talks JSON-RPC to over stdio, kept between turns for a while. Each turn is a `session/prompt`; the server streams `agent_message_chunk` updates into the reply and `tool_call` updates into tool messages, and leaves out the agent's thoughts.
@@ -1062,7 +1062,7 @@ A reviewer can chat with a local coding agent about the PR they are reviewing. T
 - **Later messages** resume the agent's own session (Claude Code's `--resume`; an ACP agent's session, picked up again with `session/resume` or `session/load` when its process has exited), which keeps the full transcript; the server keeps only its handle. If the agent no longer has the session, the server starts a new one carrying what was said so far, and the PR again.
 - **Read-only**: the agent may read and search files — the working directory and a checkout of the repository (the PR's worktree when there is one, else the local clone) — but not edit them, run commands or reach the network. Claude Code gets only `Read`, `Grep` and `Glob`, and the checkout with `--add-dir`. An ACP agent is offered file reads (of those directories only) and no writing or terminals; the server answers its permission requests itself (yes to `read`, `search` and `think` calls, no to the rest), and stops a turn in which the agent completes any other call — an edit, a command, a fetch, a tool of kind `other` or none (bar Antigravity's own tools that only read, plan or hand work to a subagent) — without asking, or after it was refused. A system prompt says so, and where the files are (an ACP agent, which takes no system prompt, gets it ahead of the first message; Antigravity takes it with the session).
 - **In the background**: `StartChat` and `SendChatMessage` reply as soon as the message is stored; the agent answers afterwards, announcing each step with [`Server.ChatChanged`](#serverchatchanged). One turn runs per chat at a time, for at most 20 minutes; `StopChat` ends one sooner (an ACP agent gets `session/cancel`).
-- **Several sessions per PR**: a PR holds any number of chats — sessions, as the clients call them — each a conversation of its own with the agent, and any number may run at once. A new `StartChat` is how a reviewer clears the context; the older sessions stay, listed by `ListChats` (with how many turns each had and a line of its last reply), for the reviewer to go back to and continue. `ForkChat` starts a new session carrying an old one's messages: nothing runs until the reviewer's next message, which opens a new conversation that gets the old one's history (as a conversation the agent lost does) and the PR's description and diff as they are then — so a fork is also how a session follows a PR that has moved on. `RenameChat` retitles a session.
+- **Several sessions per PR**: a PR holds any number of chats — sessions, as the clients call them — each a conversation of its own with an agent (not necessarily the same one), and any number may run at once. A new `StartChat` is how a reviewer clears the context; the older sessions stay, listed by `ListChats` (with how many turns each had and a line of its last reply), for the reviewer to go back to and continue. `ForkChat` starts a new session carrying an old one's messages: nothing runs until the reviewer's next message, which opens a new conversation that gets the old one's history (as a conversation the agent lost does) and the PR's description and diff as they are then — so a fork is also how a session follows a PR that has moved on, and how it moves to another agent. `RenameChat` retitles a session.
 
 Agents are configured in the optional [`[Chat]`](configuration.md#review-chat) table; with none, Claude Code is the agent, available whenever `claude` is on the server's `PATH`. Antigravity is listed too, available whenever `agy` is.
 
@@ -1116,10 +1116,10 @@ Agents are configured in the optional [`[Chat]`](configuration.md#review-chat) t
 
 ### `RPCHandler.ListChatBackends`
 
-Lists the chat agents the config defines, available or not — the one new chats talk to, and any an older chat may still talk to — and says which one new chats talk to.
+Lists the chat agents the config defines, available or not, and says which is the default.
 
 - **Params**: `{}`
-- **Result**: `{"backends": [ChatBackend, ...], "agent": "gemini"}` — `agent` is the `id` of the agent new chats talk to (`[Chat] Agent`, else `claude`). A client shows it and its models; it doesn't offer the others.
+- **Result**: `{"backends": [ChatBackend, ...], "agent": "claude"}` — `agent` is the `id` of the default agent (`[Chat] Agent`, else `claude`): the one a new chat talks to when `StartChat` names none, and the one a client preselects. A client offers the others too, marking those that aren't `available` (with their `reason`).
 
 ### `RPCHandler.ListChats`
 
@@ -1134,10 +1134,11 @@ Opens a chat about a PR with the reviewer's first message and starts the agent o
 
 - **Params**:
   - `Owner`, `Repo`, `Number`: the PR.
-  - `Model` (string): one of the agent's models; empty takes its `default_model`. The agent is the config's (`ListChatBackends`' `agent`); a `Backend` param, which older clients sent, is ignored.
+  - `Agent` (string): the `id` of the agent to talk to, one of `ListChatBackends`' `backends`; empty takes the default (`ListChatBackends`' `agent`). A `Backend` param, which older clients sent, is ignored.
+  - `Model` (string): one of the agent's models; empty takes its `default_model`.
   - `Message` (string): what the reviewer asks.
 - **Result**:
-  - `okay` (bool): false when the message was refused — empty, or the agent unavailable.
+  - `okay` (bool): false when the message was refused — empty, or the agent unknown or unavailable.
   - `message` (string): why, when it was.
   - `chat` (`Chat`): the chat right after the message was stored, already `running`; `null` when refused.
 
@@ -1150,12 +1151,13 @@ Continues a chat with the reviewer's next message. Refused (`okay: false`) while
 
 ### `RPCHandler.ForkChat`
 
-Starts a new chat (session) carrying a chat's messages — the reviewer's, the agent's replies and the tools it used, not errors or notices — and a `notice` saying where it came from. Nothing runs: the reviewer's next message (`SendChatMessage`) opens a new conversation with the config's agent, which gets the forked conversation as history and the PR's description and diff as they are then (that message's `attached` says so, and `head_sha` is set). The chat forked is left as it was. Announced with a `Server.ChatChanged` (`idle`) for the new chat.
+Starts a new chat (session) carrying a chat's messages — the reviewer's, the agent's replies and the tools it used, not errors or notices — and a `notice` saying where it came from. Nothing runs: the reviewer's next message (`SendChatMessage`) opens a new conversation with the fork's agent — the forked chat's, or another — which gets the forked conversation as history and the PR's description and diff as they are then (that message's `attached` says so, and `head_sha` is set). The chat forked is left as it was. Announced with a `Server.ChatChanged` (`idle`) for the new chat.
 
 - **Params**:
   - `ChatID` (string): the chat to fork.
-  - `Model` (string): one of the agent's models; empty takes the forked chat's when the config's agent is the one it talks to, else the agent's `default_model`.
-- **Result**: as `StartChat`; `chat` is the new chat, `idle`. Refused (`okay: false`) while the agent is still answering in the chat forked. An unknown `ChatID` is an error.
+  - `Agent` (string): the `id` of the agent the fork talks to; empty takes the forked chat's while it is `available`, else the default. Naming another moves the conversation to it (the `notice` names the agent it came from).
+  - `Model` (string): one of that agent's models; empty takes the forked chat's when it is the same agent, else the agent's `default_model`.
+- **Result**: as `StartChat`; `chat` is the new chat, `idle`. Refused (`okay: false`) while the agent is still answering in the chat forked, or when the agent asked for is unknown or unavailable. An unknown `ChatID` is an error.
 
 ### `RPCHandler.RenameChat`
 

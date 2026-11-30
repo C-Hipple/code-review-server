@@ -1,7 +1,8 @@
 // The review chat: a conversation with a local agent about the PR under
-// review, held by the server. Which agent is the server config's choice
-// ([Chat] Agent), not the page's. See docs/protocol.md#review-chat for the RPCs
-// these types mirror.
+// review, held by the server. The server config defines the agents and names
+// the default ([Chat] Agent), which a new session starts with; the reviewer
+// can pick another, or carry a session over to one by forking it. See
+// docs/protocol.md#review-chat for the RPCs these types mirror.
 
 /** A model a backend offers; `id` empty means "whatever the agent defaults to". */
 export interface ChatModel {
@@ -9,10 +10,10 @@ export interface ChatModel {
     name: string;
 }
 
-/** What ListChatBackends says: every agent, and the one new chats talk to. */
+/** What ListChatBackends says: every agent, and the default. */
 export interface ChatAgents {
     backends: ChatBackendInfo[];
-    /** The ID of the agent new chats talk to; empty from a server that doesn't say. */
+    /** The ID of the default agent; empty from a server that doesn't say. */
     agent: string;
 }
 
@@ -118,9 +119,10 @@ export function parseChatChanged(data: unknown): ChatChanged | null {
 }
 
 /**
- * The agent new chats talk to: the one the server names. One it names but
- * doesn't list stands in as unavailable, so the panel says why; a server that
- * names none (an older one) talks to its first available agent.
+ * The default agent, which a new session starts with: the one the server
+ * names. One it names but doesn't list stands in as unavailable, so the panel
+ * says why; a server that names none (an older one) talks to its first
+ * available agent.
  */
 export function agentBackend(agents: ChatAgents): ChatBackendInfo | null {
     const { backends, agent } = agents;
@@ -135,6 +137,46 @@ export function agentBackend(agents: ChatAgents): ChatBackendInfo | null {
             default_model: '',
         }
     );
+}
+
+/** The agent called `id` among `backends`, else the default (`agentBackend`). */
+export function findAgent(
+    agents: ChatAgents,
+    id: string | null | undefined
+): ChatBackendInfo | null {
+    return (id ? agents.backends.find(b => b.id === id) : undefined) ?? agentBackend(agents);
+}
+
+/** An agent as a picker offers it. */
+export interface AgentOption {
+    id: string;
+    /** Its name, marked "(default)" for the default and "(unavailable)" for one that can't run. */
+    label: string;
+    available: boolean;
+}
+
+/**
+ * The agents to pick from for a new session, in the server's order: every
+ * one it lists, the ones that can't run marked (picking one says why).
+ */
+export function agentOptions(agents: ChatAgents): AgentOption[] {
+    const defaultId = agentBackend(agents)?.id;
+    return agents.backends.map(b => ({
+        id: b.id,
+        label:
+            b.name +
+            (b.id === defaultId && agents.backends.length > 1 ? ' (default)' : '') +
+            (b.available ? '' : ' (unavailable)'),
+        available: b.available,
+    }));
+}
+
+/** The agents a session talking to `current` can be carried over to: the others that can run. */
+export function otherAgents(
+    backends: ChatBackendInfo[] | null,
+    current: string
+): ChatBackendInfo[] {
+    return (backends ?? []).filter(b => b.available && b.id !== current);
 }
 
 /** The model to preselect for `backend`: the remembered one if it offers it, else its default. */
@@ -172,7 +214,15 @@ export function relativeTime(iso: string | undefined, now: number): string {
     return iso.slice(0, 10);
 }
 
-/** What a session list says about a session besides its title: "2 turns · 5m ago · Sonnet · $0.04". */
+/** What a chat's agent is called: its name as the server lists it, else its ID. */
+export function agentLabel(backends: ChatBackendInfo[] | null, id: string): string {
+    return backends?.find(b => b.id === id)?.name ?? id;
+}
+
+/**
+ * What a session list says about a session besides its title:
+ * "2 turns · 5m ago · Claude Code · Sonnet · $0.04".
+ */
 export function sessionDetail(
     session: ChatSummary,
     backends: ChatBackendInfo[] | null,
@@ -182,6 +232,7 @@ export function sessionDetail(
     const parts = [
         turns === 1 ? '1 turn' : `${turns} turns`,
         relativeTime(session.updated_at, now),
+        session.backend ? agentLabel(backends, session.backend) : null,
         modelLabel(
             backends?.find(b => b.id === session.backend),
             session.model
@@ -250,18 +301,22 @@ export function isSendKey(e: {
 
 const MODEL_KEY = 'crs.chat.model';
 
-/** The model last chosen, remembered per browser. */
-export function loadChatModel(): string | null {
+/**
+ * The model last chosen for `agent`, remembered per browser; before any was
+ * for it, the one last chosen for any agent (which `pickModel` keeps only if
+ * the agent offers it).
+ */
+export function loadChatModel(agent: string): string | null {
     try {
-        return localStorage.getItem(MODEL_KEY);
+        return localStorage.getItem(`${MODEL_KEY}.${agent}`) ?? localStorage.getItem(MODEL_KEY);
     } catch {
         return null;
     }
 }
 
-export function saveChatModel(model: string): void {
+export function saveChatModel(agent: string, model: string): void {
     try {
-        localStorage.setItem(MODEL_KEY, model);
+        localStorage.setItem(`${MODEL_KEY}.${agent}`, model);
     } catch {
         // Private mode or storage off: the picker just starts at the default.
     }

@@ -346,17 +346,54 @@ interface ImageFile {
     size: number;
 }
 
-/** "12 MB", "340 KB", "800 bytes". */
+/**
+ * "12 MB", "20.1 MB", "340 KB", "800 bytes". Rounded up to a tenth, so a size
+ * just over a limit never reads as the limit itself.
+ */
 export function byteSize(n: number): string {
-    if (n >= 1024 * 1024) return `${Math.round(n / (1024 * 1024))} MB`;
-    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-    return `${n} bytes`;
+    if (n < 1024) return `${n} bytes`;
+    const [unit, name] = n >= 1024 * 1024 ? [1024 * 1024, 'MB'] : [1024, 'KB'];
+    const tenths = Math.ceil((n * 10) / unit);
+    return tenths % 10 === 0
+        ? `${tenths / 10} ${name}`
+        : `${Math.floor(tenths / 10)}.${tenths % 10} ${name}`;
+}
+
+/**
+ * The kind of image `head`, a file's first bytes, says it is, of those a
+ * message can attach (`CHAT_IMAGE_TYPES`); '' for none. The signatures the
+ * server tells them by.
+ */
+export function sniffImageType(head: Uint8Array): string {
+    const at = (offset: number, text: string) =>
+        [...text].every((c, i) => head[offset + i] === c.charCodeAt(0));
+    if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+    if (at(0, '\xff\xd8\xff')) return 'image/jpeg';
+    if (at(0, 'GIF87a') || at(0, 'GIF89a')) return 'image/gif';
+    if (at(0, 'RIFF') && at(8, 'WEBPVP')) return 'image/webp';
+    return '';
+}
+
+/**
+ * The kind of image `file` is, of those a message can attach: the browser's
+ * word for it when that is one, else what its first bytes say, as the server
+ * tells (a screenshot saved without an extension comes with no type); '' for
+ * none.
+ */
+export async function imageTypeOf(file: Blob): Promise<string> {
+    if (CHAT_IMAGE_TYPES.includes(file.type)) return file.type;
+    try {
+        return sniffImageType(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
+    } catch {
+        return '';
+    }
 }
 
 /**
  * Which of `files` the message being written can attach, beside the images it
  * has (`pending`): those the server will take, while they fit. `error` says
- * why the others can't.
+ * why the others can't. Each file's `type` is the kind of image it is
+ * (`imageTypeOf`), which a browser doesn't always say.
  */
 export function acceptImages<F extends ImageFile>(
     pending: { file: { size: number } }[],

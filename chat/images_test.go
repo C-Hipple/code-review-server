@@ -172,11 +172,11 @@ func TestImagesAreChecked(t *testing.T) {
 		want   string
 	}{
 		{many, "at most 10 images"},
-		{[]Image{{Name: "huge.png", Data: big}}, "huge.png is 20 MB; an image can be at most 20 MB"},
+		{[]Image{{Name: "huge.png", Data: big}}, "huge.png is 20.1 MB; an image can be at most 20 MB"},
 		{[]Image{{Name: "notes.txt", Data: []byte("just some text")}}, "notes.txt isn't a PNG, JPEG, GIF or WebP image"},
 		{[]Image{{Data: testPNG}, {Data: []byte("<svg xmlns='http://www.w3.org/2000/svg'/>")}}, "Image 2 isn't a PNG"},
 		{[]Image{{Data: nil}}, "Image 1 is empty"},
-		{[]Image{{Data: half}, {Data: half}, {Data: half}}, "a message's can come to at most 40 MB"},
+		{[]Image{{Data: half}, {Data: half}, {Data: half}}, "the images come to 40.1 MB; a message's can come to at most 40 MB"},
 	} {
 		err := start(c.images...)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -191,6 +191,47 @@ func TestImagesAreChecked(t *testing.T) {
 	}
 	if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "  "}); !errors.Is(err, ErrEmpty) {
 		t.Errorf("a message of neither words nor images is empty: %v", err)
+	}
+}
+
+func TestByteSizeRoundsUpToATenth(t *testing.T) {
+	for n, want := range map[int]string{
+		800:                "800 bytes",
+		340 << 10:          "340 KB",
+		340<<10 + 1:        "340.1 KB",
+		12 << 20:           "12 MB",
+		12<<20 + 3<<19:     "13.5 MB",
+		MaxImageBytes:      "20 MB",
+		MaxImageBytes + 1:  "20.1 MB",
+		MaxImagesBytes - 1: "40 MB",
+	} {
+		if got := byteSize(n); got != want {
+			t.Errorf("byteSize(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestAChatWhoseImagesCantBeStoredIsntKept(t *testing.T) {
+	h := newHarness(t, "ok")
+	// The chats' directory is a file, so no chat's working directory can be made.
+	blocked := filepath.Join(t.TempDir(), "chats")
+	if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.m.Dir = func() (string, error) { return blocked, nil }
+	_, err := h.m.Start(context.Background(), StartRequest{
+		Owner: "acme", Repo: "widgets", Number: 42, Images: []Image{{Name: "shot.png", Data: testPNG}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "storing the images") {
+		t.Fatalf("Start should fail storing the images, got %v", err)
+	}
+	if sessions := h.sessions(t); len(sessions) != 0 {
+		t.Errorf("the chat that failed to start should be gone, the list holds %+v", sessions)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.changes) != 0 {
+		t.Errorf("a chat that never started shouldn't be announced: %q", h.changes)
 	}
 }
 
@@ -279,6 +320,9 @@ func TestImagePathOnlyServesAChatsImages(t *testing.T) {
 	file := MessageImages(h.view(t, session.ID).Messages[0].Meta)[0].File
 	if path, mime, err := h.m.ImagePath(session.ID, file); err != nil || mime != "image/webp" || !strings.HasSuffix(path, file) {
 		t.Errorf("ImagePath = %q %q %v", path, mime, err)
+	}
+	if path, err := h.m.ImageFile(session.ID, file); err != nil || path != filepath.Join(h.dir, session.ID, file) {
+		t.Errorf("ImageFile = %q %v, want it in the manager's directory", path, err)
 	}
 	for _, bad := range []string{"pr.diff", "images/../pr.diff", "../other/images/0123456789abcdef.png", "images/0123456789abcdef.svg", "/etc/passwd"} {
 		if _, _, err := h.m.ImagePath(session.ID, bad); !errors.Is(err, ErrBadImageFile) {

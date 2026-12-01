@@ -346,15 +346,13 @@ func chatMessageJSON(m database.ChatMessage) ChatMessageJSON {
 	}
 	out.Tool, out.ToolStatus = meta.Tool, meta.Status
 	out.Attached, out.DiffTruncated, out.HeadSHA = meta.Attached, meta.DiffTruncated, meta.HeadSHA
-	if images := chat.MessageImages(m.Meta); len(images) > 0 {
-		root, err := chatsDir()
-		for _, img := range images {
-			image := ChatImageJSON{File: img.File, Name: img.Name, MIMEType: img.MIMEType, Size: img.Size}
-			if err == nil {
-				image.Path = filepath.Join(root, m.SessionID, filepath.FromSlash(img.File))
-			}
-			out.Images = append(out.Images, image)
+	for _, img := range chat.MessageImages(m.Meta) {
+		image := ChatImageJSON{File: img.File, Name: img.Name, MIMEType: img.MIMEType, Size: img.Size}
+		// Where the manager keeps it, which is where GetChatImage reads it.
+		if path, err := chatManager.ImageFile(m.SessionID, img.File); err == nil {
+			image.Path = path
 		}
+		out.Images = append(out.Images, image)
 	}
 	return out
 }

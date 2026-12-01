@@ -433,6 +433,35 @@ test.describe('Review chat images', () => {
         await expect(dialog.locator('.crs-chat-message--user .crs-chat-image img')).toHaveCount(3);
     });
 
+    test('an image with no type is told by its bytes, and the newest error shows', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const pending = dialog.getByRole('list', { name: 'Images to send' });
+
+        // A screenshot saved without an extension, which the browser gives no type.
+        await dropFiles(page, [{ name: 'Screenshot', type: '', base64: PNG_A }]);
+        await expect(pending.getByRole('img', { name: 'Screenshot' })).toBeVisible();
+        await expect(dialog.getByRole('alert')).toHaveCount(0);
+
+        // The server's refusal shows...
+        await backend.failNext('StartChat', 'the server is busy');
+        await messageBox(page).fill('Why?');
+        await messageBox(page).press('Enter');
+        await expect(dialog.getByRole('alert')).toContainText('the server is busy');
+        // ...until an image turned away after it says why in its place.
+        await dropFiles(page, [
+            { name: 'logo.svg', type: 'image/svg+xml', base64: btoa('<svg/>') },
+        ]);
+        await expect(dialog.getByRole('alert')).toHaveText(
+            "logo.svg isn't a PNG, JPEG, GIF or WebP image."
+        );
+        await expect(pending.locator('img')).toHaveCount(1);
+    });
+
     test('a paste of text with an image attaches the image and pastes the text', async ({
         page,
     }) => {

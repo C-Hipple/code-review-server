@@ -14,6 +14,7 @@ import {
     findAgent,
     formatCost,
     imageLabel,
+    imageTypeOf,
     isSendKey,
     MAX_CHAT_IMAGE_BYTES,
     MAX_CHAT_IMAGES,
@@ -28,6 +29,7 @@ import {
     pickModel,
     relativeTime,
     saveChatModel,
+    sniffImageType,
     sessionDetail,
     shouldCloseOnLeave,
     type Chat,
@@ -319,7 +321,7 @@ describe('chat images', () => {
         }
         expect(acceptImages([], [png('', 0)]).error).toBe('The image is empty.');
         expect(acceptImages([], [png('huge.png', MAX_CHAT_IMAGE_BYTES + 1)]).error).toBe(
-            'huge.png is 20 MB; an image can be at most 20 MB.'
+            'huge.png is 20.1 MB; an image can be at most 20 MB.'
         );
         // Counted with the ones already attached.
         const pending = Array.from({ length: MAX_CHAT_IMAGES - 1 }, () => ({ file: { size: 1 } }));
@@ -329,6 +331,32 @@ describe('chat images', () => {
         const heavy = [{ file: { size: 15 * 1024 * 1024 } }, { file: { size: 15 * 1024 * 1024 } }];
         expect(acceptImages(heavy, [png('c.png', 15 * 1024 * 1024)]).error).toBe(
             "A message's images can come to at most 40 MB."
+        );
+    });
+
+    test('an image is told by its bytes when the browser gives it no type', async () => {
+        const bytes = (text: string) => Uint8Array.from(text, c => c.charCodeAt(0));
+        expect(sniffImageType(bytes('\x89PNG\r\n\x1a\n\0\0\0\rIHDR'))).toBe('image/png');
+        expect(sniffImageType(bytes('\xff\xd8\xff\xe0\0\x10JFIF'))).toBe('image/jpeg');
+        expect(sniffImageType(bytes('GIF89a\x01\0'))).toBe('image/gif');
+        expect(sniffImageType(bytes('RIFF\x24\0\0\0WEBPVP8 '))).toBe('image/webp');
+        expect(sniffImageType(bytes("<svg xmlns='http://www.w3.org/2000/svg'/>"))).toBe('');
+        expect(sniffImageType(bytes('RIFF\x24\0\0\0WAVEfmt '))).toBe('');
+        expect(sniffImageType(new Uint8Array())).toBe('');
+
+        const shot = bytes('\x89PNG\r\n\x1a\n\0\0\0\rIHDR');
+        // Saved without an extension: no type, but a PNG all the same.
+        expect(await imageTypeOf(new File([shot], 'Screenshot', { type: '' }))).toBe('image/png');
+        expect(
+            await imageTypeOf(new File([shot], 'shot.bin', { type: 'application/octet-stream' }))
+        ).toBe('image/png');
+        // A type the browser gives is taken as it is; the server checks the bytes.
+        expect(await imageTypeOf(new File(['x'], 'a.jpg', { type: 'image/jpeg' }))).toBe(
+            'image/jpeg'
+        );
+        expect(await imageTypeOf(new File(['hello'], 'notes', { type: '' }))).toBe('');
+        expect(await imageTypeOf(new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' }))).toBe(
+            ''
         );
     });
 
@@ -363,6 +391,11 @@ describe('chat images', () => {
         expect(byteSize(800)).toBe('800 bytes');
         expect(byteSize(340 * 1024)).toBe('340 KB');
         expect(byteSize(12 * 1024 * 1024)).toBe('12 MB');
+        // Rounded up to a tenth: just over a limit never reads as the limit.
+        expect(byteSize(340 * 1024 + 1)).toBe('340.1 KB');
+        expect(byteSize(13.5 * 1024 * 1024)).toBe('13.5 MB');
+        expect(byteSize(MAX_CHAT_IMAGE_BYTES)).toBe('20 MB');
+        expect(byteSize(MAX_CHAT_IMAGE_BYTES + 1)).toBe('20.1 MB');
         expect(chatImageUrl('c 1', 'images/ab.png')).toBe(
             '/api/chat-image?chat=c+1&file=images%2Fab.png'
         );

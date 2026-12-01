@@ -139,15 +139,23 @@ func checkImages(images []Image) error {
 	return nil
 }
 
-// byteSize is n bytes for a person: "12 MB", "340 KB".
+// byteSize is n bytes for a person: "12 MB", "20.1 MB", "340 KB". It rounds up
+// to a tenth, so a size just over a limit never reads as the limit itself.
 func byteSize(n int) string {
+	unit, name := 0, ""
 	switch {
 	case n >= 1<<20:
-		return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
+		unit, name = 1<<20, "MB"
 	case n >= 1<<10:
-		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
+		unit, name = 1<<10, "KB"
+	default:
+		return fmt.Sprintf("%d bytes", n)
 	}
-	return fmt.Sprintf("%d bytes", n)
+	tenths := (n*10 + unit - 1) / unit
+	if tenths%10 == 0 {
+		return fmt.Sprintf("%d %s", tenths/10, name)
+	}
+	return fmt.Sprintf("%d.%d %s", tenths/10, tenths%10, name)
 }
 
 // saveImages writes images into the chat working directory dir, under
@@ -279,6 +287,20 @@ func turnImages(dir string, images []StoredImage) []TurnImage {
 	return out
 }
 
+// ImageFile is where chat id's image file (a StoredImage's File) is kept, in
+// the directory the manager keeps the chat's images in, whether or not it is
+// still there.
+func (m *Manager) ImageFile(id, file string) (string, error) {
+	if m.Dir == nil {
+		return "", fmt.Errorf("no directory is configured for chats")
+	}
+	root, err := m.Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, id, filepath.FromSlash(file)), nil
+}
+
 // ImagePath is where chat id's image file (a StoredImage's File) is, and its
 // MIME type, for a client to show it.
 func (m *Manager) ImagePath(id, file string) (string, string, error) {
@@ -294,14 +316,10 @@ func (m *Manager) ImagePath(id, file string) (string, string, error) {
 	} else if !ok {
 		return "", "", ErrNotFound
 	}
-	if m.Dir == nil {
-		return "", "", fmt.Errorf("no directory is configured for chats")
-	}
-	root, err := m.Dir()
+	p, err := m.ImageFile(id, file)
 	if err != nil {
 		return "", "", err
 	}
-	p := filepath.Join(root, id, filepath.FromSlash(file))
 	if _, err := os.Stat(p); err != nil {
 		return "", "", fmt.Errorf("the image is gone from the chat's working directory")
 	}

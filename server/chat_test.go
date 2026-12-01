@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -461,6 +462,10 @@ func TestChatRPCsCarryImages(t *testing.T) {
 	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
 	backend := &stubChatBackend{}
 	useChatBackend(t, backend)
+	// The chats kept somewhere other than $CRS_HOME/chats: the paths GetChat
+	// gives are where the manager keeps them.
+	chatsRoot := t.TempDir()
+	chatManager.Dir = func() (string, error) { return chatsRoot, nil }
 	out := subscribedNotifier(t)
 	h := &RPCHandler{}
 
@@ -489,6 +494,9 @@ func TestChatRPCsCarryImages(t *testing.T) {
 	}
 	if data, err := os.ReadFile(images[0].Path); err != nil || string(data) != string(png) {
 		t.Errorf("the image's path should hold it: %v", err)
+	}
+	if want := filepath.Join(chatsRoot, started.Chat.ID, filepath.FromSlash(images[0].File)); images[0].Path != want {
+		t.Errorf("the image's path = %q, want %q, in the manager's directory", images[0].Path, want)
 	}
 	turns := backend.recorded()
 	if len(turns) != 1 || len(turns[0].Images) != 1 || turns[0].Images[0].Path != images[0].Path ||

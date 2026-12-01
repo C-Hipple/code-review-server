@@ -3104,9 +3104,18 @@ the transcript, so the transcript's `read-only' must not rely on it."
   (should (crs--chat-image-file-p "/tmp/Shot.PNG"))
   (should (crs--chat-image-file-p "/tmp/a.jpeg"))
   (should-not (crs--chat-image-file-p "/tmp/notes.txt"))
+  ;; One saved without an extension, by its bytes.
+  (should (crs--chat-image-file-p (crs-test--image-file "Screenshot" crs-test--png)))
+  (should-not (crs--chat-image-file-p (crs-test--image-file "README" "Just text.")))
+  (should (equal (crs--chat-file-image-mime (crs-test--image-file "shot.bin" crs-test--jpeg)) "image/jpeg"))
   (should (equal (crs--chat-size-label 800) "800 bytes"))
   (should (equal (crs--chat-size-label (* 340 1024)) "340 KB"))
-  (should (equal (crs--chat-size-label (* 12 1024 1024)) "12 MB")))
+  (should (equal (crs--chat-size-label (* 12 1024 1024)) "12 MB"))
+  ;; Rounded up to a tenth: just over a limit never reads as the limit.
+  (should (equal (crs--chat-size-label (1+ (* 340 1024))) "340.1 KB"))
+  (should (equal (crs--chat-size-label (+ (* 13 1024 1024) (* 512 1024))) "13.5 MB"))
+  (should (equal (crs--chat-size-label crs--chat-max-image-bytes) "20 MB"))
+  (should (equal (crs--chat-size-label (1+ crs--chat-max-image-bytes)) "20.1 MB")))
 
 (ert-deftest crs-test-chat-attaches-and-sends-images ()
   "Images attached from a file and the clipboard go with the message, then leave."
@@ -3229,6 +3238,46 @@ the transcript, so the transcript's `read-only' must not rely on it."
                                        (overlays-in (point-min) (point-max))))
                    2))))))
 
+(ert-deftest crs-test-chat-image-links-are-redrawn-whole ()
+  "A link whose path changes only in the middle, as a fork's does, is one image of the new file."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (let ((chat-with (lambda (id path)
+                       (crs-test--chat 'id id
+                                       'messages
+                                       (vector `((id . 1) (role . "user") (content . "Why so red?")
+                                                 (images . [((file . "images/0123456789abcdef.png")
+                                                             (mime_type . "image/png") (size . 32)
+                                                             (path . ,path))]))
+                                               '((id . 2) (role . "assistant") (content . "A typo."))))))
+          (old "/tmp/crs-chats/aaaa-1111/images/0123456789abcdef.png")
+          (new "/tmp/crs-chats/aaaa-2222/images/0123456789abcdef.png"))
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket) (funcall chat-with "chat-1" old))
+        (crs--chat-render (current-buffer))
+        ;; The fork, opened in the same buffer.
+        (setq crs--chat-id "chat-2")
+        (crs--chat-show (crs--chat-ticket) (funcall chat-with "chat-2" new))
+        (crs--chat-render (current-buffer))
+        (should (equal (crs-test--chat-text)
+                       (concat "# You\n\nWhy so red?\n\n![Image 1](" new ")\n\n"
+                               "# Claude Code\n\nA typo.\n\n")))
+        (goto-char (point-min))
+        (search-forward "![Image 1]")
+        (let* ((start (match-beginning 0))
+               (end (search-forward ")"))
+               (overlays (seq-filter (lambda (ov) (overlay-get ov 'crs-chat-image))
+                                     (overlays-in (point-min) (point-max)))))
+          ;; One image, of the fork's file, over the whole link.
+          (should (= (length overlays) 1))
+          (should (equal (overlay-get (car overlays) 'crs-chat-image-path) new))
+          (should (= (overlay-start (car overlays)) start))
+          (should (= (overlay-end (car overlays)) end))
+          (should-not (text-property-not-all start end 'crs-chat-image
+                                             (get-text-property start 'crs-chat-image)))
+          (should (equal (get-text-property start 'crs-chat-image) new)))))))
+
 (ert-deftest crs-test-chat-yank-pastes-an-image-from-the-clipboard ()
   "In a graphical frame, `yank' attaches the clipboard's image when it holds no text."
   (crs-test--with-chat '()
@@ -3310,13 +3359,29 @@ the transcript, so the transcript's `read-only' must not rely on it."
         (should (eq (cdr (assoc "^file:" dnd-protocol-alist)) #'crs--chat-dnd-file))
         (should (eq (crs--chat-dnd-file (concat "file://" file) 'copy) 'private))
         (should (equal (plist-get (car crs--chat-images) :name) "drop.png"))
-        ;; Anything else opens as a drop would elsewhere.
-        (let ((opened nil))
-          (cl-letf (((symbol-function 'dnd-open-file) (lambda (url _action) (setq opened url))))
-            (crs--chat-dnd-file "file:///tmp/notes.txt" 'copy))
-          (should (equal opened "file:///tmp/notes.txt"))))
+        ;; A screenshot saved without an extension is told by its bytes.
+        (should (eq (crs--chat-dnd-file (concat "file://" (crs-test--image-file "Screenshot" crs-test--png))
+                                        'copy)
+                    'private))
+        (should (equal (plist-get (cadr crs--chat-images) :name) "Screenshot"))
+        ;; Anything else opens as a drop would elsewhere: a local file as a
+        ;; local one, a URL naming a host through `dnd-open-file'.
+        (let ((notes (crs-test--image-file "notes.txt" "just text"))
+              (opened nil))
+          (cl-letf (((symbol-function 'dnd-open-local-file)
+                     (lambda (url _action) (push (cons 'local url) opened)))
+                    ((symbol-function 'dnd-open-file)
+                     (lambda (url _action) (push (cons 'host url) opened))))
+            (crs--chat-dnd-file (concat "file://" notes) 'copy)
+            (crs--chat-dnd-file "file:///no/such/file.png" 'copy)
+            (crs--chat-dnd-file "file://otherhost/home/me/notes.txt" 'copy))
+          (should (equal (reverse opened)
+                         `((local . ,(concat "file://" notes))
+                           (local . "file:///no/such/file.png")
+                           (host . "file://otherhost/home/me/notes.txt"))))
+          (should (= (length crs--chat-images) 2))))
       (crs--chat-yank-media-image 'image/jpeg crs-test--jpeg)
-      (should (equal (plist-get (cadr crs--chat-images) :mime) "image/jpeg"))
+      (should (equal (plist-get (nth 2 crs--chat-images) :mime) "image/jpeg"))
       (when (boundp 'yank-media--registered-handlers)
         (should (rassq #'crs--chat-yank-media-image yank-media--registered-handlers))))))
 

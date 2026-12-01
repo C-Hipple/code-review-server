@@ -505,19 +505,44 @@ Nil when it isn't a kind a message can attach (`crs--chat-image-types')."
                 (equal (substring head 8 12) "WEBP"))
            "image/webp"))))
 
+(defun crs--chat-image-name-p (file)
+  "Non-nil when FILE is named as an image a message can attach."
+  (seq-some (lambda (type) (member (downcase (or (file-name-extension file) ""))
+                                   (nthcdr 2 type)))
+            crs--chat-image-types))
+
+(defun crs--chat-file-image-mime (file)
+  "The MIME type of the image FILE holds, by how its bytes start.
+As the server tells it.  Nil when it isn't one a message can attach,
+or isn't a local file to read."
+  (when (and (not (file-remote-p file)) (file-regular-p file) (file-readable-p file))
+    (ignore-errors
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally file nil 0 16)
+        (crs--chat-image-mime (buffer-string))))))
+
 (defun crs--chat-image-file-p (file)
-  "Non-nil for a directory, or a FILE named as an image a message can attach.
-The predicate `crs-chat-attach-image' reads a file name with."
+  "Non-nil for a directory, or a FILE that is an image a message can attach.
+Told by its name; one whose name has no extension, as a screenshot can
+be saved, by its bytes.  The predicate `crs-chat-attach-image' reads a
+file name with."
   (or (file-directory-p file)
-      (seq-some (lambda (type) (member (downcase (or (file-name-extension file) ""))
-                                       (nthcdr 2 type)))
-                crs--chat-image-types)))
+      (crs--chat-image-name-p file)
+      (and (null (file-name-extension file))
+           (crs--chat-file-image-mime file))))
 
 (defun crs--chat-size-label (bytes)
-  "BYTES for a person: \"12 MB\", \"340 KB\", \"800 bytes\"."
-  (cond ((>= bytes (* 1024 1024)) (format "%d MB" (round bytes (* 1024 1024))))
-        ((>= bytes 1024) (format "%d KB" (round bytes 1024)))
-        (t (format "%d bytes" bytes))))
+  "BYTES for a person: \"12 MB\", \"20.1 MB\", \"340 KB\", \"800 bytes\".
+Rounded up to a tenth, so a size just over a limit never reads as the limit."
+  (if (< bytes 1024)
+      (format "%d bytes" bytes)
+    (let* ((mb (>= bytes (* 1024 1024)))
+           (unit (if mb (* 1024 1024) 1024))
+           (tenths (/ (+ (* bytes 10) unit -1) unit)))
+      (if (zerop (% tenths 10))
+          (format "%d %s" (/ tenths 10) (if mb "MB" "KB"))
+        (format "%d.%d %s" (/ tenths 10) (% tenths 10) (if mb "MB" "KB"))))))
 
 (defun crs--chat-image-label (name index)
   "How the INDEXth (from 0) of a message's images, called NAME, is named.
@@ -701,11 +726,17 @@ and all."
 
 (defun crs--chat-dnd-file (url action)
   "Attach the image file a drop on the buffer names by URL.
-Any other file opens as a drop anywhere else opens it (ACTION)."
+An image by its name or, whatever its name, by its bytes.  Any other
+file opens as a drop anywhere else opens it (ACTION): through the
+handler `dnd-protocol-alist' gives it by default, `dnd-open-file' for a
+file:// URL naming a host and `dnd-open-local-file' for the rest."
   (let ((file (dnd-get-local-file-name url t)))
-    (if (and file (not (file-directory-p file)) (crs--chat-image-file-p file))
-        (progn (crs-chat-attach-image file) 'private)
-      (dnd-open-file url action))))
+    (cond ((and file (not (file-directory-p file))
+                (or (crs--chat-image-name-p file) (crs--chat-file-image-mime file)))
+           (crs-chat-attach-image file)
+           'private)
+          ((string-match-p "\\`file://[^/]" url) (dnd-open-file url action))
+          (t (dnd-open-local-file url action)))))
 
 (defun crs-chat-remove-image (&optional all)
   "Take an image off the message being written: the one picked, of several.
@@ -897,19 +928,39 @@ are changed in place, since `pending-undo-list' shares them."
       (goto-char (point-max))
       (recenter -1))))
 
+(defun crs--chat-image-at-p (pos text index)
+  "Non-nil when the character at POS, or TEXT's at INDEX, is in an image link.
+One `crs--chat-images-markdown' wrote, carrying its file as
+`crs-chat-image'."
+  (or (get-text-property pos 'crs-chat-image)
+      (get-text-property index 'crs-chat-image text)))
+
 (defun crs--chat-replace-transcript (text)
   "Make TEXT the transcript, the read-only part of the buffer above the input.
 Only what changed is replaced, which while a reply streams in is the
 text it grew by.  The input, point, each window's point and start, and
 the input's undo history are kept where they were; a window whose point
-was in the input is scrolled to show the end."
+was in the input is scrolled to show the end.
+
+An image link is replaced whole when any of it changes: the file it
+carries is a text property, which the comparison doesn't see, so the
+part of it left in place would keep the old file (a fork's link differs
+from its original's only in the middle of the path) and be drawn as an
+image of its own."
   (let* ((beg (point-min))
          (old-end (marker-position crs--chat-input-start))
          (old (buffer-substring-no-properties beg old-end))
          (prefix (compare-strings old nil nil text nil nil)))
     (unless (eq prefix t)
-      (let* ((same (1- (abs prefix)))
-             (suffix (crs--chat-common-suffix old text same))
+      (let* ((same (let ((n (1- (abs prefix))))
+                     (while (and (> n 0) (crs--chat-image-at-p (+ beg n -1) text (1- n)))
+                       (setq n (1- n)))
+                     n))
+             (suffix (let ((n (crs--chat-common-suffix old text same)))
+                       (while (and (> n 0) (crs--chat-image-at-p (- old-end n) text
+                                                                 (- (length text) n)))
+                         (setq n (1- n)))
+                       n))
              (edit-beg (+ beg same))
              (edit-end (- old-end suffix))
              (new-text (substring text same (- (length text) suffix)))

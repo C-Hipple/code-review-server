@@ -57,6 +57,8 @@ export interface ChatState {
     chat: Chat | null;
     /** A request failed, or the server refused a message. */
     error: string | null;
+    /** Clears `error`, for a newer one of the page's own to show in its place. */
+    clearError: () => void;
     /** A message is on its way to the server. */
     sending: boolean;
     /**
@@ -289,6 +291,7 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
         chats,
         chat,
         error,
+        clearError: () => setError(null),
         sending,
         send,
         stop: () => {

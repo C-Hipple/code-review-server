@@ -386,9 +386,29 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (database.ChatSes
 		session = stored
 	}
 	if err := m.begin(store, session, backend, message, req.Images, &pr); err != nil {
+		// Its first message never joined it (its images couldn't be stored,
+		// say), so the chat goes too, rather than stay listed with nothing in it.
+		m.discard(store, session.ID)
 		return database.ChatSession{}, err
 	}
 	return session, nil
+}
+
+// discard removes a chat Start stored but couldn't begin, and anything it
+// left in its working directory. Nothing announced it, so nothing announces
+// that it's gone.
+func (m *Manager) discard(store Store, id string) {
+	if err := store.DeleteChatSession(id); err != nil {
+		slog.Warn("Could not remove a chat that failed to start", "chat", id, "error", err)
+	}
+	if m.Dir == nil {
+		return
+	}
+	if root, err := m.Dir(); err == nil {
+		if err := os.RemoveAll(filepath.Join(root, id)); err != nil {
+			slog.Warn("Could not remove the working directory of a chat that failed to start", "chat", id, "error", err)
+		}
+	}
 }
 
 // agentBackend is the agent called id, else (id empty) the one new chats

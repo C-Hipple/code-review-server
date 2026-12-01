@@ -19,6 +19,7 @@ import {
     elapsedLabel,
     formatCost,
     imageLabel,
+    imageTypeOf,
     isSendKey,
     modelLabel,
     otherAgents,
@@ -146,11 +147,23 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
 
     // Pasted (`pasted`), dropped or picked files join the message being
     // written, the ones the server would refuse left out with a word why.
-    const attach = (files: File[], pasted: boolean) => {
-        const { accepted, error } = acceptImages(images, files);
+    // Each is judged by what its bytes say it is when the browser has no word
+    // for it, as the server judges it.
+    const attach = async (files: File[], pasted: boolean) => {
+        const typed = await Promise.all(
+            files.map(async file => ({
+                file,
+                name: file.name,
+                size: file.size,
+                type: await imageTypeOf(file),
+            }))
+        );
+        const { accepted, error } = acceptImages(imagesRef.current, typed);
         setAttachError(error);
+        // The newest error is the one shown: this one, over the server's.
+        if (error) state.clearError();
         if (accepted.length === 0) return;
-        const added = accepted.map(file => ({
+        const added = accepted.map(({ file }) => ({
             id: `${Date.now()}-${Math.random()}`,
             // A browser names a pasted screenshot image.png, which says nothing.
             name: pasted && /^image\.(png|jpe?g|gif|webp)$/i.test(file.name) ? '' : file.name,
@@ -159,6 +172,10 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
         }));
         setImages(prev => [...prev, ...added]);
     };
+    // ...and the server's, once it comes after one about attaching.
+    useEffect(() => {
+        if (state.error) setAttachError(null);
+    }, [state.error]);
     const removeImage = (id: string) => {
         setAttachError(null);
         setImages(prev =>

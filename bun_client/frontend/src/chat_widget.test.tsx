@@ -73,6 +73,7 @@ function state(fields: Partial<ChatState> = {}): ChatState {
         chats: [],
         chat: null,
         error: null,
+        clearError: () => {},
         sending: false,
         send: async () => true,
         stop: () => {},

@@ -76,7 +76,7 @@ repository, with review threads, two plugin results, a chat answer
 ```bash
 cd bun_client
 bun --filter frontend build
-bun e2e/screenshots.ts               # the web client's; or name some: list review plugins ai diagram chat
+bun e2e/screenshots.ts               # the web client's; or name some: list review annotations plugins ai diagram chat
 e2e/screenshots_emacs.sh             # the Emacs client's (screenshots.el)
 ```
 

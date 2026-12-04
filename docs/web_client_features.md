@@ -532,6 +532,8 @@ Behavior worth reproducing:
 
 ### 3.10 Plugin annotations in the diff (`annotation_utils.ts`)
 
+![Plugin annotations expanded in the diff](img/bun-annotations.png)
+
 Plugins can emit line-level annotations, and the client anchors them to diff rows:
 
 - Annotations are collected from the **loaded plugin outputs** (successful runs only),

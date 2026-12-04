@@ -81,6 +81,21 @@ const shots: Record<string, (page: Page) => Promise<void>> = {
         await page.screenshot({ path: `${OUT}/bun-review.png` });
     },
 
+    // Plugin annotations drawn in the diff, every one expanded from the toolbar.
+    async annotations(page) {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto(PR);
+        await page.getByRole('button', { name: /⚑ Annotations/ }).click();
+        await page.getByText("The heart of the change: a listing's PR objects").waitFor();
+        // From the hunk holding the first annotation, down past the second; the
+        // toolbar and file header stick above it.
+        const hunk = page.getByText('@@ -830,6 +830,16 @@').first();
+        const top = await hunk.evaluate(el => el.getBoundingClientRect().top + window.scrollY);
+        await page.evaluate(y => window.scrollTo(0, y), top - 190);
+        await settle(page);
+        await page.screenshot({ path: `${OUT}/bun-annotations.png` });
+    },
+
     // The plugins view.
     async plugins(page) {
         await page.setViewportSize({ width: 1440, height: 540 });

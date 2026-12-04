@@ -771,6 +771,23 @@ Both run and render a report the same way (`useAIReport`, `AIReportView`):
   won't read back a canvas an SVG with HTML labels was drawn on, so there the
   diagram is drawn again with SVG-text labels for the image. The AI view draws the
   diagram inline in its card.
+
+  A node the report's `sources` place in the diff
+  ([change-diagram](ai_features.md#change-diagram)) shows its code while the
+  pointer is on it: a tooltip (`DiagramSourceTooltip.tsx`) with each place's file
+  and lines and the diff's lines there, colored as the diff colors them. Clicking
+  the node — in the modal or pinned beside the code — takes the diff to its first
+  line and tints the lines through its last for a moment (`revealSourceInDiff`
+  in `Review.tsx`); the modal closes, a pinned report stays. The diff's code rows
+  carry their file and line numbers (`data-file`, `data-old-line`,
+  `data-new-line`) for this, and a line the diff on screen doesn't show — a filtered
+  diff that leaves it out — goes to its file instead. On a touch screen the first
+  tap shows the code and a second goes to it; from the keyboard, Tab reaches each
+  such node, focus shows its code, Enter goes to it and Escape hides it. The node
+  IDs are read back from mermaid's SVG (`diagramNodeId` in `diagram_sources.ts`),
+  and the SVG is written once per drawing rather than on every render, so a
+  heartbeat doesn't redraw it out from under the pointer. The AI view, with no
+  diff beside it, shows the code without the jump.
 - **Any other feature** renders its markdown `body` with `PluginBodyView`.
 
 ### 3.18 Live updates from webhooks (`usePRUpdates.ts`, `server_events.ts`)

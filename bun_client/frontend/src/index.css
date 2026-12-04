@@ -3357,3 +3357,37 @@ canvas {
         padding: 6px 12px;
     }
 }
+
+/* The lines a change diagram's node stands for, when it takes the reviewer
+   to them (Review.tsx revealSourceInDiff): tinted, then faded back. */
+@keyframes sourceFlash {
+    0%,
+    60% {
+        box-shadow: inset 0 0 0 100vmax var(--accent-dim);
+    }
+
+    100% {
+        box-shadow: inset 0 0 0 100vmax transparent;
+    }
+}
+
+.source-flash {
+    animation: sourceFlash 2.4s ease-out;
+}
+
+/* A change diagram's node whose code is known (MermaidDiagram.tsx): it shows
+   the code on hover, and goes to it on a click when it can. */
+.mermaid-node-linked {
+    cursor: help;
+    outline: none;
+}
+
+.mermaid-node-linked.mermaid-node-jump {
+    cursor: pointer;
+}
+
+.mermaid-node-linked:hover :is(rect, polygon, circle, ellipse, path),
+.mermaid-node-linked:focus-visible :is(rect, polygon, circle, ellipse, path) {
+    stroke: var(--accent) !important;
+    stroke-width: 2.5px !important;
+}

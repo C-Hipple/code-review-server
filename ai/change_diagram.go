@@ -32,6 +32,13 @@ const maxMermaidBytes = 50000
 // removed classes the prompt asks the model to use, so every diagram is
 // colored alike.
 //
+// The prompt labels each line of the diff, and asks the model to say, in a
+// Mermaid comment after the diagram, which lines each node's code is on. The
+// server checks those against the diff and stores them as the report's
+// sources — each node's ranges of the diff, with the code there — so a client
+// can show a node's code and take the reviewer to it; the comments come out
+// of the stored diagram (see change_diagram_sources.go).
+//
 // The diagram depends on the code alone, so it is keyed by the head SHA only.
 type ChangeDiagram struct{}
 
@@ -54,10 +61,14 @@ type ChangeDiagramReport struct {
 	// DiagramType is the keyword the diagram declares itself with, e.g.
 	// "flowchart".
 	DiagramType string `json:"diagram_type"`
+	// Sources says where in the diff each node's code is, by the node's ID in
+	// Mermaid: the places the model named that the diff holds. A node the
+	// model placed nowhere, or nowhere the diff shows, has none.
+	Sources map[string][]DiagramSource `json:"sources,omitempty"`
 }
 
 func (ChangeDiagram) Run(ctx context.Context, req Request) (Result, error) {
-	in, err := readDiffInput(req.Diff)
+	in, err := readDiffInputAs(req.Diff, buildLabelledDiffText)
 	if err != nil {
 		return Result{}, err
 	}
@@ -74,6 +85,11 @@ func (ChangeDiagram) Run(ctx context.Context, req Request) (Result, error) {
 		runLog.ResponseSnippet = llm.Snippet(text)
 		return Result{Log: runLog}, &llm.CallError{Stage: llm.StageParse, Err: fmt.Errorf("response contained no Mermaid diagram")}
 	}
+	// The source comments are read from the whole answer, in case the model
+	// put them after the diagram's fence, and kept out of the diagram.
+	refs, unreadable := parseSourceRefs(text)
+	source = stripSourceLines(source)
+	sources, dropped := resolveSources(refs, diagramFiles(in.files), source)
 	if isFlowchart(kind) {
 		source = defineChangeClasses(source)
 	}
@@ -84,9 +100,12 @@ func (ChangeDiagram) Run(ctx context.Context, req Request) (Result, error) {
 			Err: fmt.Errorf("the diagram is %d bytes, more than Mermaid renders (%d)", len(source), maxMermaidBytes)}
 	}
 	runLog.Parsed = fmt.Sprintf("a %d-line %s", strings.Count(source, "\n")+1, kind)
+	if s := describeSources(sources, unreadable, dropped); s != "" {
+		runLog.Parsed += ", " + s
+	}
 	return Result{
 		Body:      Body{BodyType: BodyMarkdown, BodyContent: "```mermaid\n" + source + "\n```\n"},
-		Report:    ChangeDiagramReport{Mermaid: source, DiagramType: kind},
+		Report:    ChangeDiagramReport{Mermaid: source, DiagramType: kind, Sources: sources},
 		Truncated: in.truncated,
 		Log:       runLog,
 	}, nil
@@ -107,6 +126,12 @@ The diagram must parse:
 - Start with "flowchart TD", or "flowchart LR" if it reads better.
 - Give every node a short alphanumeric ID and put its label in double quotes, e.g. api["server/api.go: HandleLogin"]:::changed. Never put a double quote inside a label.
 - Do not define the added, changed and removed classes; they are defined for you. Do not use click, link or callback statements, %%{init}%% directives, or HTML in labels.
+
+Then say where each node's code is, so the reviewer can see it and go to it. Every line of the diff below starts with a label: R and the line's number in the new version of the file, or, for a line the PR removes, L and its number in the old version. The diff's own +, - or space marker follows the label. After the diagram's last statement, add one comment line per node whose code is in the diff, giving the file and the labels of the first and last lines of that code (a function's whole body, say):
+%% source api server/api.go:R42-R60
+- Copy the labels from the diff; never work out a line number yourself. Use L labels for code the PR removes.
+- When a node's code is in more than one place, list them on its line, separated by commas: %% source cfg config/load.go:R10-R25, config/load.go:L80-L95
+- Leave out nodes whose code isn't in the diff, such as unchanged code shown for context.
 `)
 	if title != "" {
 		b.WriteString(fmt.Sprintf("\nPull request title: %s\n", title))
@@ -114,11 +139,11 @@ The diagram must parse:
 	b.WriteString(fmt.Sprintf(`
 Files in this diff:
 %s
-Full diff:
+Full diff, every line labelled:
 %s
 `, in.fileList, in.text))
 	b.WriteString(`
-Respond with ONLY the Mermaid source, starting with the flowchart line. No code fences, no commentary.`)
+Respond with ONLY the Mermaid source, starting with the flowchart line and ending with the source comments. No code fences, no commentary.`)
 	return b.String()
 }
 

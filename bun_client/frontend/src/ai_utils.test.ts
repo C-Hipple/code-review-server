@@ -20,6 +20,7 @@ import {
     type CommentsReport,
     type ReportItem,
 } from './ai_utils';
+import type { DiagramSource } from './diagram_sources';
 
 function item(
     fields: Partial<ReportItem> & Pick<ReportItem, 'root_comment_id' | 'status'>
@@ -250,7 +251,29 @@ describe('change-diagram', () => {
         expect(changeDiagram(diagramOutput())).toEqual({
             mermaid: 'flowchart TD\n  a --> b',
             diagram_type: 'flowchart',
+            sources: {},
         });
+    });
+
+    test("reads where each node's code is, when the server placed any", () => {
+        const login: DiagramSource = {
+            path: 'server/api.go',
+            start_side: 'RIGHT',
+            start_line: 41,
+            end_side: 'RIGHT',
+            end_line: 43,
+            code: ' check()\n+log()\n return',
+        };
+        const report = changeDiagram(
+            diagramOutput({
+                report: {
+                    mermaid: 'flowchart TD\n  login --> b',
+                    diagram_type: 'flowchart',
+                    sources: { login: [login], b: [{ path: 'x.go' }] },
+                },
+            })
+        );
+        expect(report?.sources).toEqual({ login: [login] });
     });
 
     test('is null for anything but a change diagram with source', () => {

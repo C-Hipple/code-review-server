@@ -39,6 +39,51 @@ const DIAGRAM_SOURCE = `flowchart TD
     classDef changed fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef removed fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-dasharray: 5 5`;
 
+// Where in WIDGETS_DIFF each of DIAGRAM_SOURCE's nodes is, as the server
+// stores the model's answer: main's change runs from the line it removes to
+// the last it adds; greet is formatGreeting, from its head line 8 to 10.
+const DIAGRAM_SOURCES = {
+    main: [
+        {
+            path: 'src/main.ts',
+            start_side: 'LEFT',
+            start_line: 3,
+            end_side: 'RIGHT',
+            end_line: 4,
+            code: [
+                "-console.log('hello');",
+                "+const message = formatGreeting({ name: 'world', punctuation: '!' });",
+                '+console.log(message);',
+            ].join('\n'),
+        },
+    ],
+    greet: [
+        {
+            path: 'src/greet.ts',
+            start_side: 'RIGHT',
+            start_line: 8,
+            end_side: 'RIGHT',
+            end_line: 10,
+            code: [
+                ' export function formatGreeting(greeting: Greeting): string {',
+                '-    return `Hello, ${greeting.name}!`;',
+                '+    return `Hello, ${greeting.name}${greeting.punctuation}`;',
+                ' }',
+            ].join('\n'),
+        },
+    ],
+    punct: [
+        {
+            path: 'src/greet.ts',
+            start_side: 'RIGHT',
+            start_line: 5,
+            end_side: 'RIGHT',
+            end_line: 5,
+            code: '+    punctuation: string;',
+        },
+    ],
+};
+
 interface State {
     prs: PRFixture[];
     localComments: Map<string, CommentJSON[]>;
@@ -57,12 +102,14 @@ interface State {
     nextReviewId: number;
     // AI features: whether comments-addressed is enabled, whether review-ease
     // is (the fixtures' ratings are served only while it is), whether
-    // change-diagram is and the Mermaid source it serves, the runs in flight
-    // and the results there are — both keyed by PR and feature.
+    // change-diagram is and the Mermaid source it serves, with where its
+    // nodes' code is, the runs in flight and the results there are — both
+    // keyed by PR and feature.
     aiEnabled: boolean;
     reviewEaseEnabled: boolean;
     diagramEnabled: boolean;
     diagramSource: string;
+    diagramSources: Record<string, unknown> | undefined;
     aiRuns: Set<string>;
     aiDone: Set<string>;
     // Background runs (plugin re-runs, AI runs) land on a timer, as the
@@ -178,6 +225,7 @@ function freshState(): State {
         // The README screenshots show the diagram; the specs turn it on.
         diagramEnabled: demo,
         diagramSource: DIAGRAM_SOURCE,
+        diagramSources: DIAGRAM_SOURCES,
         aiRuns: new Set(),
         aiDone: new Set(),
         runsHeld: false,
@@ -645,9 +693,10 @@ function reportFeatures() {
 function aiResult(pr: PRFixture, feature: string) {
     if (feature === DIAGRAM_FEATURE.id) {
         const mermaid = pr.diagram ?? state.diagramSource;
+        const sources = pr.diagram ? undefined : state.diagramSources;
         return {
             body: '```mermaid\n' + mermaid + '\n```\n',
-            report: { mermaid, diagram_type: 'flowchart' },
+            report: { mermaid, diagram_type: 'flowchart', ...(sources && { sources }) },
             outstanding: null,
         };
     }
@@ -1354,10 +1403,14 @@ const handlers: Record<string, (args: any) => unknown> = {
         return { okay: true };
     },
 
-    // Turn change-diagram on or off, optionally serving other Mermaid source.
+    // Turn change-diagram on or off, optionally serving other Mermaid source,
+    // whose nodes have no sources.
     'E2E.SetDiagram': args => {
         state.diagramEnabled = !!args.enabled;
-        if (typeof args.mermaid === 'string') state.diagramSource = args.mermaid;
+        if (typeof args.mermaid === 'string') {
+            state.diagramSource = args.mermaid;
+            state.diagramSources = undefined;
+        }
         return { okay: true };
     },
 

@@ -6,6 +6,7 @@ import {
     type ReportItem,
 } from '../ai_utils';
 import { Button, Modal } from '../design';
+import type { DiagramSource } from '../diagram_sources';
 import { useAIReport } from '../hooks/useAIReport';
 import AIReportView, { AIRerunButton } from './AIReportView';
 
@@ -21,6 +22,8 @@ interface AIReportModalProps {
     onOutput: (output: AIFeatureOutput) => void;
     /** Takes the reviewer to an item's thread in the diff. */
     onJumpToItem: (item: ReportItem) => void;
+    /** Takes the reviewer to the code a change diagram's node stands for. */
+    onJumpToSource?: (source: DiagramSource) => void;
     /**
      * Moves the report out of the modal into a pane of the review, beside
      * the code (see AIReportPane). Without it, the modal offers no such move.
@@ -50,6 +53,7 @@ export default function AIReportModal({
     onClose,
     onOutput,
     onJumpToItem,
+    onJumpToSource,
     onDock,
 }: AIReportModalProps) {
     const report = useAIReport({
@@ -92,6 +96,7 @@ export default function AIReportModal({
                 error={report.error}
                 notice={report.notice}
                 onJumpToItem={onJumpToItem}
+                onJumpToSource={onJumpToSource}
                 fill={diagram}
                 imageName={reportImageName(owner, repo, number, feature.id)}
             />

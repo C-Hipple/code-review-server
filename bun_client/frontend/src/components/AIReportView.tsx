@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
     attentionItems,
     canJumpTo,
@@ -18,6 +18,7 @@ import {
     type ReportItem,
 } from '../ai_utils';
 import { Badge, Button, colors } from '../design';
+import type { DiagramSource } from '../diagram_sources';
 import { relativeTime } from '../discussion_utils';
 import MermaidDiagram from './MermaidDiagram';
 import PluginBodyView from './PluginBodyView';
@@ -28,6 +29,11 @@ interface AIReportViewProps {
     notice?: string | null;
     /** Takes the reviewer to an item's thread in the diff. Without it, locations are plain text. */
     onJumpToItem?: (item: ReportItem) => void;
+    /**
+     * Takes the reviewer to the code a change diagram's node stands for.
+     * Without it, a node only shows its code.
+     */
+    onJumpToSource?: (source: DiagramSource) => void;
     /** Grow to fill the parent, a flex column, as the change diagram does in its modal. */
     fill?: boolean;
     /** The name the change diagram's Download image saves it as, without the extension. */
@@ -39,20 +45,24 @@ interface AIReportViewProps {
  * view both show it: what the run's state is, then the report itself.
  *
  * comments-addressed gets a structured view — what needs attention, with a
- * way to jump to each thread; change-diagram draws its Mermaid source; any
- * other feature renders its markdown body.
+ * way to jump to each thread; change-diagram draws its Mermaid source, each
+ * node showing its code and going to it in the diff; any other feature
+ * renders its markdown body.
  */
 export default function AIReportView({
     output,
     error,
     notice,
     onJumpToItem,
+    onJumpToSource,
     fill,
     imageName,
 }: AIReportViewProps) {
     const pending = isPending(output);
     const report = commentsReport(output);
-    const diagram = changeDiagram(output);
+    // Kept while the output is, so a re-render of the review (a heartbeat)
+    // doesn't hand the diagram new sources, which would hide a shown node's code.
+    const diagram = useMemo(() => changeDiagram(output), [output]);
     const stored = hasResult(output);
     const grow: React.CSSProperties = fill ? { flex: 1, minHeight: 0 } : {};
 
@@ -97,6 +107,8 @@ export default function AIReportView({
                         }
                         fill={fill}
                         imageName={imageName}
+                        sources={diagram.sources}
+                        onJumpToSource={onJumpToSource}
                     />
                 ) : (
                     stored &&

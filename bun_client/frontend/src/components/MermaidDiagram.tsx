@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type CSSProperties,
+} from 'react';
 import { Button } from '../design';
+import {
+    diagramNodeId,
+    sourceLocation,
+    type DiagramSource,
+    type DiagramSources,
+} from '../diagram_sources';
 import { copyPng, diagramPng, downloadBlob, type LegendItem } from '../mermaid_image';
 import {
     appThemeIsDark,
@@ -9,6 +22,7 @@ import {
     svgSize,
     type Size,
 } from '../mermaid_utils';
+import DiagramSourceTooltip from './DiagramSourceTooltip';
 
 interface MermaidDiagramProps {
     /** The diagram's raw Mermaid source. */
@@ -19,6 +33,13 @@ interface MermaidDiagramProps {
     fill?: boolean;
     /** The name Download image saves the diagram as, without the extension. */
     imageName?: string;
+    /**
+     * Where each node's code is, by node ID (a change diagram's): a node with
+     * any shows its code while the pointer is on it.
+     */
+    sources?: DiagramSources;
+    /** Takes the reviewer to a node's code in the diff when the node is clicked. */
+    onJumpToSource?: (source: DiagramSource) => void;
 }
 
 /** A drawing of `source`: its SVG, or why mermaid couldn't draw it. */
@@ -28,6 +49,63 @@ type Drawing =
 
 /** Space kept around the diagram inside the canvas. */
 const CANVAS_PADDING = 16;
+
+/** How far a press may move and still be a click on a node rather than a drag. */
+const CLICK_SLOP = 5;
+
+/** The node whose code the tooltip shows, and where it is on screen. */
+interface ShownNode {
+    id: string;
+    label: string;
+    rect: DOMRect;
+    /** Shown by a touch, which a second touch on the node follows to the code. */
+    touch?: boolean;
+}
+
+/**
+ * Marks the drawn nodes and subgraphs that have sources: they carry their
+ * node ID in data-crs-node, take the keyboard's focus, and are named for
+ * what they are and where their code is. A mark from an earlier set of
+ * sources comes off.
+ */
+function markSourceNodes(svg: SVGSVGElement, sources: DiagramSources, jumpable: boolean) {
+    for (const el of svg.querySelectorAll<SVGGElement>('g.node, g.cluster')) {
+        const kind = el.classList.contains('cluster') ? 'cluster' : 'node';
+        const id = diagramNodeId(el.id, svg.id, kind);
+        const list = id ? sources[id] : undefined;
+        if (!id || !list?.length) {
+            if (el.hasAttribute('data-crs-node')) {
+                el.removeAttribute('data-crs-node');
+                el.removeAttribute('tabindex');
+                el.removeAttribute('role');
+                el.removeAttribute('aria-label');
+                el.classList.remove('mermaid-node-linked', 'mermaid-node-jump');
+            }
+            continue;
+        }
+        const label = nodeLabel(el);
+        el.setAttribute('data-crs-node', id);
+        el.setAttribute('tabindex', '0');
+        el.setAttribute('role', jumpable ? 'button' : 'group');
+        el.setAttribute(
+            'aria-label',
+            `${label ? `${label}: ` : ''}${list.map(sourceLocation).join(', ')}`
+        );
+        el.classList.add('mermaid-node-linked');
+        el.classList.toggle('mermaid-node-jump', jumpable);
+    }
+}
+
+/** A drawn node's label, as it reads. */
+function nodeLabel(el: Element): string {
+    return (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** The marked node an event happened on, if any. */
+function linkedNodeAt(target: EventTarget | null): SVGGElement | null {
+    if (!(target instanceof Element)) return null;
+    return target.closest<SVGGElement>('[data-crs-node]');
+}
 
 // Mirrors the classes the server defines for a change diagram
 // (changeClasses in ai/change_diagram.go).
@@ -61,6 +139,8 @@ export default function MermaidDiagram({
     legend,
     fill,
     imageName = 'diagram',
+    sources,
+    onJumpToSource,
 }: MermaidDiagramProps) {
     const dark = useAppThemeIsDark();
     const [drawing, setDrawing] = useState<Drawing | null>(null);
@@ -75,6 +155,12 @@ export default function MermaidDiagram({
     // Why the last image couldn't be made, for the source it was made of.
     const [imageError, setImageError] = useState<{ source: string; message: string } | null>(null);
     const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+    // The element the SVG is drawn into, once it is on screen.
+    const [drawnEl, setDrawnEl] = useState<HTMLDivElement | null>(null);
+    const [shown, setShown] = useState<ShownNode | null>(null);
+    // A press on a marked node: a click unless it moves into a drag.
+    const press = useRef<{ x: number; y: number; node: string } | null>(null);
+    const jumpable = !!onJumpToSource;
 
     useEffect(() => {
         let cancelled = false;
@@ -110,6 +196,39 @@ export default function MermaidDiagram({
     const svg = current && current.error === undefined ? current : null;
     const error = current?.error;
     const scale = zoom ?? (svg?.size && box ? fitScale(svg.size, box) : 1);
+
+    // The SVG is written here, once per drawing, rather than with
+    // dangerouslySetInnerHTML: React 19 writes that again whenever its object
+    // is new, which would replace the drawing (and its nodes' marks) on each
+    // re-render of the page around it — every heartbeat.
+    const drawnSvg = svg && !showSource ? svg.svg : null;
+    useLayoutEffect(() => {
+        if (drawnEl && drawnSvg !== null) drawnEl.innerHTML = drawnSvg;
+    }, [drawnEl, drawnSvg]);
+
+    // Then the nodes with sources are marked.
+    useLayoutEffect(() => {
+        const root = drawnEl?.querySelector('svg');
+        if (!root || !drawnSvg) return;
+        markSourceNodes(root, sources ?? {}, jumpable);
+    }, [drawnEl, drawnSvg, sources, jumpable]);
+
+    // A node moves under a tooltip that stays put: hide it as the drawing,
+    // its zoom or what it shows changes.
+    useEffect(() => setShown(null), [drawnSvg, scale, sources]);
+
+    const show = (el: SVGGElement, touch?: boolean) => {
+        const id = el.getAttribute('data-crs-node');
+        if (!id || !sources?.[id]) return;
+        setShown({ id, label: nodeLabel(el), rect: el.getBoundingClientRect(), touch });
+    };
+
+    const jumpTo = (id: string) => {
+        const first = sources?.[id]?.[0];
+        if (!first || !onJumpToSource) return;
+        setShown(null);
+        onJumpToSource(first);
+    };
 
     const flashCopied = (what: 'source' | 'image') => {
         setCopied(what);
@@ -190,20 +309,84 @@ export default function MermaidDiagram({
                         left: el.scrollLeft,
                         top: el.scrollTop,
                     };
+                    const node = linkedNodeAt(e.target)?.getAttribute('data-crs-node');
+                    press.current = node ? { x: e.clientX, y: e.clientY, node } : null;
                     el.setPointerCapture(e.pointerId);
                 }}
                 onPointerMove={e => {
                     const d = drag.current;
-                    if (!d) return;
+                    if (!d) {
+                        // Hovering: show the code of the node under the pointer.
+                        if (e.pointerType !== 'mouse') return;
+                        const node = linkedNodeAt(e.target);
+                        const id = node?.getAttribute('data-crs-node');
+                        if (!node) {
+                            if (shown) setShown(null);
+                        } else if (id !== shown?.id) {
+                            show(node);
+                        }
+                        return;
+                    }
+                    const p = press.current;
+                    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_SLOP) {
+                        press.current = null;
+                    }
+                    if (!press.current && shown) setShown(null);
                     e.currentTarget.scrollLeft = d.left - (e.clientX - d.x);
                     e.currentTarget.scrollTop = d.top - (e.clientY - d.y);
                 }}
-                onPointerUp={() => (drag.current = null)}
-                onPointerCancel={() => (drag.current = null)}
+                onPointerUp={e => {
+                    drag.current = null;
+                    const p = press.current;
+                    press.current = null;
+                    if (!p) return;
+                    // A mouse goes straight to the code. A touch has no
+                    // hover, so its first tap on a node shows the code and
+                    // a second goes to it.
+                    if (e.pointerType !== 'mouse' && !(shown?.touch && shown.id === p.node)) {
+                        const node = drawnEl?.querySelector<SVGGElement>(
+                            `[data-crs-node="${CSS.escape(p.node)}"]`
+                        );
+                        if (node) show(node, true);
+                        return;
+                    }
+                    jumpTo(p.node);
+                }}
+                onPointerCancel={() => {
+                    drag.current = null;
+                    press.current = null;
+                }}
+                onPointerLeave={e => {
+                    if (e.pointerType === 'mouse' && !drag.current) setShown(null);
+                }}
+                onScroll={() => {
+                    if (shown && !shown.touch) setShown(null);
+                }}
+                onFocus={e => {
+                    const node = linkedNodeAt(e.target);
+                    if (node && node === (e.target as Element)) show(node);
+                }}
+                onBlur={e => {
+                    if (linkedNodeAt(e.target)) setShown(null);
+                }}
+                onKeyDown={e => {
+                    const node = linkedNodeAt(e.target);
+                    if (!node || node !== e.target) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        jumpTo(node.getAttribute('data-crs-node')!);
+                    } else if (e.key === 'Escape' && shown) {
+                        // Hide the code, but leave Escape to close a modal
+                        // once nothing is shown.
+                        e.stopPropagation();
+                        setShown(null);
+                    }
+                }}
             >
                 {/* Auto margins center a diagram smaller than the canvas and
                     collapse for a larger one, so all of it can be scrolled to. */}
                 <div
+                    ref={setDrawnEl}
                     className={svg.size ? 'mermaid-sized' : undefined}
                     style={{
                         margin: 'auto',
@@ -213,7 +396,6 @@ export default function MermaidDiagram({
                             height: `${svg.size.height * scale}px`,
                         }),
                     }}
-                    dangerouslySetInnerHTML={{ __html: svg.svg }}
                 />
             </div>
         );
@@ -337,6 +519,15 @@ export default function MermaidDiagram({
                 </div>
             )}
             {content}
+            {shown && sources?.[shown.id] && (
+                <DiagramSourceTooltip
+                    label={shown.label}
+                    sources={sources[shown.id]}
+                    anchor={shown.rect}
+                    jumpable={jumpable}
+                    touch={shown.touch}
+                />
+            )}
         </div>
     );
 }

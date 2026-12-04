@@ -548,6 +548,21 @@ The model is sent the PR title, the list of changed files and the diff, cut at
 most, each node marked `:::added`, `:::changed` or `:::removed`. Tests, docs and
 lockfiles are left out unless they are what the PR is about.
 
+It is also asked where each node's code is. Every line of the diff it is sent
+leads with a label — `R` and the line's number in the new version of the file,
+or, for a line the PR removes, `L` and its number in the old one — and after the
+diagram it adds a Mermaid comment per node naming the first and last labels of
+that node's code, several places separated by commas:
+
+```
+%% source login server/api.go:R41-R60
+%% source cfg config/load.go:R10-R25, config/load.go:L80-L95
+```
+
+Copying labels spares the model working out line numbers from hunk headers.
+Mermaid ignores comments, so a diagram whose model leaves them out, or gets them
+wrong, still draws.
+
 What the model answers is checked and cleaned before it is stored:
 
 - **The diagram is kept alone.** A mermaid code fence wins over any other, and
@@ -571,6 +586,14 @@ What the model answers is checked and cleaned before it is stored:
   fails at stage `parse`. Whether it parses is left to the renderer: the web
   client and the extension show mermaid's error beside the source when it
   doesn't.
+- **The source comments become the report's `sources`.** They are read from the
+  whole answer (in case they follow the diagram's fence) and taken out of the
+  stored diagram. A place is kept when its node is in the diagram, its file is
+  in the diff and the diff shows a line of its range; a label between hunks
+  moves to the nearest line inside the range. Each kept place carries the
+  diff's lines over it, cut at 30, with a hunk's `@@` line where it runs into
+  the next hunk. At most 60 nodes and 4 places a node are kept; the call log
+  says how many nodes got sources and how many references were dropped.
 
 The result's `report` is:
 
@@ -578,6 +601,30 @@ The result's `report` is:
 |----------------|----------------------------------------------------------------------|
 | `mermaid`      | The diagram's raw Mermaid source, ready to render                    |
 | `diagram_type` | The keyword the diagram declares itself with, e.g. `flowchart`       |
+| `sources`      | Where each node's code is in the diff, by the node's ID in `mermaid`: a list of places, below. Absent when the model placed no node |
+
+Each place in `sources` is a range of the diff's lines, from a first to a last
+in diff order, either of which may be a line the PR removes:
+
+| Field                       | Meaning                                                              |
+|-----------------------------|----------------------------------------------------------------------|
+| `path`                      | The file, as the diff names it at the head (at the base for a deleted file) |
+| `start_side` / `start_line` | The first line: `RIGHT` and its number at the head, or `LEFT` and its number at the base for a removed line |
+| `end_side` / `end_line`     | The last line, the same way                                          |
+| `code`                      | The diff's lines over the range, each with its `+`, `-` or space marker |
+| `truncated`                 | `true` when `code` stops 30 lines in, short of the last line         |
+
+```json
+"sources": {
+  "login": [
+    {"path": "server/api.go", "start_side": "RIGHT", "start_line": 41,
+     "end_side": "RIGHT", "end_line": 43, "code": " \tcheck()\n+\tlog()\n \treturn"}
+  ]
+}
+```
+
+The web client shows a node's code while the pointer is on it, and a click takes
+the reviewer to its first line in the diff.
 
 Its `body` is the same source in a ```` ```mermaid ```` fence, for a client that
 only renders markdown bodies. The diagram reads only the code, so only a push

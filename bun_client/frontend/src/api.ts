@@ -1,5 +1,12 @@
 import type { AIFeatureInfo, AIFeatureOutput, RunAIFeatureReply } from './ai_utils';
-import type { Chat, ChatAgents, ChatBackendInfo, ChatReply, ChatSummary } from './chat_utils';
+import type {
+    Chat,
+    ChatAgents,
+    ChatBackendInfo,
+    ChatImageArg,
+    ChatReply,
+    ChatSummary,
+} from './chat_utils';
 import type { DiffFilterInfo, FilteredDiffResult } from './diff_filter_utils';
 import type {
     AIFeatureEntry,
@@ -190,18 +197,28 @@ export async function listChats(args: PRRef): Promise<ChatSummary[]> {
 /**
  * Opens a chat about a PR with the reviewer's first message, which the agent
  * (`Agent`, empty for the server's default) gets with the PR's description
- * and diff. It answers in the background; the server announces each step
- * (Server.ChatChanged) and getChat reads it.
+ * and diff, and with the images it attaches. It answers in the background;
+ * the server announces each step (Server.ChatChanged) and getChat reads it.
  */
 export async function startChat(
-    args: PRRef & { Agent: string; Model: string; Message: string }
+    args: PRRef & { Agent: string; Model: string; Message: string; Images?: ChatImageArg[] }
 ): Promise<ChatReply> {
     return rpcCall<ChatReply>('RPCHandler.StartChat', [args]);
 }
 
-/** Continues a chat; refused (okay: false) while the agent is still answering. */
-export async function sendChatMessage(chatId: string, message: string): Promise<ChatReply> {
-    return rpcCall<ChatReply>('RPCHandler.SendChatMessage', [{ ChatID: chatId, Message: message }]);
+/**
+ * Continues a chat, with the images the message attaches; refused (okay:
+ * false) while the agent is still answering, or for an image the server won't
+ * take.
+ */
+export async function sendChatMessage(
+    chatId: string,
+    message: string,
+    images: ChatImageArg[] = []
+): Promise<ChatReply> {
+    return rpcCall<ChatReply>('RPCHandler.SendChatMessage', [
+        { ChatID: chatId, Message: message, ...(images.length > 0 ? { Images: images } : {}) },
+    ]);
 }
 
 export async function getChat(chatId: string): Promise<Chat> {

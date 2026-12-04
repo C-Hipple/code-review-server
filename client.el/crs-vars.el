@@ -402,6 +402,30 @@ Nil, or a model the agent doesn't offer, takes the agent's default."
                  (string :tag "Model ID"))
   :group 'crs)
 
+(defcustom crs-chat-show-images t
+  "Non-nil shows the images a chat's messages attach in the transcript.
+Only where Emacs can show images; elsewhere each one is a Markdown image
+link to its file.  `crs-chat-image-max-size' bounds them."
+  :type 'boolean
+  :group 'crs)
+
+(defcustom crs-chat-image-max-size '(480 . 240)
+  "The largest a chat's image is drawn, as (WIDTH . HEIGHT) in pixels.
+Larger ones are scaled down to fit; RET or a click on one opens it whole."
+  :type '(cons (integer :tag "Width") (integer :tag "Height"))
+  :group 'crs)
+
+(defcustom crs-chat-clipboard-image-command nil
+  "A command that writes the clipboard's image to its standard output.
+A list of the program and its arguments, such as
+\\='(\"wl-paste\" \"--no-newline\" \"--type\" \"image/png\").  The chat
+runs it to paste an image when Emacs can't read one from the clipboard
+itself, as in a terminal.  Nil picks one by what is installed: wl-paste
+on Wayland, xclip on X, pngpaste on macOS, else osascript there."
+  :type '(choice (const :tag "Pick one by what is installed" nil)
+                 (repeat :tag "Program and arguments" string))
+  :group 'crs)
+
 (defvar crs-chat-backends nil
   "The chat agents the server offers, as ListChatBackends lists them.
 A vector of alists with `id', `name', `available', `reason', `models'
@@ -474,6 +498,11 @@ It is `again' when another listing was asked for meanwhile.")
   "Marker where the input starts: the transcript is everything before it.")
 (defvar-local crs--chat-prompt nil
   "The overlay drawing the line between the transcript and the input.")
+(defvar-local crs--chat-images nil
+  "The images attached to the message being written, in order.
+Each a plist: :name (the file's name, \"\" for one pasted), :mime and
+:data (its bytes, a unibyte string).  They go with the message when it
+is sent, and stay when the server refuses it.")
 
 (provide 'crs-vars)
 ;;; crs-vars.el ends here

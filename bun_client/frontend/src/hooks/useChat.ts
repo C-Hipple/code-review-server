@@ -14,6 +14,7 @@ import {
 import {
     agentBackend,
     CHAT_CHANGED_EVENT,
+    encodeImages,
     findAgent,
     loadChatModel,
     parseChatChanged,
@@ -23,6 +24,7 @@ import {
     type ChatAgents,
     type ChatBackendInfo,
     type ChatSummary,
+    type PendingImage,
 } from '../chat_utils';
 import { isChangeFor, serverEvents, type ServerEvents } from '../server_events';
 import { useServerChanges } from './useServerChanges';
@@ -55,10 +57,15 @@ export interface ChatState {
     chat: Chat | null;
     /** A request failed, or the server refused a message. */
     error: string | null;
+    /** Clears `error`, for a newer one of the page's own to show in its place. */
+    clearError: () => void;
     /** A message is on its way to the server. */
     sending: boolean;
-    /** Sends a message: starts a chat when none is open, else continues it. Resolves true once the server took it. */
-    send: (message: string) => Promise<boolean>;
+    /**
+     * Sends a message, with the images it attaches: starts a chat when none is
+     * open, else continues it. Resolves true once the server took it.
+     */
+    send: (message: string, images?: PendingImage[]) => Promise<boolean>;
     stop: () => void;
     /** Leaves the open chat for a new one: a fresh context. The old one stays in `chats`. */
     newChat: () => void;
@@ -178,15 +185,16 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
         { key: prKey, events }
     );
 
-    const send = async (message: string): Promise<boolean> => {
+    const send = async (message: string, images: PendingImage[] = []): Promise<boolean> => {
         const text = message.trim();
-        if (!text || sending) return false;
+        if ((!text && images.length === 0) || sending) return false;
         setSending(true);
         setError(null);
         const starting = !chatIdRef.current;
         try {
+            const encoded = await encodeImages(images);
             const reply = chatIdRef.current
-                ? await sendChatMessage(chatIdRef.current, text)
+                ? await sendChatMessage(chatIdRef.current, text, encoded)
                 : await startChat({
                       Owner: owner,
                       Repo: repo,
@@ -194,6 +202,7 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
                       Agent: agent?.id ?? '',
                       Model: model,
                       Message: text,
+                      ...(encoded.length > 0 ? { Images: encoded } : {}),
                   });
             if (reply.chat) {
                 chatIdRef.current = reply.chat.id;
@@ -282,6 +291,7 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
         chats,
         chat,
         error,
+        clearError: () => setError(null),
         sending,
         send,
         stop: () => {

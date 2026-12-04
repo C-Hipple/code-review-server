@@ -4,7 +4,11 @@ import (
 	"context"
 	"crs/chat"
 	"crs/database"
+	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -450,5 +454,75 @@ func TestChatPreviewIsOneShortLine(t *testing.T) {
 	long := chatPreview(strings.Repeat("word ", 100))
 	if n := len([]rune(long)); n != maxChatPreview || !strings.HasSuffix(long, "…") {
 		t.Errorf("a long preview is cut to %d characters: %d %q", maxChatPreview, n, long)
+	}
+}
+
+func TestChatRPCsCarryImages(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	backend := &stubChatBackend{}
+	useChatBackend(t, backend)
+	// The chats kept somewhere other than $CRS_HOME/chats: the paths GetChat
+	// gives are where the manager keeps them.
+	chatsRoot := t.TempDir()
+	chatManager.Dir = func() (string, error) { return chatsRoot, nil }
+	out := subscribedNotifier(t)
+	h := &RPCHandler{}
+
+	png := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), make([]byte, 40)...)
+	// As a client sends it: the image's bytes in base64.
+	var args StartChatArgs
+	raw := `{"Owner":"` + aiOwner + `","Repo":"` + aiRepo + `","Number":` + strconv.Itoa(aiNumber) +
+		`,"Message":"Why is this red?","Images":[{"Name":"shot.png","Data":"` + base64.StdEncoding.EncodeToString(png) + `"}]}`
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		t.Fatal(err)
+	}
+	var started ChatReply
+	if err := h.StartChat(&args, &started); err != nil || !started.Okay {
+		t.Fatalf("StartChat = %+v, %v", started, err)
+	}
+	untilIdle(t, out, started.Chat.ID)
+
+	var got GetChatReply
+	if err := h.GetChat(&GetChatArgs{ChatID: started.Chat.ID}, &got); err != nil {
+		t.Fatal(err)
+	}
+	images := got.Chat.Messages[0].Images
+	if len(images) != 1 || images[0].Name != "shot.png" || images[0].MIMEType != "image/png" || images[0].Size != int64(len(png)) ||
+		!strings.HasPrefix(images[0].File, "images/") {
+		t.Fatalf("the message's images = %+v", images)
+	}
+	if data, err := os.ReadFile(images[0].Path); err != nil || string(data) != string(png) {
+		t.Errorf("the image's path should hold it: %v", err)
+	}
+	if want := filepath.Join(chatsRoot, started.Chat.ID, filepath.FromSlash(images[0].File)); images[0].Path != want {
+		t.Errorf("the image's path = %q, want %q, in the manager's directory", images[0].Path, want)
+	}
+	turns := backend.recorded()
+	if len(turns) != 1 || len(turns[0].Images) != 1 || turns[0].Images[0].Path != images[0].Path ||
+		!strings.Contains(turns[0].Prompt, images[0].File) {
+		t.Errorf("the agent's turn should attach the image and say where it is: %+v", turns)
+	}
+
+	var image GetChatImageReply
+	if err := h.GetChatImage(&GetChatImageArgs{ChatID: started.Chat.ID, File: images[0].File}, &image); err != nil ||
+		!image.Okay || image.Path != images[0].Path || image.ContentType != "image/png" {
+		t.Errorf("GetChatImage = %+v, %v", image, err)
+	}
+	for _, bad := range []GetChatImageArgs{{ChatID: started.Chat.ID, File: "../../config.toml"}, {ChatID: "nope", File: images[0].File}} {
+		image = GetChatImageReply{}
+		if err := h.GetChatImage(&bad, &image); err != nil || image.Okay || image.Error == "" || image.Path != "" {
+			t.Errorf("GetChatImage(%+v) = %+v, %v", bad, image, err)
+		}
+	}
+
+	// A message whose image the server can't take is refused, the chat as it was.
+	var sent ChatReply
+	if err := h.SendChatMessage(&SendChatMessageArgs{ChatID: started.Chat.ID, Message: "And this?",
+		Images: []ChatImageArg{{Name: "notes.txt", Data: []byte("plain text")}}}, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Okay || !strings.Contains(sent.Message, "notes.txt isn't a PNG") || len(sent.Chat.Messages) != len(got.Chat.Messages) {
+		t.Errorf("SendChatMessage with a text file = %+v", sent)
 	}
 }

@@ -294,3 +294,198 @@ test.describe('Review chat', () => {
         await expect(messageBox(page)).toBeDisabled();
     });
 });
+
+test.describe('Review chat images', () => {
+    // A 1×1 PNG, and a different one: each a real image the browser draws.
+    const PNG_A =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const PNG_B =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQs3kGAAG8AUHQWggsAAAAAElFTkSuQmCC';
+
+    /**
+     * Pastes an image into the message box, as Ctrl+V with a screenshot on the
+     * clipboard does. Resolves false when the page kept the paste from
+     * pasting as usual.
+     */
+    async function pasteImage(page: Page, base64: string, withText = ''): Promise<boolean> {
+        return messageBox(page).evaluate(
+            (el, { base64, withText }) => {
+                const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+                const data = new DataTransfer();
+                data.items.add(new File([bytes], 'image.png', { type: 'image/png' }));
+                if (withText) data.setData('text/plain', withText);
+                return el.dispatchEvent(
+                    new ClipboardEvent('paste', {
+                        clipboardData: data,
+                        bubbles: true,
+                        cancelable: true,
+                    })
+                );
+            },
+            { base64, withText }
+        );
+    }
+
+    /** Drops files on the chat panel, as dragging them from the desktop does. */
+    async function dropFiles(page: Page, files: { name: string; type: string; base64: string }[]) {
+        const data = await page.evaluateHandle(files => {
+            const data = new DataTransfer();
+            for (const f of files) {
+                const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
+                data.items.add(new File([bytes], f.name, { type: f.type }));
+            }
+            return data;
+        }, files);
+        await panel(page).dispatchEvent('dragover', { dataTransfer: data });
+        await expect(panel(page).locator('.crs-chat-drop')).toBeVisible();
+        await panel(page).dispatchEvent('drop', { dataTransfer: data });
+        await expect(panel(page).locator('.crs-chat-drop')).toHaveCount(0);
+    }
+
+    test('pastes, drops and picks images, and sends them with the message', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const pending = dialog.getByRole('list', { name: 'Images to send' });
+
+        // Ctrl+V with a screenshot on the clipboard: attached, and nothing else pasted.
+        expect(await pasteImage(page, PNG_A)).toBe(false);
+        await expect(pending.locator('img')).toHaveCount(1);
+        await expect(pending.getByRole('img', { name: 'Image 1' })).toBeVisible();
+        await expect(messageBox(page)).toHaveValue('');
+
+        // A file dropped on the panel; one that isn't an image is turned away.
+        await dropFiles(page, [
+            { name: 'login.png', type: 'image/png', base64: PNG_B },
+            { name: 'notes.txt', type: 'text/plain', base64: btoa('hello') },
+        ]);
+        await expect(pending.locator('img')).toHaveCount(2);
+        await expect(pending.getByRole('img', { name: 'login.png' })).toBeVisible();
+        await expect(dialog.getByRole('alert')).toContainText(
+            "notes.txt isn't a PNG, JPEG, GIF or WebP image."
+        );
+
+        // The attach button opens the file picker.
+        const chooser = page.waitForEvent('filechooser');
+        await dialog.getByRole('button', { name: 'Attach images' }).click();
+        await (
+            await chooser
+        ).setFiles({
+            name: 'picked.png',
+            mimeType: 'image/png',
+            buffer: Buffer.from(PNG_A, 'base64'),
+        });
+        await expect(pending.locator('img')).toHaveCount(3);
+
+        // One taken off again.
+        await dialog.getByRole('button', { name: 'Remove picked.png' }).click();
+        await expect(pending.locator('img')).toHaveCount(2);
+
+        // The panel stays open for images waiting to be sent, as for words.
+        await page.mouse.move(1300, 300);
+        await page.waitForTimeout(800);
+        await expect(dialog).toBeVisible();
+
+        await messageBox(page).fill('Why does the login look like this?');
+        await messageBox(page).press('Enter');
+        // The images are read and encoded before the message goes.
+        await expect
+            .poll(async () => (await backend.calls('StartChat')).map(c => c.params))
+            .toEqual([
+                {
+                    Owner: 'acme',
+                    Repo: 'widgets',
+                    Number: 42,
+                    Agent: 'claude',
+                    Model: '',
+                    Message: 'Why does the login look like this?',
+                    Images: [
+                        { Name: '', Data: PNG_A },
+                        { Name: 'login.png', Data: PNG_B },
+                    ],
+                },
+            ]);
+        await expect(pending).toHaveCount(0);
+        await expect(dialog.getByRole('alert')).toHaveCount(0);
+
+        // The conversation shows them, served by the bridge from the chat's directory.
+        const shown = dialog.locator('.crs-chat-message--user .crs-chat-image img');
+        await expect(shown).toHaveCount(2);
+        await expect(shown.nth(1)).toHaveAttribute('alt', 'login.png');
+        await expect
+            .poll(() =>
+                shown.evaluateAll(imgs => imgs.map(i => (i as HTMLImageElement).naturalWidth))
+            )
+            .toEqual([1, 1]);
+        await expect(dialog).toContainText(
+            'to: Why does the login look like this? (and 2 image(s))'
+        );
+
+        // A message of an image alone continues the chat.
+        await pasteImage(page, PNG_B);
+        await dialog.getByRole('button', { name: 'Send' }).click();
+        await expect
+            .poll(async () => (await backend.calls('SendChatMessage')).map(c => c.params))
+            .toEqual([{ ChatID: 'chat-1', Message: '', Images: [{ Name: '', Data: PNG_B }] }]);
+        await expect(dialog.locator('.crs-chat-message--user .crs-chat-image img')).toHaveCount(3);
+    });
+
+    test('an image with no type is told by its bytes, and the newest error shows', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const pending = dialog.getByRole('list', { name: 'Images to send' });
+
+        // A screenshot saved without an extension, which the browser gives no type.
+        await dropFiles(page, [{ name: 'Screenshot', type: '', base64: PNG_A }]);
+        await expect(pending.getByRole('img', { name: 'Screenshot' })).toBeVisible();
+        await expect(dialog.getByRole('alert')).toHaveCount(0);
+
+        // The server's refusal shows...
+        await backend.failNext('StartChat', 'the server is busy');
+        await messageBox(page).fill('Why?');
+        await messageBox(page).press('Enter');
+        await expect(dialog.getByRole('alert')).toContainText('the server is busy');
+        // ...until an image turned away after it says why in its place.
+        await dropFiles(page, [
+            { name: 'logo.svg', type: 'image/svg+xml', base64: btoa('<svg/>') },
+        ]);
+        await expect(dialog.getByRole('alert')).toHaveText(
+            "logo.svg isn't a PNG, JPEG, GIF or WebP image."
+        );
+        await expect(pending.locator('img')).toHaveCount(1);
+    });
+
+    test('a paste of text with an image attaches the image and pastes the text', async ({
+        page,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        // Not kept from pasting as usual, which pastes the text.
+        expect(await pasteImage(page, PNG_A, 'copied caption')).toBe(true);
+        await expect(
+            panel(page).getByRole('list', { name: 'Images to send' }).locator('img')
+        ).toHaveCount(1);
+    });
+
+    test('the bridge serves only a chat’s own images', async ({ request }) => {
+        for (const query of [
+            'chat=chat-1&file=pr.diff',
+            'chat=chat-1&file=images%2F..%2F..%2Fetc%2Fpasswd',
+            'file=images%2F0123456789abcdef.png',
+        ]) {
+            expect((await request.get(`/api/chat-image?${query}`)).status()).toBe(400);
+        }
+        expect(
+            (
+                await request.get('/api/chat-image?chat=chat-1&file=images%2F0123456789abcdef.png')
+            ).status()
+        ).toBe(404);
+    });
+});

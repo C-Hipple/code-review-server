@@ -5,10 +5,12 @@ import (
 	"context"
 	"crs/config"
 	"crs/subprocess"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +35,10 @@ import (
 // picks it up again with session/resume or session/load, whichever the agent
 // offers. An agent that offers neither can't, and the Manager starts a new
 // conversation carrying what was said.
+//
+// The images a message attaches go with its prompt: as image blocks when the
+// agent says it takes them (promptCapabilities.image), else as links to their
+// files (resource_link, which every agent takes), which it reads itself.
 //
 // The agent is kept read-only, as Claude Code's chats are, as far as ACP lets
 // a client: the server tells it it can read files (fs/read_text_file, under
@@ -272,11 +278,16 @@ func (b *ACPBackend) turn(ctx context.Context, conn *acpConn, turn *acpTurn, t T
 
 	// ACP has no system prompt for a client to add to, so unless the agent
 	// took it with the session, a new conversation's first prompt carries it.
-	var prompt []acpContent
+	var prompt []any
 	if !t.Resume && strings.TrimSpace(t.SystemPrompt) != "" && !systemPromptSent {
 		prompt = append(prompt, acpText(t.SystemPrompt))
 	}
 	prompt = append(prompt, acpText(t.Prompt))
+	images, err := acpImages(t.Images, conn.caps.PromptCapabilities.Image)
+	if err != nil {
+		return res, err
+	}
+	prompt = append(prompt, images...)
 	ch, err := conn.start("session/prompt", acpPromptRequest{SessionID: sessionID, Prompt: prompt})
 	if err != nil {
 		return res, err
@@ -334,6 +345,33 @@ func (b *ACPBackend) turn(ctx context.Context, conn *acpConn, turn *acpTurn, t T
 		return res, errors.New("The agent refused to answer.")
 	}
 	return res, fmt.Errorf("The agent stopped (%s).", pr.StopReason)
+}
+
+// acpImages are a prompt's content blocks for images: each one's bytes when
+// the agent takes images (inline), else a link to its file.
+func acpImages(images []TurnImage, inline bool) ([]any, error) {
+	var blocks []any
+	for _, img := range images {
+		uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(img.Path)}).String()
+		if !inline {
+			name := img.Name
+			if name == "" {
+				name = filepath.Base(img.Path)
+			}
+			link := acpResourceLink{Type: "resource_link", URI: uri, Name: name, MIMEType: img.MIMEType}
+			if info, err := os.Stat(img.Path); err == nil {
+				link.Size = info.Size()
+			}
+			blocks = append(blocks, link)
+			continue
+		}
+		data, err := os.ReadFile(img.Path)
+		if err != nil {
+			return nil, fmt.Errorf("reading the attached image: %w", err)
+		}
+		blocks = append(blocks, acpImage{Type: "image", MIMEType: img.MIMEType, Data: base64.StdEncoding.EncodeToString(data), URI: uri})
+	}
+	return blocks, nil
 }
 
 // openSession makes the chat's session the one conn has open: a new one, or
@@ -1292,7 +1330,12 @@ type acpInitializeResponse struct {
 }
 
 type acpAgentCapabilities struct {
-	LoadSession         bool `json:"loadSession"`
+	LoadSession bool `json:"loadSession"`
+	// PromptCapabilities says what a prompt may carry besides text and
+	// links; images, here.
+	PromptCapabilities struct {
+		Image bool `json:"image"`
+	} `json:"promptCapabilities"`
 	SessionCapabilities struct {
 		// Present (as {}) when the agent offers each.
 		Resume                *struct{} `json:"resume"`
@@ -1457,9 +1500,27 @@ type acpContent struct {
 
 func acpText(text string) acpContent { return acpContent{Type: "text", Text: text} }
 
+// acpImage is an image in a prompt.
+type acpImage struct {
+	Type     string `json:"type"`
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+	URI      string `json:"uri,omitempty"`
+}
+
+// acpResourceLink is a link to a file in a prompt.
+type acpResourceLink struct {
+	Type     string `json:"type"`
+	URI      string `json:"uri"`
+	Name     string `json:"name"`
+	MIMEType string `json:"mimeType,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+}
+
 type acpPromptRequest struct {
-	SessionID string       `json:"sessionId"`
-	Prompt    []acpContent `json:"prompt"`
+	SessionID string `json:"sessionId"`
+	// Prompt is its content blocks: acpContent, acpImage, acpResourceLink.
+	Prompt []any `json:"prompt"`
 }
 
 type acpPromptResponse struct {

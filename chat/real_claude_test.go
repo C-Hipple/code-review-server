@@ -1,9 +1,14 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"crs/config"
 	"crs/database"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +16,7 @@ import (
 	"time"
 )
 
-// TestRealClaude runs two turns of a chat against the Claude Code CLI on this
+// TestRealClaude runs three turns of a chat, the last with an image, against the Claude Code CLI on this
 // machine, which costs a little. It is skipped unless CRS_CHAT_REAL_CLAUDE is
 // set (to the model to use, e.g. "haiku", or "1" for Claude's default):
 //
@@ -83,6 +88,30 @@ func TestRealClaude(t *testing.T) {
 	if last := v.Messages[len(v.Messages)-1]; last.Role != RoleAssistant || !strings.Contains(last.Content, "alice") {
 		t.Fatalf("the resumed agent should have read pr.md, got %+v", last)
 	}
+
+	// An image, as a screenshot pasted into the chat is sent.
+	if err := m.Send(context.Background(), session.ID, "What color fills the attached image? Answer with the color alone.",
+		Image{Data: solidPNG(t, color.RGBA{R: 30, G: 60, B: 230, A: 255})}); err != nil {
+		t.Fatal(err)
+	}
+	wait()
+	v, _ = m.Get(session.ID)
+	t.Logf("third turn: %s", dump(v.Messages))
+	if last := v.Messages[len(v.Messages)-1]; last.Role != RoleAssistant || !strings.Contains(strings.ToLower(last.Content), "blue") {
+		t.Fatalf("the agent should have seen the image, got %+v", last)
+	}
+}
+
+// solidPNG is a PNG of 64 by 64 pixels of c.
+func solidPNG(t *testing.T, c color.Color) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	draw.Draw(img, img.Bounds(), &image.Uniform{C: c}, image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 func dump(msgs []database.ChatMessage) string {

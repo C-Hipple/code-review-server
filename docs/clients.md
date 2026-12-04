@@ -243,7 +243,10 @@ start a new one to clear the context, fork one to carry it into a fresh context
 
 | Key | Command | |
 |-----|---------|-|
-| `C-c C-c` | `crs-chat-send` | Send the message below the line (also `C-c RET`) |
+| `C-c C-c` | `crs-chat-send` | Send the message below the line (also `C-c RET`), with the images it attaches |
+| `C-c C-i` | `crs-chat-attach-image` | Attach an image file to the message (or drop one on the buffer) |
+| `C-c C-p` | `crs-chat-paste-image` | Attach the image on the clipboard, a screenshot say |
+| `C-c DEL` | `crs-chat-remove-image` | Take an attached image off (with `C-u`, all of them) |
 | `C-c C-k` | `crs-chat-stop` | Stop the agent answering |
 | `C-c C-n` | `crs-chat-new` | Start a new session (clears the context), which gets the PR's diff as it is now |
 | `C-c C-y` | `crs-chat-fork` | Fork this session: a new one carrying its messages, whose first turn gets them and the PR's latest diff; with `C-u`, asks which agent the fork talks to |
@@ -259,7 +262,22 @@ start a new one to clear the context, fork one to carry it into a fresh context
 
 With evil, the chat opens in insert state; in normal state `q` closes it and
 `, c`, `, k`, `, n`, `, f` (fork), `, [`, `, ]`, `, w`, `, s` (sessions), `, t`
-(rename), `, a` (agent), `, e`, `, r` and `, d` do as the `C-c` keys above.
+(rename), `, a` (agent), `, e`, `, r`, `, d`, `, i` (attach an image), `, p` (paste
+one) and `, x` (take one off) do as the `C-c` keys above.
+
+A message can attach images, which the agent sees with it: PNG, JPEG, GIF or WebP,
+up to ten, 20 MB each. `C-c C-i` attaches a file, and so does dropping one on the
+buffer. `C-c C-p` pastes the clipboard's image: Emacs reads it itself in a graphical
+frame (as `yank-media`, which works in the chat too, does), and elsewhere, as in a
+terminal, runs `crs-chat-clipboard-image-command`, else the first it finds of
+`wl-paste` (Wayland), `xclip` (X), `pngpaste` or `osascript` (macOS). `C-y` pastes
+one as well when the clipboard holds an image and no text, so a screenshot pastes
+as in a browser; otherwise it yanks as usual. The attached images are listed under
+the line (with thumbnails where Emacs can show images) until the message goes, and
+with images attached the message may be empty. The conversation shows each
+message's images as Markdown image links to their files on the server's machine,
+drawn as the images themselves in a graphical frame (`crs-chat-show-images`, at most
+`crs-chat-image-max-size`); `RET` or a click on one opens it whole.
 
 `crs-chat-sessions` shows the PR's sessions in the chat's window
 (`crs-chat-sessions-mode`, a tabulated list), the most recently active first: when

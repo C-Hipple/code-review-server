@@ -133,7 +133,11 @@
 ;; C-b still step between turns, C-c C-o follows a link.  The session keys:
 ;; C-c C-v views the PR's sessions, C-c C-y forks this one (a Y is a fork),
 ;; C-c C-t retitles it, and C-c { / C-c } step to the previous / next.
-;; C-c C-a picks the agent and C-c C-e the model.
+;; C-c C-a picks the agent and C-c C-e the model.  Images: C-c C-i
+;; attaches a file (markdown's "insert image"), C-c C-p pastes the
+;; clipboard's (markdown's previous heading is C-c C-b here too, every turn
+;; being a top-level one), C-c DEL takes one off, and `yank' pastes an
+;; image when the clipboard holds one and no text.
 (define-keymap :keymap crs-chat-mode-map
   "C-c C-c" #'crs-chat-send
   "C-c RET" #'crs-chat-send
@@ -149,6 +153,10 @@
   "C-c C-e" #'crs-chat-select-model
   "C-c C-r" #'crs-chat-refresh
   "C-c C-d" #'crs-chat-delete
+  "C-c C-i" #'crs-chat-attach-image
+  "C-c C-p" #'crs-chat-paste-image
+  "C-c DEL" #'crs-chat-remove-image
+  "<remap> <yank>" #'crs-chat-yank
   "C-c C-q" #'crs-chat-quit)
 
 (define-keymap :keymap crs-chat-sessions-mode-map
@@ -313,6 +321,9 @@
     (kbd ", e") #'crs-chat-select-model
     (kbd ", r") #'crs-chat-refresh
     (kbd ", d") #'crs-chat-delete
+    (kbd ", i") #'crs-chat-attach-image
+    (kbd ", p") #'crs-chat-paste-image
+    (kbd ", x") #'crs-chat-remove-image
     "q" #'crs-chat-quit)
   (evil-define-key 'insert crs-chat-mode-map
     (kbd "C-c C-c") #'crs-chat-send

@@ -2,9 +2,11 @@ package chat
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crs/config"
 	"crs/subprocess"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +40,9 @@ const claudeWaitDelay = 5 * time.Second
 
 // ClaudeBackend drives the local Claude Code CLI: each turn is one
 // `claude -p` run with streamed JSON output (--output-format stream-json),
-// the prompt on stdin, in the chat's working directory. The first turn names
+// the prompt on stdin, in the chat's working directory. A prompt that attaches
+// images goes as a stream-json user message (--input-format stream-json), the
+// images inline beside its text, which Claude Code scales down as it needs. The first turn names
 // the new conversation (--session-id), later ones resume it (--resume), so
 // Claude Code keeps the transcript and the server keeps only its handle. It is
 // the config.ChatProtocolClaudeCode protocol.
@@ -129,6 +133,9 @@ func (b *ClaudeBackend) args(t Turn) []string {
 		"--allowedTools", strings.Join(claudeAllowedTools, ","),
 		"--disallowedTools", strings.Join(claudeDisallowedTools, ","),
 	}
+	if len(t.Images) > 0 {
+		args = append(args, "--input-format", "stream-json")
+	}
 	if t.Model != "" {
 		args = append(args, "--model", t.Model)
 	}
@@ -151,9 +158,13 @@ func (b *ClaudeBackend) Turn(ctx context.Context, t Turn, emit func(Event)) (Tur
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("the %s Command can't be read: %w", config.ChatTable(b.ID()), err)
 	}
+	stdin, err := claudeInput(t)
+	if err != nil {
+		return TurnResult{}, err
+	}
 	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], b.args(t)...)...)
 	cmd.Dir = t.WorkDir
-	cmd.Stdin = strings.NewReader(t.Prompt)
+	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Env = agentEnv(os.Environ(), b.settings().Env)
 	cmd.WaitDelay = claudeWaitDelay
 	stderr := &tailBuffer{max: 4000}
@@ -189,6 +200,43 @@ func (b *ClaudeBackend) Turn(ctx context.Context, t Turn, emit func(Event)) (Tur
 		return res, fmt.Errorf("%s exited without finishing its answer", filepath.Base(argv[0]))
 	}
 	return res, nil
+}
+
+// claudeInput is what a turn's run reads on stdin: the prompt as it is, or,
+// for one that attaches images, a stream-json user message of the prompt's
+// text and the images, each a base64 image block.
+func claudeInput(t Turn) ([]byte, error) {
+	if len(t.Images) == 0 {
+		return []byte(t.Prompt), nil
+	}
+	type source struct {
+		Type      string `json:"type"`
+		MediaType string `json:"media_type"`
+		Data      string `json:"data"`
+	}
+	type block struct {
+		Type   string  `json:"type"`
+		Text   string  `json:"text,omitempty"`
+		Source *source `json:"source,omitempty"`
+	}
+	content := []block{{Type: "text", Text: t.Prompt}}
+	for _, img := range t.Images {
+		data, err := os.ReadFile(img.Path)
+		if err != nil {
+			return nil, fmt.Errorf("reading the attached image: %w", err)
+		}
+		content = append(content, block{Type: "image", Source: &source{
+			Type: "base64", MediaType: img.MIMEType, Data: base64.StdEncoding.EncodeToString(data),
+		}})
+	}
+	line, err := json.Marshal(map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": content},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
 }
 
 // claudeStream reads `claude -p --output-format stream-json` output: one JSON

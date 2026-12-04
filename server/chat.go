@@ -34,6 +34,11 @@ import (
 // of its own: ListChats lists them for a client to switch between, a new
 // StartChat clears the context, ForkChat carries one into a new context (and
 // the PR's latest diff), and RenameChat titles one.
+//
+// A message can attach images (a screenshot pasted into the chat): StartChat
+// and SendChatMessage take their bytes, the chat keeps them in its working
+// directory, each message lists its own, and GetChatImage says where one is
+// for a client to show it.
 
 // chatManager runs the chats for the RPCs, with the agents the config
 // defines. Tests swap it.
@@ -203,6 +208,44 @@ type ChatMessageJSON struct {
 	Attached      []string `json:"attached,omitempty"`
 	DiffTruncated bool     `json:"diff_truncated,omitempty"`
 	HeadSHA       string   `json:"head_sha,omitempty"`
+	// Images are the images a reviewer's message attached, in order.
+	Images []ChatImageJSON `json:"images,omitempty"`
+}
+
+// ChatImageJSON is an image a reviewer's message attached.
+type ChatImageJSON struct {
+	// File names it in the chat, for GetChatImage: "images/<hash>.png".
+	File string `json:"file"`
+	// Name is what the reviewer called it, the file's name; empty for an
+	// image pasted from the clipboard.
+	Name     string `json:"name,omitempty"`
+	MIMEType string `json:"mime_type"`
+	Size     int64  `json:"size"`
+	// Path is the image's file on the server's machine, for a client there
+	// to show it from; empty when the server has nowhere for chats.
+	Path string `json:"path,omitempty"`
+}
+
+// ChatImageArg is an image a reviewer attaches to a message.
+type ChatImageArg struct {
+	// Name is the image's file name, when it has one; empty for one pasted
+	// from the clipboard.
+	Name string `json:"Name"`
+	// Data is the image itself, base64 (standard, padded): a PNG, JPEG, GIF
+	// or WebP, which the server tells by its bytes. At most 20 MB each, ten
+	// to a message, and 40 MB together.
+	Data []byte `json:"Data"`
+}
+
+func chatImages(args []ChatImageArg) []chat.Image {
+	if len(args) == 0 {
+		return nil
+	}
+	images := make([]chat.Image, len(args))
+	for i, a := range args {
+		images[i] = chat.Image{Name: a.Name, Data: a.Data}
+	}
+	return images
 }
 
 // ChatJSON is a chat with its messages.
@@ -303,6 +346,14 @@ func chatMessageJSON(m database.ChatMessage) ChatMessageJSON {
 	}
 	out.Tool, out.ToolStatus = meta.Tool, meta.Status
 	out.Attached, out.DiffTruncated, out.HeadSHA = meta.Attached, meta.DiffTruncated, meta.HeadSHA
+	for _, img := range chat.MessageImages(m.Meta) {
+		image := ChatImageJSON{File: img.File, Name: img.Name, MIMEType: img.MIMEType, Size: img.Size}
+		// Where the manager keeps it, which is where GetChatImage reads it.
+		if path, err := chatManager.ImageFile(m.SessionID, img.File); err == nil {
+			image.Path = path
+		}
+		out.Images = append(out.Images, image)
+	}
 	return out
 }
 
@@ -376,6 +427,9 @@ type StartChatArgs struct {
 	// Model is one of the agent's models; empty takes its default.
 	Model   string `json:"Model"`
 	Message string `json:"Message"`
+	// Images are images the message attaches; with them the message may be
+	// empty.
+	Images []ChatImageArg `json:"Images"`
 }
 
 // ChatReply answers StartChat and SendChatMessage.
@@ -395,7 +449,7 @@ type ChatReply struct {
 func (h *RPCHandler) StartChat(args *StartChatArgs, reply *ChatReply) error {
 	session, err := chatManager.Start(context.Background(), chat.StartRequest{
 		Owner: args.Owner, Repo: args.Repo, Number: args.Number,
-		Agent: args.Agent, Model: args.Model, Message: args.Message,
+		Agent: args.Agent, Model: args.Model, Message: args.Message, Images: chatImages(args.Images),
 	})
 	if err != nil {
 		reply.Message = err.Error()
@@ -409,13 +463,15 @@ func (h *RPCHandler) StartChat(args *StartChatArgs, reply *ChatReply) error {
 type SendChatMessageArgs struct {
 	ChatID  string `json:"ChatID"`
 	Message string `json:"Message"`
+	// Images are images the message attaches, as StartChat's.
+	Images []ChatImageArg `json:"Images"`
 }
 
 // SendChatMessage continues a chat with the reviewer's next message, which
 // the agent answers in the background. A chat whose agent is still answering
 // refuses it.
 func (h *RPCHandler) SendChatMessage(args *SendChatMessageArgs, reply *ChatReply) error {
-	err := chatManager.Send(context.Background(), args.ChatID, args.Message)
+	err := chatManager.Send(context.Background(), args.ChatID, args.Message, chatImages(args.Images)...)
 	if errors.Is(err, chat.ErrNotFound) {
 		return fmt.Errorf("there is no chat %q", args.ChatID)
 	}
@@ -507,6 +563,33 @@ func (h *RPCHandler) GetChat(args *GetChatArgs, reply *GetChatReply) error {
 		return err
 	}
 	reply.Chat = chatJSON(v)
+	return nil
+}
+
+type GetChatImageArgs struct {
+	ChatID string `json:"ChatID"`
+	// File is the image's file, as a message's images name it.
+	File string `json:"File"`
+}
+
+type GetChatImageReply struct {
+	// Okay is false when the chat has no such image; Error says why.
+	Okay        bool   `json:"okay"`
+	Path        string `json:"path"`
+	ContentType string `json:"content_type"`
+	Error       string `json:"error,omitempty"`
+}
+
+// GetChatImage says where one of the images a chat's messages attached is on
+// the server's machine, and what kind it is, for a client to show it (the web
+// client's bridge serves the file).
+func (h *RPCHandler) GetChatImage(args *GetChatImageArgs, reply *GetChatImageReply) error {
+	path, mime, err := chatManager.ImagePath(args.ChatID, args.File)
+	if err != nil {
+		reply.Error = err.Error()
+		return nil
+	}
+	reply.Okay, reply.Path, reply.ContentType = true, path, mime
 	return nil
 }
 

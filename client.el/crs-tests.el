@@ -23,7 +23,7 @@
   (should (featurep 'crs-client))
   (dolist (feat '(crs-vars crs-html crs-rpc crs-render crs-list-mode
                   crs-review crs-comments crs-review-actions crs-plugins
-                  crs-ai crs-diagram crs-filtered-diff))
+                  crs-ai crs-diagram crs-filtered-diff crs-chat crs-discussion))
     (should (featurep feat))))
 
 (ert-deftest crs-test-key-commands-defined ()
@@ -43,8 +43,16 @@
                 crs-get-ai-output crs-run-ai-feature crs-ai-refresh crs-ai-rerun
                 crs-ai-list-features crs-quit-ai-output
                 crs-show-change-diagram
+                crs-chat crs-chat-send crs-chat-stop crs-chat-new crs-chat-switch
+                crs-chat-select-model crs-chat-select-agent crs-chat-fork
+                crs-chat-refresh crs-chat-delete crs-chat-quit
+                crs-chat-attach-image crs-chat-paste-image crs-chat-remove-image
+                crs-chat-yank crs-chat-open-image
                 crs-show-filtered-diff crs-show-full-diff
                 crs-show-diff-since-last-review crs-show-diff-since-last-interaction
+                crs-show-discussion crs-discussion-visit-thread
+                crs-discussion-next-thread crs-discussion-previous-thread
+                crs-discussion-sync crs-collapse-all-sections crs-expand-all-sections
                 crs-link-github crs-unlink-github crs-github-link-status
                 crs-get-rate-limit-status))
     (should (fboundp fn))
@@ -61,6 +69,7 @@
                 crs--ensure-html crs--make-html-placeholder
                 crs--localize-image-srcs crs--image-cache-path
                 crs--process-html-placeholders crs--strip-comments-tree
+                crs--strip-empty-sections
                 crs--format-reaction crs--format-reactions
                 crs--index-annotations crs--render-annotation-block
                 crs--insert-annotations-into-buffer
@@ -77,7 +86,12 @@
                 crs--ai-buffer-name crs--ai-choose-feature
                 crs--ai-report-features crs--ai-feature-buffer
                 crs--insert-diagram crs--diagram-source crs--diagram-open
-                crs--diagram-buffer-name crs--parse-pr-ref crs--diagram-read-pr))
+                crs--diagram-buffer-name crs--parse-pr-ref crs--diagram-read-pr
+                crs--chat-buffer-name crs--chat-transcript crs--chat-render
+                crs--chat-replace-transcript crs--chat-shift-undo crs--chat-fetch
+                crs--chat-on-notification crs--chat-on-subscribed crs--chat-display
+                crs--chat-header-line crs--chat-agent-backend crs--chat-next-backend
+                crs--chat-pick-model crs--chat-model-for crs--chat-read-agent))
     (should (fboundp fn))))
 
 (ert-deftest crs-test-buffer-local-state-declared ()
@@ -97,7 +111,14 @@
                  crs--ai-insert-function
                  crs-change-diagram-feature-id
                  crs-diff-filters crs--buffer-diff-filter crs--buffer-full-diff
-                 crs--buffer-filtered-diff))
+                 crs--buffer-filtered-diff
+                 crs-chat-window-height crs-chat-model crs-chat-agent
+                 crs-chat-backends crs--chat-last-models crs--chat-tickets
+                 crs--chat-timer crs--chat-owner crs--chat-id crs--chat
+                 crs--chat-backend crs--chat-backend-picked crs--chat-model crs--chat-shown
+                 crs--chat-fetching crs--chat-sending crs--chat-input-start
+                 crs--chat-prompt crs--chat-images crs-chat-show-images
+                 crs-chat-image-max-size crs-chat-clipboard-image-command))
     (should (boundp var))))
 
 ;;; --- Modes can be entered without error ---
@@ -106,7 +127,7 @@
   "Each major mode can be activated in a fresh buffer without error."
   (dolist (mode '(crs-list-mode my-code-review-mode comment-edit-mode
                   crs-outdated-comments-mode crs-plugin-output-mode
-                  crs-ai-output-mode))
+                  crs-ai-output-mode crs-chat-mode))
     (should (fboundp mode))
     (with-temp-buffer
       (funcall mode)
@@ -197,6 +218,32 @@
     (should (string-match-p "PR one" stripped))
     (should (string-match-p "PR two" stripped))))
 
+(ert-deftest crs-test-strip-empty-sections ()
+  "Sections with no PRs are dropped; the rest pass through untouched."
+  (let ((stripped (crs--strip-empty-sections
+                   (concat "* TODO Empty one [0/0]\n\n"
+                           "* TODO Mine [0/1]\n"
+                           "** TODO PR one\t\t:repo:\n"
+                           "*** Details\nbody\n\n"
+                           "* TODO Empty two [0/0]\n\n"
+                           "* DONE Merged [1/1]\n"
+                           "** DONE PR two\n\n"
+                           "* TODO Empty three [0/0]\n\n"))))
+    (should (equal stripped
+                   (concat "* TODO Mine [0/1]\n"
+                           "** TODO PR one\t\t:repo:\n"
+                           "*** Details\nbody\n\n"
+                           "* DONE Merged [1/1]\n"
+                           "** DONE PR two\n")))))
+
+(ert-deftest crs-test-strip-empty-sections-edge-cases ()
+  "No content, only empty sections, and text before the first section."
+  (should-not (crs--strip-empty-sections nil))
+  (should (equal (crs--strip-empty-sections "* TODO A [0/0]\n\n* TODO B [0/0]\n\n")
+                 ""))
+  (should (equal (crs--strip-empty-sections "preamble\n* TODO A [0/0]\n")
+                 "preamble")))
+
 ;;; --- Plugin annotations ---
 
 (defconst crs-test--annotation-diff
@@ -268,15 +315,14 @@ line the diff does not show, and one for a file outside the diff.")
     (goto-char (point-min))
     (search-forward "+line two")
     (forward-line 1)
-    (should (string-match-p "┌─ PLUGIN ANNOTATION"
+    (should (string-match-p "┌─ warning · Security Check"
                             (buffer-substring-no-properties
                              (line-beginning-position) (line-end-position))))
     (let ((text (buffer-string)))
-      (should (string-match-p "\\[warning\\] Security Check" text))
+      (should (string-match-p "├─ info · Style · line 99\\|┌─ info · Style · line 99" text))
       (should (string-match-p "this line looks wrong" text))
       ;; The unanchorable annotation renders before the hunk header, naming its line.
-      (should (string-match-p "\\[info\\] Style @ line 99" text))
-      (should (< (string-match "Style @ line 99" text)
+      (should (< (string-match "Style · line 99" text)
                  (string-match "@@ -1,3 \\+1,4 @@" text)))
       (should-not (string-match-p "not in the diff" text)))))
 
@@ -311,7 +357,7 @@ line the diff does not show, and one for a file outside the diff.")
     (should (equal (cdr (assq 'content (car (crs--annotations-on-current-line))))
                    "this line looks wrong"))
     ;; ...and the block rendered beneath it.
-    (forward-line 2)
+    (forward-line 1)
     (should (string-match-p "Security Check"
                             (buffer-substring-no-properties
                              (line-beginning-position) (line-end-position))))
@@ -595,7 +641,7 @@ newline until the very end."
          (crs--render-comment-tree
           (list '((id . "1") (author . "alice") (path . "a.go") (position . "3")
                   (body . "please rename this"))))))
-    (should-not (string-match-p "Reactions:" rendered))))
+    (should (equal (length (split-string rendered "\n" t)) 3))))
 
 (ert-deftest crs-test-conversation-renders-reactions ()
   "Conversation comments and review bodies both carry their reactions."
@@ -1163,9 +1209,13 @@ first, and `events' to what the user was shown, most recent first: each is
 
 (defmacro crs-test--with-review-buffer (feedback &rest body)
   "Run BODY in a fresh review buffer for acme/widgets #42 holding FEEDBACK.
-The buffer is bound to `buffer' and killed afterwards."
+The buffer is bound to `buffer' and killed afterwards.  It draws its
+comment threads in the diff, which most tests look for there; a review
+buffer opens with them as indicators (`crs-review-show-comments'), which
+the tests of the opening view check."
   (declare (indent 1))
-  `(let ((buffer (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42))))
+  `(let ((buffer (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42)))
+         (crs-review-show-comments t))
      (clrhash crs--review-submits)
      (unwind-protect
          (progn
@@ -1574,6 +1624,105 @@ most recent first."
       (should-not (get-buffer "*Comment Edit acme/widgets #42*"))
       (should-not sent))))
 
+(ert-deftest crs-test-review-mode-hook-sees-the-finished-buffer ()
+  "The review mode's hooks run once the buffer is what the reviewer sees.
+diff-lsp.el's hook snapshots the buffer for diff-lsp, which maps the
+lines the client sends against it: a snapshot taken before a multi-line
+description was rendered put every diff line off by its extra lines."
+  (crs-test--with-review-buffer nil
+    (let* ((payload (cons `(metadata . ((number . 42) (title . "Widgets")
+                                        (body . ,(concat "## Summary\n\nAdds widgets.\n\n"
+                                                         "## Testing\n\n- one\n- two\n"))))
+                          (assq-delete-all 'metadata (copy-alist crs-test--pr-payload))))
+           (seen nil)
+           (hook (lambda ()
+                   (push (list (buffer-string) crs--buffer-metadata) seen))))
+      (add-hook 'my-code-review-mode-hook hook)
+      (unwind-protect
+          (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+            (crs--render-and-update buffer payload)
+            (crs--render-and-update buffer nil))
+        (remove-hook 'my-code-review-mode-hook hook))
+      (with-current-buffer buffer
+        ;; Once per render, each seeing the final text and the PR's data.
+        (should (= (length seen) 2))
+        (dolist (snapshot seen)
+          (should (equal (nth 0 snapshot) (buffer-string)))
+          (should-not (string-match-p "<CRS-HTML" (nth 0 snapshot)))
+          (should (equal (cdr (assq 'title (nth 1 snapshot))) "Widgets")))
+        ;; shr wraps to the window, which is narrow in batch.
+        (should (string-match-p "Adds[[:space:]]+widgets" (buffer-string)))))))
+
+(ert-deftest crs-test-review-mode-hook-runs-after-point-and-read-only ()
+  "The review mode's hooks see the restored point and a read-only buffer."
+  (crs-test--with-review-buffer nil
+    (let* ((seen nil)
+           (hook (lambda ()
+                   (push (list (point) buffer-read-only inhibit-read-only)
+                         seen))))
+      (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+        (crs--render-and-update buffer crs-test--pr-payload))
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (forward-line 5))
+      (add-hook 'my-code-review-mode-hook hook)
+      (unwind-protect
+          (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+            (crs--render-and-update buffer nil 6))
+        (remove-hook 'my-code-review-mode-hook hook))
+      (with-current-buffer buffer
+        (should (= (length seen) 1))
+        (should (= (nth 0 (car seen)) (point)))
+        (should (= (line-number-at-pos (nth 0 (car seen))) 6))
+        (should (nth 1 (car seen)))
+        (should-not (nth 2 (car seen)))))))
+
+(ert-deftest crs-test-review-mode-hook-on-string-content ()
+  "String content renders its HTML before the review mode's hooks run, once."
+  (crs-test--with-review-buffer nil
+    (let* ((seen nil)
+           (hook (lambda () (push (buffer-string) seen))))
+      (add-hook 'my-code-review-mode-hook hook)
+      (unwind-protect
+          (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+            (crs--render-and-update
+             buffer
+             (concat "Description\n"
+                     (crs--make-html-placeholder "<p>First paragraph.</p><p>Second one.</p>")
+                     "\n\n" crs-test--full-diff)))
+        (remove-hook 'my-code-review-mode-hook hook))
+      (with-current-buffer buffer
+        (should (= (length seen) 1))
+        (should (equal (car seen) (buffer-string)))
+        (should-not (string-match-p "<CRS-HTML" (car seen)))
+        (should (string-match-p "First[[:space:]]+paragraph" (car seen)))))))
+
+(ert-deftest crs-test-review-mode-hook-runs-when-rendering-fails ()
+  "A render that fails after the mode switch still runs the mode's hooks."
+  (crs-test--with-review-buffer nil
+    (let* ((ran 0)
+           (hook (lambda () (setq ran (1+ ran)))))
+      (add-hook 'my-code-review-mode-hook hook)
+      (unwind-protect
+          (cl-letf (((symbol-function 'crs--send-request) #'ignore)
+                    ((symbol-function 'crs--process-html-placeholders)
+                     (lambda () (error "Bad placeholder"))))
+            (should-error (crs--render-and-update buffer crs-test--pr-payload)))
+        (remove-hook 'my-code-review-mode-hook hook))
+      (with-current-buffer buffer
+        (should (eq major-mode 'my-code-review-mode))
+        (should (= ran 1))))))
+
+(ert-deftest crs-test-render-keeps-buffer-owner ()
+  "Rendering re-enters the review mode without losing the PR's owner."
+  (crs-test--with-review-buffer nil
+    (with-current-buffer buffer
+      (setq crs--buffer-owner "acme"))
+    (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+      (crs--render-and-update buffer crs-test--pr-payload))
+    (with-current-buffer buffer
+      (should (equal crs--buffer-owner "acme")))))
+
 (ert-deftest crs-test-filtered-diff-without-a-baseline-keeps-the-full-diff ()
   "A filter with nothing to start from leaves the full diff and its comments."
   (crs-test--with-review-buffer nil
@@ -1743,7 +1892,7 @@ an annotation below it.")
 (defun crs-test--on-block-lines (text fn)
   "Call FN on each line of the block holding TEXT, and return its values.
 FN runs with point at the start of each line drawn as part of the block
-\(\"│┌└\"), from its header down to its footer."
+\(\"│┌├└\"), from its header down to its footer."
   (save-excursion
     (goto-char (point-min))
     (re-search-forward (concat "^    │.*" (regexp-quote text)))
@@ -1752,7 +1901,7 @@ FN runs with point at the start of each line drawn as part of the block
           (footer nil))
       (while (not footer)
         (setq footer (looking-at "    └"))
-        (when (looking-at "    [│┌└]")
+        (when (looking-at "    [│┌├└]")
           (push (save-excursion (funcall fn)) values))
         (forward-line 1))
       (nreverse values))))
@@ -1788,11 +1937,11 @@ FN runs with point at the start of each line drawn as part of the block
 Not a reply to a comment drawn above the block, nor an edit of a local one."
   (crs-test--with-annotated-review
     (should (equal (crs-test--on-block-lines "two-lint" #'crs-test--comment-target)
-                   (make-list 4 '("a.txt" 2 nil nil))))
+                   (make-list 3 '("a.txt" 2 nil nil))))
     (should (equal (crs-test--on-block-lines "three-lint" #'crs-test--comment-target)
-                   (make-list 4 '("a.txt" 3 nil nil))))
+                   (make-list 3 '("a.txt" 3 nil nil))))
     (should (equal (crs-test--on-block-lines "new-lint" #'crs-test--comment-target)
-                   (make-list 4 '("b.txt" 3 nil nil))))))
+                   (make-list 3 '("b.txt" 3 nil nil))))))
 
 (ert-deftest crs-test-comment-block-beside-annotations-keeps-its-thread ()
   "A comment block drawn beside annotation blocks is still replied to, or edited."
@@ -1833,6 +1982,168 @@ Not a reply to a comment drawn above the block, nor an edit of a local one."
                                    (list file position nil)))))
               (kill-buffer edit-buffer))))))))
 
+(defun crs-test--wash-with-overlays ()
+  "Colour each added line with an overlay, as magit-delta's washer does."
+  (save-excursion
+    (goto-char (point-min))
+    (while (re-search-forward "^\\+.*$" nil t)
+      (overlay-put (make-overlay (match-beginning 0) (match-end 0)) 'face 'diff-added))))
+
+(ert-deftest crs-test-comment-indicator-keeps-the-lines-colours ()
+  "A collapsed comment's indicator goes on the end of its line, which keeps its colours."
+  (crs-test--with-review-buffer nil
+    (with-current-buffer buffer
+      (setq crs--buffer-show-comments nil))
+    (cl-letf (((symbol-function 'crs--send-request) #'ignore)
+              ((symbol-function 'delta-wash) #'crs-test--wash-with-overlays))
+      (crs--render-and-update buffer crs-test--pr-payload))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (re-search-forward "^\\+two +<C: bob>$")
+      (forward-line 0)
+      (let ((overlay (seq-find (lambda (o) (eq (overlay-get o 'face) 'diff-added))
+                               (overlays-at (point)))))
+        (should overlay)
+        (should (equal (buffer-substring-no-properties (overlay-start overlay) (overlay-end overlay))
+                       "+two"))))))
+
+(defun crs-test--faces-at (regexp &optional group)
+  "The `font-lock-face' at the start of REGEXP's GROUP, searched from the top."
+  (save-excursion
+    (goto-char (point-min))
+    (re-search-forward regexp)
+    (let ((faces (get-text-property (match-beginning (or group 0)) 'font-lock-face)))
+      (if (listp faces) faces (list faces)))))
+
+(ert-deftest crs-test-relative-time ()
+  "A comment's time reads as how long ago it was, then as its date."
+  (let ((now (parse-iso8601-time-string "2026-11-25T12:00:00Z")))
+    (should (equal (crs--relative-time "2026-11-25T11:59:30Z" now) "just now"))
+    (should (equal (crs--relative-time "2026-11-25T11:59:00Z" now) "1 minute ago"))
+    (should (equal (crs--relative-time "2026-11-25T09:00:00Z" now) "3 hours ago"))
+    (should (equal (crs--relative-time "2026-11-24T06:00:00Z" now) "yesterday"))
+    (should (equal (crs--relative-time "2026-11-20T12:00:00Z" now) "5 days ago"))
+    (should (equal (crs--relative-time "2026-11-03T12:00:00Z" now) "Nov 3"))
+    (should (equal (crs--relative-time "2025-02-03T12:00:00Z" now) "Feb 3, 2025"))
+    (should (equal (crs--relative-time "sometime" now) "sometime"))
+    (should-not (crs--relative-time "" now))
+    (should-not (crs--relative-time nil now))))
+
+(ert-deftest crs-test-comment-tree-draws-a-header-per-comment ()
+  "Each comment opens with its author and time; the IDs ride on the first line."
+  (cl-letf (((symbol-function 'crs--relative-time)
+             (lambda (timestamp &rest _) (and timestamp (concat "at " timestamp)))))
+    (let* ((thread '(((id . "1") (author . "alice") (path . "a.go") (created_at . "t1")
+                      (body . "b1") (outdated . t))
+                     ((id . "2") (author . "bob") (path . "a.go") (created_at . "t2") (body . "b2"))
+                     ((id . "3") (author . "local") (path . "a.go") (body . "b3"))))
+           (rendered (crs--render-comment-tree thread))
+           (lines (split-string rendered "\n" t)))
+      (should (equal (nth 0 lines) "    ┌─ alice · at t1 · on the file · outdated"))
+      (should (equal (nth 2 lines) "    ├─ bob · at t2"))
+      (should (equal (nth 4 lines) "    ├─ you · pending"))
+      (should (equal (car (last lines)) "    └─"))
+      (should (equal (length lines) 7))
+      (should (eq (get-text-property 0 'crs-thread rendered) thread))
+      (should (equal (get-text-property 0 'help-echo rendered) "t1 · ID 1"))
+      (should (equal (cdr (assq 'id (get-text-property (string-match "├─ bob" rendered)
+                                                       'crs-comment rendered)))
+                     "2")))))
+
+(ert-deftest crs-test-local-reply-is-edited-from-its-own-text ()
+  "On a thread with a local reply, `c' edits it, starting from its text as written."
+  (with-temp-buffer
+    (insert " context\n"
+            (crs--render-comment-tree
+             '(((id . "5") (author . "bob") (body . "root-body") (path . "a.txt") (position . "1"))
+               ((id . "6") (author . "local") (body . "first line\nsecond line")
+                (path . "a.txt") (position . "1")))))
+    (crs--process-html-placeholders)
+    (dolist (text '("root-body" "first line"))
+      (goto-char (point-min))
+      (re-search-forward (concat "^    │ " text))
+      (let ((ctx (crs--get-comment-context)))
+        (should-not (nth 5 ctx))
+        (should (equal (nth 6 ctx) 6))
+        (should (equal (nth 7 ctx) "first line\nsecond line"))))))
+
+(ert-deftest crs-test-blocks-get-their-faces ()
+  "Each part of a comment or annotation block gets its face; the diff gets none."
+  (crs-test--with-annotated-review
+    (should (memq 'crs-comment-author (crs-test--faces-at "^    ┌─ \\(bob\\)$" 1)))
+    (should (memq 'crs-comment-border (crs-test--faces-at "^    \\(┌─\\) bob$" 1)))
+    (should (memq 'crs-comment-border (crs-test--faces-at "^    \\(│\\) two-nit" 1)))
+    (should (memq 'crs-comment-border (crs-test--faces-at "two-nit\n    \\(└─\\)$" 1)))
+    (let ((body (crs-test--faces-at "^    │ \\(two-nit\\)" 1)))
+      (should (memq 'crs-comment-body body))
+      (should (memq 'crs-comment-block body)))
+    ;; The block face starts at the box and runs through the newline, so a
+    ;; background reaches the window's edge.
+    (should-not (crs-test--faces-at "^\\(    \\)│ two-nit" 1))
+    (save-excursion
+      (goto-char (point-min))
+      (re-search-forward "^    │ two-nit$")
+      (should (memq 'crs-comment-block (ensure-list (get-text-property (point) 'font-lock-face)))))
+    ;; A local comment is "you", and takes the pending faces.
+    (should (memq 'crs-pending-comment-author (crs-test--faces-at "^    ┌─ \\(you\\) · pending" 1)))
+    (should (memq 'crs-comment-metadata (crs-test--faces-at "^    ┌─ you · \\(pending\\)" 1)))
+    (should (memq 'crs-pending-comment-block (crs-test--faces-at "^    │ \\(local-nit\\)" 1)))
+    (should (memq 'crs-pending-comment-border (crs-test--faces-at "^    \\(│\\) local-nit" 1)))
+    ;; An annotation, its own.
+    (should (memq 'crs-annotation-info (crs-test--faces-at "^    ┌─ \\(info\\) · Lint" 1)))
+    (should (memq 'crs-annotation-plugin (crs-test--faces-at "^    ┌─ info · \\(Lint\\)" 1)))
+    (should (memq 'crs-annotation-block (crs-test--faces-at "^    │ \\(two-lint\\)" 1)))
+    (should (memq 'crs-annotation-border (crs-test--faces-at "^    \\(┌─\\) info · Lint" 1)))
+    (should-not (memq 'crs-comment-block (crs-test--faces-at "^    │ \\(two-lint\\)" 1)))
+    ;; The diff's own lines are left to the washer.
+    (should-not (crs-test--faces-at "^\\+two"))))
+
+(ert-deftest crs-test-block-tint-blends-the-border-into-the-background ()
+  "A block's background is the theme's, tinted with its border's colour."
+  (cl-letf (((symbol-function 'face-foreground) (lambda (&rest _) "#ffffff"))
+            ((symbol-function 'face-background) (lambda (&rest _) "#000000")))
+    (let ((crs-block-tint 0.2))
+      (should (equal (crs--block-tint 'crs-comment-border)
+                     '(:background "#333333" :extend t))))
+    (let ((crs-block-tint nil))
+      (should-not (crs--block-tint 'crs-comment-border))))
+  ;; No colours to blend, as on a terminal without them: no background.
+  (cl-letf (((symbol-function 'face-background) (lambda (&rest _) "unspecified-bg")))
+    (should-not (crs--block-tint 'crs-comment-border))))
+
+(ert-deftest crs-test-blocks-are-drawn-on-their-tint ()
+  "Each block line, newline and all, has its tint behind its block face."
+  (cl-letf (((symbol-function 'crs--block-tint)
+             (lambda (border) (list :background (symbol-name border) :extend t))))
+    (crs-test--with-annotated-review
+      (let ((faces (crs-test--faces-at "^    │ \\(two-nit\\)" 1)))
+        (should (equal (last faces 2)
+                       '(crs-comment-block (:background "crs-comment-border" :extend t)))))
+      (should (member '(:background "crs-pending-comment-border" :extend t)
+                      (crs-test--faces-at "^    │ \\(local-nit\\)" 1)))
+      (should (member '(:background "crs-annotation-border" :extend t)
+                      (crs-test--faces-at "^    │ \\(two-lint\\)" 1)))
+      (should-not (crs-test--faces-at "^\\(    \\)│ two-nit" 1)))))
+
+(ert-deftest crs-test-pending-reply-faces-start-at-the-reply ()
+  "In a thread, only a local reply's lines take the pending faces."
+  (with-temp-buffer
+    (insert " context\n"
+            (crs--render-comment-tree
+             '(((id . "5") (author . "bob") (body . "root-body")
+                (path . "a.txt") (position . "1") (outdated . t)
+                (reactions . [((content . "+1") (emoji . "👍") (users . ["al"]) (count . 1))]))
+               ((id . "6") (author . "local") (body . "draft-body")
+                (path . "a.txt") (position . "1")))))
+    (crs--process-html-placeholders)
+    (crs--decorate-blocks)
+    (should (memq 'crs-comment-block (crs-test--faces-at "^    │ \\(root-body\\)" 1)))
+    (should-not (memq 'crs-pending-comment-block (crs-test--faces-at "^    │ \\(root-body\\)" 1)))
+    (should (memq 'crs-comment-outdated (crs-test--faces-at "^    ┌─ bob · \\(outdated\\)$" 1)))
+    (should (memq 'crs-comment-metadata (crs-test--faces-at "^    │ \\(👍 al\\)" 1)))
+    (should (memq 'crs-pending-comment-author (crs-test--faces-at "^    ├─ \\(you\\)" 1)))
+    (should (memq 'crs-pending-comment-block (crs-test--faces-at "^    │ \\(draft-body\\)" 1)))))
+
 (ert-deftest crs-test-delete-on-annotation-block-finds-no-local-comment ()
   "`d' finds a local comment in its own block, not from an annotation below it."
   (crs-test--with-annotated-review
@@ -1841,9 +2152,9 @@ Not a reply to a comment drawn above the block, nor an edit of a local one."
                               (lambda () (plist-get (crs--get-local-comment-at-point) :id))))
                    '(9)))
     (should (equal (crs-test--on-block-lines "new-lint" #'crs--get-local-comment-at-point)
-                   (make-list 4 nil)))
+                   (make-list 3 nil)))
     (goto-char (point-min))
-    (re-search-forward "^    │   new-lint")
+    (re-search-forward "^    │ new-lint")
     (let ((shown nil))
       (cl-letf (((symbol-function 'yes-or-no-p)
                  (lambda (&rest _) (ert-fail "should not offer to delete a comment")))
@@ -1863,7 +2174,7 @@ Not a reply to a comment drawn above the block, nor an edit of a local one."
                  (lambda (method params &optional _callback)
                    (setq sent (list method params)))))
         (goto-char (point-min))
-        (re-search-forward "^    │   three-lint")
+        (re-search-forward "^    │ three-lint")
         (crs-add-annotation-as-comment))
       (should (equal (nth 0 sent) "RPCHandler.AddComment"))
       (let ((args (aref (nth 1 sent) 0)))
@@ -1872,6 +2183,130 @@ Not a reply to a comment drawn above the block, nor an edit of a local one."
         (should-not (cdr (assq 'ReplyToID args)))
         (should (equal (cdr (assq 'Body args))
                        "Automated comment by Lint\n\nthree-lint"))))))
+
+;;; --- Keeping the view through a toggle ---
+;;
+;; Hiding or showing comments and annotations re-renders the buffer, adding
+;; or dropping blocks above point; the line at point stays at point and on
+;; the row of the window it was on.
+
+(defmacro crs-test--with-shown-review (payload &rest body)
+  "Run BODY in `buffer' showing PAYLOAD in the only window.
+Comments are shown and annotations collapsed."
+  (declare (indent 1))
+  `(crs-test--with-review-buffer nil
+     (save-window-excursion
+       (delete-other-windows)
+       (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+         (crs--render-and-update buffer ,payload))
+       (switch-to-buffer buffer)
+       ,@body)))
+
+(defun crs-test--put-line-on-row (regexp row &optional window)
+  "Move WINDOW's point to the end of the match for REGEXP, its line on ROW."
+  (with-selected-window (or window (selected-window))
+    (goto-char (point-min))
+    (re-search-forward regexp)
+    (recenter row)))
+
+(defun crs-test--row (&optional window)
+  "The row of WINDOW (default the selected one) that its point is on."
+  (let ((window (or window (selected-window))))
+    (crs--window-row window (window-point window))))
+
+(defun crs-test--line-at (&optional window)
+  "The text of the line WINDOW's (default the selected one's) point is on."
+  (with-selected-window (or window (selected-window))
+    (crs--line-text)))
+
+(defconst crs-test--replied-pr-payload
+  `((okay . t)
+    (metadata . ((number . 42) (title . "Widgets")))
+    (diff . ,crs-test--full-diff)
+    (comments . [((id . "7") (author . "bob") (body . "two-nit")
+                  (path . "a.txt") (position . "2"))
+                 ((id . "10") (author . "alice") (body . "two-nit")
+                  (path . "a.txt") (position . "2"))])
+    (reviews . [])
+    (commits . [])
+    (annotations . [((filename . "a.txt") (line . 2) (severity . "info")
+                     (content . "two-lint") (plugin . "Lint"))]))
+  "A GetPR reply whose thread on a.txt's \"+two\" has a reply.
+Its block has two \"    │ two-nit\" lines, and \"+two\" an annotation that
+opens between the line and the block.")
+
+(ert-deftest crs-test-toggle-comments-keeps-the-line-on-its-row ()
+  "Hiding and showing comments keeps point's line, column and row."
+  (crs-test--with-shown-review crs-test--pr-payload
+    (crs-test--put-line-on-row "^\\+extra" 4)
+    (let ((column (current-column))
+          (line (line-number-at-pos)))
+      (crs-toggle-comments)
+      (should-not crs--buffer-show-comments)
+      ;; a.txt's comment block above it went.
+      (should (< (line-number-at-pos) line))
+      (should (string-prefix-p "+extra b" (crs--line-text)))
+      (should (= (current-column) column))
+      (should (= (crs-test--row) 4))
+      (crs-toggle-comments)
+      (should crs--buffer-show-comments)
+      (should (= (line-number-at-pos) line))
+      (should (= (current-column) column))
+      (should (= (crs-test--row) 4)))))
+
+(ert-deftest crs-test-toggle-comments-from-a-comment-keeps-its-line-in-place ()
+  "Hidden from inside a comment, point goes to the line it hung below, which stays put."
+  (crs-test--with-shown-review crs-test--pr-payload
+    (crs-test--put-line-on-row "^    │ two-nit" 8)
+    (let ((two-row (save-excursion
+                     (re-search-backward "^\\+two")
+                     (crs--window-row (selected-window) (point)))))
+      (should (> two-row 0))
+      (crs-toggle-comments)
+      (should (string-prefix-p "+two " (crs--line-text)))
+      (should (= (crs-test--row) two-row))
+      ;; Shown again, the comment opens below the line, which stays put.
+      (crs-toggle-comments)
+      (should (string-prefix-p "+two" (crs--line-text)))
+      (should (= (crs-test--row) two-row)))))
+
+(ert-deftest crs-test-toggle-annotations-keeps-a-comment-line-on-its-row ()
+  "An annotation opening above point's comment line leaves point on it and its row.
+Of the block's lines with the same text, it is the one point was on."
+  (crs-test--with-shown-review crs-test--replied-pr-payload
+    (crs-test--put-line-on-row "^    ├─ alice\n    │ two-nit" 12)
+    (should (equal (crs--line-text) "    │ two-nit"))
+    (let ((line (line-number-at-pos))
+          (row (crs-test--row)))
+      (dolist (shown '(t nil))
+        (crs-toggle-annotations)
+        (should (eq crs--buffer-show-annotations shown))
+        (should (equal (crs--line-text) "    │ two-nit"))
+        (should (string-prefix-p "    ├─ alice"
+                                 (save-excursion (forward-line -1) (crs--line-text))))
+        (should (= (crs-test--row) row))
+        (should (eq (> (line-number-at-pos) line) shown))))))
+
+(ert-deftest crs-test-toggle-comments-keeps-each-windows-view ()
+  "Every window on the review keeps its own line on its row, or centers it."
+  (crs-test--with-shown-review crs-test--pr-payload
+    (let* ((top (selected-window))
+           (bottom (split-window top)))
+      (crs-test--put-line-on-row "^\\+extra" 2 top)
+      (crs-test--put-line-on-row "^ three" 3 bottom)
+      (crs-toggle-comments)
+      (should (string-prefix-p "+extra b" (crs-test--line-at top)))
+      (should (= (crs-test--row top) 2))
+      (should (string-prefix-p " three" (crs-test--line-at bottom)))
+      (should (= (crs-test--row bottom) 3))
+      ;; A window whose point is off its screen is centered on it.
+      (set-window-start bottom (with-current-buffer buffer (point-max)) t)
+      (should (< (crs-test--row bottom) 0))
+      (crs-toggle-comments)
+      (should (string-prefix-p " three" (crs-test--line-at bottom)))
+      (let ((row (crs-test--row bottom)))
+        (with-selected-window bottom (recenter))
+        (should (= (crs-test--row bottom) row))))))
 
 ;;; --- Hunk expansion ---
 
@@ -2202,6 +2637,1568 @@ Count 0 least of all: the server reads it as 20."
     (should (string-match-p "^\\+a11 +<C: bob>$" text))
     (should (string-match-p "^ a6$" text))
     (should (= (crs-test--count "<C: bob>" text) 3))))
+
+;;; --- Review chat (crs-chat.el) ---
+
+(defconst crs-test--chat-backends
+  [((id . "claude") (name . "Claude Code") (available . t)
+    (models . [((id . "") (name . "Default"))
+               ((id . "opus") (name . "Opus"))
+               ((id . "sonnet") (name . "Sonnet"))])
+    (default_model . ""))]
+  "ListChatBackends' backends, as the server lists Claude Code.")
+
+(defun crs-test--chat (&rest overrides)
+  "A GetChat chat about acme/widgets #42, with OVERRIDES (KEY VALUE ...) applied.
+The reviewer asked what greet does; the agent read the diff and answered."
+  (let ((chat (list (cons 'id "chat-1")
+                    (cons 'owner "acme") (cons 'repo "widgets") (cons 'number 42)
+                    (cons 'backend "claude") (cons 'model "sonnet")
+                    (cons 'title "What does greet do?")
+                    (cons 'head_sha "abc1234def") (cons 'current_sha "abc1234def")
+                    (cons 'cost_usd 0.12) (cons 'status "idle")
+                    (cons 'messages
+                          (vector '((id . 1) (role . "user") (content . "What does greet do?")
+                                    (attached . ["description" "diff"]) (head_sha . "abc1234def"))
+                                  '((id . 2) (role . "tool") (tool . "Read") (content . "pr.diff")
+                                    (tool_status . "done"))
+                                  '((id . 3) (role . "assistant") (content . "It greets."))))
+                    (cons 'draft "")
+                    (cons 'created_at "2026-11-19T10:00:00Z")
+                    (cons 'updated_at "2026-11-19T10:01:00Z"))))
+    (while overrides
+      (setf (alist-get (pop overrides) chat) (pop overrides)))
+    chat))
+
+(defconst crs-test--chat-transcript
+  (concat "# You\n\nWhat does greet do?\n\n"
+          "*PR description and diff attached at abc1234*\n\n"
+          "# Claude Code\n\n"
+          "> ✓ Read pr.diff\n\n"
+          "It greets.\n\n")
+  "How `crs-test--chat' reads in the chat buffer.")
+
+(defmacro crs-test--with-chat (replies &rest body)
+  "Run BODY with chat RPCs answered from REPLIES, and the window layout restored.
+REPLIES maps a method name to its result, or to a function of the
+params returning it.  Binds `calls' to the (METHOD . PARAMS) sent, most
+recent first, and `timers' to the functions scheduled.  No agents are
+known to begin with, and the chat buffers are killed after."
+  (declare (indent 1))
+  `(let ((calls '())
+         (timers '())
+         (crs-chat-backends nil)
+         (crs--chat-last-models nil)
+         (crs--chat-timer nil)
+         (crs-chat-agent nil)
+         (crs-chat-model nil))
+     (cl-letf (((symbol-function 'crs--send-request)
+                (lambda (method params callback)
+                  (push (cons method params) calls)
+                  (let ((reply (cdr (assoc method ,replies))))
+                    (funcall callback (if (functionp reply) (funcall reply params) reply)))))
+               ((symbol-function 'run-with-timer)
+                (lambda (_secs _repeat fn &rest _args)
+                  (push fn timers)
+                  'crs-test-timer))
+               ((symbol-function 'crs-start-server) #'ignore))
+       (unwind-protect
+           (save-window-excursion ,@body)
+         (mapc #'kill-buffer (crs--chat-buffers))))))
+
+(defun crs-test--chat-text ()
+  "The current chat buffer's transcript, without its input."
+  (buffer-substring-no-properties (point-min) crs--chat-input-start))
+
+(ert-deftest crs-test-chat-opens-below-the-review ()
+  "From a review, the chat takes the bottom quarter and opens the latest chat."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-backends)))
+        ("RPCHandler.ListChats" . ((chats . [((id . "chat-1") (title . "What does greet do?"))
+                                             ((id . "chat-0") (title . "Older"))])))
+        ("RPCHandler.GetChat" . ((chat . ,(crs-test--chat)))))
+    (delete-other-windows)
+    (let ((review (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42))))
+      (unwind-protect
+          (progn
+            (switch-to-buffer review)
+            (let* ((review-window (selected-window))
+                   (total (window-total-height review-window))
+                   (chat-lines (round (* 0.25 total)))
+                   (buffer (crs-chat "acme" "widgets" 42))
+                   (chat-window (get-buffer-window buffer)))
+              (should (eq (selected-window) chat-window))
+              (should (eq (window-in-direction 'below review-window) chat-window))
+              (should (eq (window-buffer review-window) review))
+              (should (= (window-total-height chat-window) chat-lines))
+              (should (= (window-total-height review-window) (- total chat-lines)))
+              (should (equal (mapcar #'car (reverse calls))
+                             '("RPCHandler.ListChatBackends" "RPCHandler.ListChats"
+                               "RPCHandler.GetChat")))
+              (should (equal (json-encode (cdar calls)) "[{\"ChatID\":\"chat-1\"}]"))
+              (should-not timers)
+              (with-current-buffer buffer
+                (should (eq major-mode 'crs-chat-mode))
+                (should (derived-mode-p 'markdown-mode))
+                (should (equal crs--chat-id "chat-1"))
+                (should (equal (crs-test--chat-text) crs-test--chat-transcript))
+                ;; Point waits in the input, for the next message.
+                (should (= (point) (point-max) crs--chat-input-start)))
+              ;; Asking again selects the same window rather than splitting.
+              (select-window review-window)
+              (crs-chat "acme" "widgets" 42)
+              (should (eq (selected-window) chat-window))
+              (should (= (length (window-list)) 2))
+              ;; Quitting gives the review its whole window back.
+              (crs-chat-quit)
+              (should (= (length (window-list)) 1))
+              (should (= (window-total-height review-window) total))
+              (should (buffer-live-p buffer))))
+        (kill-buffer review)))))
+
+(ert-deftest crs-test-chat-window-height ()
+  "The chat's height is a fraction of the window it splits, or a line count."
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((total (window-total-height)))
+      (let ((crs-chat-window-height 0.5))
+        (should (= (crs--chat-window-lines (selected-window)) (round (* 0.5 total)))))
+      (let ((crs-chat-window-height 7))
+        (should (= (crs--chat-window-lines (selected-window)) 7)))
+      (let ((crs-chat-window-height 0.01))
+        (should (= (crs--chat-window-lines (selected-window)) window-min-height))))))
+
+(ert-deftest crs-test-chat-new-pr-shows-the-intro ()
+  "A PR with no chats opens a new one, naming the agent and model it will use."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-backends)))
+        ("RPCHandler.ListChats" . ((chats . []))))
+    (let ((buffer (crs-chat "acme" "widgets" 42)))
+      (with-current-buffer buffer
+        (should-not crs--chat-id)
+        (should (equal (mapcar #'car (reverse calls))
+                       '("RPCHandler.ListChatBackends" "RPCHandler.ListChats")))
+        (should (string-match-p "\\`Ask Claude Code about acme/widgets #42\\." (crs-test--chat-text)))
+        (should (string-match-p "C-c C-c sends" (crs-test--chat-text)))
+        (should (equal (crs--chat-header-line)
+                       "New session · acme/widgets #42 · Claude Code · Default"))
+        (should (string-match-p "Your message · C-c C-c sends"
+                                (overlay-get crs--chat-prompt 'before-string)))))))
+
+(ert-deftest crs-test-chat-unavailable-agent ()
+  "An agent the server can't run says why, and a message to it isn't sent."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends"
+         . ((backends . [((id . "claude") (name . "Claude Code") (available . :json-false)
+                          (reason . "claude is not on the server's PATH")
+                          (models . []) (default_model . ""))])))
+        ("RPCHandler.ListChats" . ((chats . []))))
+    (with-current-buffer (crs-chat "acme" "widgets" 42)
+      (should (string-match-p "\\`\\*\\*Claude Code isn't available\\.\\*\\* claude is not on"
+                              (crs-test--chat-text)))
+      (insert "Hello?")
+      (setq calls nil)
+      (should-error (crs-chat-send) :type 'user-error)
+      (should-not calls)
+      (should (equal (crs--chat-input) "Hello?")))))
+
+(defconst crs-test--chat-agents
+  (vconcat crs-test--chat-backends
+           [((id . "gemini") (name . "Gemini CLI") (available . t)
+             (models . [((id . "") (name . "Default"))]) (default_model . ""))])
+  "ListChatBackends' backends with an ACP agent beside Claude Code.")
+
+(ert-deftest crs-test-chat-talks-to-the-servers-agent ()
+  "New chats start with the agent the server's config names as the default."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-agents) (agent . "gemini")))
+        ("RPCHandler.ListChats" . ((chats . [])))
+        ("RPCHandler.StartChat" . ((okay . t) (chat . ,(crs-test--chat 'backend "gemini")))))
+    (with-current-buffer (crs-chat "acme" "widgets" 42)
+      (should (equal crs-chat-agent "gemini"))
+      (should (string-match-p "\\`Ask Gemini CLI about acme/widgets #42\\." (crs-test--chat-text)))
+      (should (equal (crs--chat-header-line) "New session · acme/widgets #42 · Gemini CLI · Default"))
+      ;; It offers only its default model, so there is nothing to pick.
+      (should-error (crs-chat-select-model) :type 'user-error)
+      (goto-char (point-max))
+      (insert "Hi")
+      (crs-chat-send)
+      (should-not (string-match-p "Backend" (json-encode (cdar calls))))
+      (should (string-match-p "\"Agent\":\"gemini\"" (json-encode (cdar calls))))
+      (should (string-match-p "Gemini CLI" (crs--chat-header-line))))))
+
+(ert-deftest crs-test-chat-select-agent ()
+  "An agent picked here talks to the buffer's new sessions, and outlasts a new server."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-agents) (agent . "claude")))
+        ("RPCHandler.ListChats" . ((chats . [])))
+        ("RPCHandler.StartChat" . ((okay . t) (chat . ,(crs-test--chat 'backend "gemini" 'model "")))))
+    (let ((crs--chat-last-models '(("claude" . "opus"))))
+      (with-current-buffer (crs-chat "acme" "widgets" 42)
+        (should (equal (crs--chat-header-line) "New session · acme/widgets #42 · Claude Code · Opus"))
+        ;; With another agent to pick, the intro says how.
+        (should (string-match-p "C-c C-a picks the agent" (crs-test--chat-text)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt collection &rest args)
+                     (should (equal prompt "Agent: "))
+                     (should (equal (mapcar #'car collection) '("Claude Code (default)" "Gemini CLI")))
+                     ;; The buffer's agent comes first.
+                     (should (equal (nth 4 args) "Claude Code (default)"))
+                     "Gemini CLI"))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Nothing to fork"))))
+          (crs-chat-select-agent))
+        (should (equal crs--chat-backend "gemini"))
+        (should crs--chat-backend-picked)
+        (should (equal (crs--chat-header-line) "New session · acme/widgets #42 · Gemini CLI · Default"))
+        (should (string-match-p "\\`Ask Gemini CLI about" (crs-test--chat-text)))
+        ;; A new server re-reads the agents; the pick stays while it is offered.
+        (run-hooks 'crs-server-subscribed-hook)
+        (should (equal crs--chat-backend "gemini"))
+        (goto-char (point-max))
+        (insert "Hi")
+        (crs-chat-send)
+        (should (string-match-p "\"Agent\":\"gemini\",\"Model\":\"\"" (json-encode (cdar calls))))
+        ;; Back to Claude Code, the default: its model comes back with it.
+        (crs-chat-new)
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Claude Code (default)")))
+          (crs-chat-select-agent))
+        (should (equal crs--chat-backend "claude"))
+        (should-not crs--chat-backend-picked)
+        (should (equal crs--chat-model "opus"))))))
+
+(ert-deftest crs-test-chat-select-agent-the-server-drops ()
+  "A picked agent the server stops offering gives way to its default."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-backends) (agent . "claude")))
+        ("RPCHandler.ListChats" . ((chats . []))))
+    (setq crs-chat-backends crs-test--chat-agents
+          crs-chat-agent "claude")
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (setq crs--chat-backend "gemini" crs--chat-backend-picked t)
+      (run-hooks 'crs-server-subscribed-hook)
+      (should (equal crs--chat-backend "claude"))
+      (should-not crs--chat-backend-picked)
+      ;; An agent that can't run isn't picked; picking it says why.
+      (setq crs-chat-backends
+            [((id . "claude") (name . "Claude Code") (available . t) (models . []) (default_model . ""))
+             ((id . "gemini") (name . "Gemini CLI") (available . :json-false)
+              (reason . "gemini is not on the server's PATH") (models . []) (default_model . ""))])
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt collection &rest _)
+                   (should (member "Gemini CLI (unavailable)" (mapcar #'car collection)))
+                   "Gemini CLI (unavailable)")))
+        (should-error (crs-chat-select-agent) :type 'user-error))
+      (should (equal crs--chat-backend "claude")))))
+
+(ert-deftest crs-test-chat-select-agent-forks-a-started-session ()
+  "Picking another agent in a started session forks it to that agent, when asked to."
+  (crs-test--with-chat
+      `(("RPCHandler.ForkChat" . ((okay . t) (chat . ,(crs-test--chat 'id "chat-2" 'backend "gemini"
+                                                                         'model "" 'forked_from "chat-1"))))
+        ("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions))))
+    (setq crs-chat-backends crs-test--chat-agents
+          crs-chat-agent "claude")
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (setq crs--chat-id "chat-1")
+      (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+      ;; Declined: only new sessions talk to it.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Gemini CLI"))
+                ((symbol-function 'y-or-n-p) (lambda (_prompt) nil)))
+        (crs-chat-select-agent))
+      (should-not (assoc "RPCHandler.ForkChat" calls))
+      (should (equal crs--chat-id "chat-1"))
+      (should (equal crs--chat-backend "gemini"))
+      (should (string-match-p "Claude Code" (crs--chat-header-line)))
+      ;; Accepted: the session is forked to it.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Gemini CLI"))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (prompt)
+                   (should (string-prefix-p "Fork this session to Gemini CLI" prompt))
+                   t)))
+        (crs-chat-select-agent))
+      (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                     "[{\"ChatID\":\"chat-1\",\"Agent\":\"gemini\",\"Model\":\"\"}]"))
+      (should (equal crs--chat-id "chat-2"))
+      (should (string-match-p "Gemini CLI" (crs--chat-header-line)))
+      ;; C-u C-c C-y forks to an agent read the same way.
+      (setq calls nil)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt _collection &rest args)
+                   (should (equal prompt "Fork to agent: "))
+                   (should (equal (nth 4 args) "Gemini CLI"))
+                   "Claude Code (default)")))
+        (crs-chat-fork '(4)))
+      (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                     "[{\"ChatID\":\"chat-2\",\"Agent\":\"claude\",\"Model\":\"\"}]")))))
+
+(ert-deftest crs-test-chat-agent-the-server-doesnt-define ()
+  "An agent the server's config names but doesn't define says so, and isn't sent to."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-backends) (agent . "codex")))
+        ("RPCHandler.ListChats" . ((chats . []))))
+    (with-current-buffer (crs-chat "acme" "widgets" 42)
+      (should (string-match-p "\\`\\*\\*codex isn't available\\.\\*\\* the server's config names it"
+                              (crs-test--chat-text)))
+      (insert "Hello?")
+      (setq calls nil)
+      (should-error (crs-chat-send) :type 'user-error)
+      (should-not calls))))
+
+(ert-deftest crs-test-chat-transcript ()
+  "Turns are level-1 headings, tools blockquote lines, and replies Markdown."
+  (let ((crs-chat-backends crs-test--chat-backends))
+    (with-temp-buffer
+      (crs-chat-mode)
+      (setq crs--chat-id "chat-1")
+      (should (equal (crs--chat-transcript (crs-test--chat)) crs-test--chat-transcript))
+      ;; The reply being written follows the tools as it will read once
+      ;; stored, a code block it stops inside closed so the input isn't code.
+      (should (equal (crs--chat-transcript
+                      (crs-test--chat 'status "running"
+                                      'draft "Like this:\n\n```go\nfunc greet() {"))
+                     (concat crs-test--chat-transcript
+                             "Like this:\n\n```go\nfunc greet() {\n```\n\n")))
+      ;; A new question being worked on, after a tool still running.
+      (should (equal (crs--chat-transcript
+                      (crs-test--chat
+                       'status "running"
+                       'messages (vector '((id . 1) (role . "user") (content . "Why?"))
+                                         '((id . 2) (role . "tool") (tool . "Grep")
+                                           (content . "func greet in server")
+                                           (tool_status . "running")))))
+                     (concat "# You\n\nWhy?\n\n# Claude Code\n\n"
+                             "> … Grep func greet in server\n\n*Working…*\n\n")))
+      ;; A failed turn, a stopped one, and a PR that moved on.
+      (let ((text (crs--chat-transcript
+                   (crs-test--chat
+                    'current_sha "fff0000"
+                    'messages (vector '((id . 1) (role . "user") (content . "Why?"))
+                                      '((id . 2) (role . "error") (content . "claude exited\nstatus 1"))
+                                      '((id . 3) (role . "notice") (content . "Stopped.")))))))
+        (should (string-match-p "> \\*\\*Error:\\*\\* claude exited\n> status 1\n\n" text))
+        (should (string-match-p "> \\*Stopped\\.\\*\n\n" text))
+        (should (string-match-p (concat "new commits since this session attached its diff.*"
+                                        "C-c C-y forks it with the latest diff; "
+                                        "C-c C-n starts a new session")
+                                text)))
+      ;; Not loaded yet.
+      (should (equal (crs--chat-transcript nil) "Loading the chat…\n\n")))))
+
+(ert-deftest crs-test-chat-helpers ()
+  "Costs, elapsed times, attachments and code fences read as the web client's do."
+  (should-not (crs--chat-format-cost 0))
+  (should-not (crs--chat-format-cost nil))
+  (should (equal (crs--chat-format-cost 0.004) "<$0.01"))
+  (should (equal (crs--chat-format-cost 1.234) "$1.23"))
+  (let ((now (parse-iso8601-time-string "2026-11-19T10:01:15Z")))
+    (should (equal (crs--chat-elapsed "2026-11-19T10:01:03Z" now) "12s"))
+    (should (equal (crs--chat-elapsed "2026-11-19T10:00:00Z" now) "1m 15s"))
+    (should (equal (crs--chat-elapsed nil now) ""))
+    (should (equal (crs--chat-elapsed "soon" now) "")))
+  (should (equal (crs--chat-attached-label
+                  '((attached . ["description" "diff"]) (diff_truncated . t)
+                    (head_sha . "9f2c1e7aa")))
+                 "PR description and diff (cut to fit) attached at 9f2c1e7"))
+  (should-not (crs--chat-attached-label '((attached . []))))
+  (should (equal (crs--chat-close-fence "a\n```\nb\n```\nc") "a\n```\nb\n```\nc"))
+  (should (equal (crs--chat-close-fence "a\n~~~~\nb\n```") "a\n~~~~\nb\n```\n~~~~"))
+  (should (crs--chat-stale-p '((head_sha . "a") (current_sha . "b"))))
+  (should-not (crs--chat-stale-p '((head_sha . "a") (current_sha . ""))))
+  (let ((backends (append crs-test--chat-backends nil)))
+    ;; The agent is the server's; one it names but doesn't list says so.
+    (should (equal (cdr (assq 'id (crs--chat-agent-backend backends "claude"))) "claude"))
+    (let ((missing (crs--chat-agent-backend backends "gemini")))
+      (should (equal (cdr (assq 'id missing)) "gemini"))
+      (should-not (crs--chat-available-p missing))
+      (should (string-match-p "doesn't define it" (cdr (assq 'reason missing)))))
+    ;; A server that names none: its first available agent.
+    (should (equal (cdr (assq 'id (crs--chat-agent-backend backends nil))) "claude"))
+    (should-not (crs--chat-agent-backend nil nil))
+    (should (equal (crs--chat-pick-model (car backends) "opus") "opus"))
+    (should (equal (crs--chat-pick-model (car backends) "gpt") ""))
+    (should (equal (crs--chat-model-label (car backends) "sonnet") "Sonnet"))
+    (should (equal (crs--chat-model-label (car backends) "") "Default"))
+    (should (equal (crs--chat-model-label nil "custom") "custom"))))
+
+(ert-deftest crs-test-chat-transcript-is-read-only ()
+  "The conversation can't be edited; the input below it can."
+  (let ((crs-chat-backends crs-test--chat-backends))
+    (with-temp-buffer
+      (crs-chat-mode)
+      (setq crs--chat-id "chat-1")
+      (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+      (crs--chat-render (current-buffer))
+      (goto-char (point-min))
+      (should-error (insert "x") :type 'text-read-only)
+      (goto-char (+ (point-min) 5))
+      (should-error (insert "x") :type 'text-read-only)
+      (goto-char crs--chat-input-start)
+      (should-error (delete-char -1) :type 'text-read-only)
+      (insert "typed")
+      (should (equal (crs--chat-input) "typed"))
+      ;; Typing doesn't pick up the transcript's properties.
+      (should-not (get-text-property crs--chat-input-start 'read-only)))))
+
+(ert-deftest crs-test-chat-input-survives-fontification ()
+  "Typing below the line still works once markdown-mode has fontified the buffer.
+markdown-mode's font-lock manages `rear-nonsticky', stripping it from
+the transcript, so the transcript's `read-only' must not rely on it."
+  (let ((crs-chat-backends crs-test--chat-backends))
+    (with-temp-buffer
+      (crs-chat-mode)
+      (setq crs--chat-id "chat-1")
+      (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+      (crs--chat-render (current-buffer))
+      (font-lock-ensure)
+      (goto-char (point-max))
+      (insert "typed")
+      (should (equal (crs--chat-input) "typed"))
+      (goto-char (point-min))
+      (should-error (insert "x") :type 'text-read-only))))
+
+(ert-deftest crs-test-chat-streams-without-touching-the-input ()
+  "A growing reply leaves the message being written, point and its undo alone."
+  (let ((crs-chat-backends crs-test--chat-backends)
+        (crs--chat-timer nil))
+    (cl-letf (((symbol-function 'run-with-timer) (lambda (&rest _) 'crs-test-timer)))
+      (with-temp-buffer
+        (crs-chat-mode)
+        (buffer-enable-undo)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket) (crs-test--chat 'status "running" 'draft "Greets"))
+        (crs--chat-render (current-buffer))
+        ;; The reviewer writes their next question meanwhile.
+        (goto-char (point-max))
+        (insert "And who")
+        (undo-boundary)
+        (insert " calls it?")
+        (undo-boundary)
+        (backward-char 3)
+        (crs--chat-show (crs--chat-ticket)
+                        (crs-test--chat 'status "running" 'draft "Greets the caller by name."))
+        (crs--chat-render (current-buffer))
+        (should (equal (crs-test--chat-text)
+                       (concat crs-test--chat-transcript "Greets the caller by name.\n\n")))
+        (should (equal (crs--chat-input) "And who calls it?"))
+        (should (equal (buffer-substring-no-properties (point) (point-max)) "it?"))
+        ;; The draft is stored as a message: the text reads the same.
+        (crs--chat-show (crs--chat-ticket)
+                        (crs-test--chat
+                         'messages (vconcat (cdr (assq 'messages (crs-test--chat)))
+                                            [((id . 4) (role . "assistant")
+                                              (content . "Greets the caller by name."))])))
+        (crs--chat-render (current-buffer))
+        (should (equal (crs-test--chat-text)
+                       (concat crs-test--chat-transcript "Greets the caller by name.\n\n")))
+        (should (equal (buffer-substring-no-properties (point) (point-max)) "it?"))
+        ;; Undo still takes back the reviewer's typing, where it now is.
+        (undo)
+        (should (equal (crs--chat-input) "And who"))
+        (should (equal (crs-test--chat-text)
+                       (concat crs-test--chat-transcript "Greets the caller by name.\n\n")))))))
+
+(ert-deftest crs-test-chat-shift-undo ()
+  "Each kind of undo entry at or after the transcript's end moves with it."
+  (with-temp-buffer
+    (let ((marker (copy-marker 1)))
+      ;; Positions before 20 belong to text the transcript redraw left be.
+      (setq buffer-undo-list
+            (copy-tree (list nil '(30 . 35) '("gone" . 40) '("end" . -41) 42 '(t . 0)
+                             '(nil face bold 31 . 33) (cons marker 2)
+                             '(apply 3 31 36 ignore) '(5 . 9))))
+      (crs--chat-shift-undo 20 10)
+      (should (equal buffer-undo-list
+                     (list nil '(40 . 45) '("gone" . 50) '("end" . -51) 52 '(t . 0)
+                           '(nil face bold 41 . 43) (cons marker 2)
+                           '(apply 3 41 46 ignore) '(5 . 9)))))))
+
+(ert-deftest crs-test-chat-send-starts-a-chat ()
+  "The first message starts a chat with the chosen agent and leaves the input."
+  (crs-test--with-chat
+      `(("RPCHandler.StartChat"
+         . ((okay . t) (message . "")
+            (chat . ,(crs-test--chat 'status "running" 'cost_usd 0
+                                     'messages [((id . 1) (role . "user")
+                                                 (content . "What does greet do?"))])))))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (goto-char (point-max))
+      (insert "  What does greet do?\n")
+      (crs-chat-send)
+      (should (equal (mapcar #'car calls) '("RPCHandler.StartChat")))
+      (should (equal (json-encode (cdar calls))
+                     (concat "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,"
+                             "\"Agent\":\"claude\",\"Model\":\"\","
+                             "\"Message\":\"What does greet do?\"}]")))
+      (should (equal crs--chat-id "chat-1"))
+      (should (equal (crs--chat-input) ""))
+      (should-not crs--chat-sending)
+      (should (equal (crs-test--chat-text)
+                     "# You\n\nWhat does greet do?\n\n# Claude Code\n\n*Working…*\n\n"))
+      (should (string-match-p "Claude Code is answering · C-c C-k stops it"
+                              (overlay-get crs--chat-prompt 'before-string)))
+      (should (string-match-p "· working" (crs--chat-header-line)))
+      ;; A running chat ticks its header line once a second, which asks
+      ;; the server nothing.
+      (should (= (length timers) 1))
+      (let ((sent (length calls)))
+        (funcall (car timers))
+        (should (= (length calls) sent)))
+      ;; The next message waits for the answer.
+      (insert "And then?")
+      (should-error (crs-chat-send) :type 'user-error)
+      (should (= (length calls) 1))
+      (should (equal (crs--chat-input) "And then?")))))
+
+(ert-deftest crs-test-chat-send-continues-a-chat ()
+  "A later message continues the chat; a refused one stays in the input."
+  (let ((reply `((okay . t) (message . "") (chat . ,(crs-test--chat 'status "running")))))
+    (crs-test--with-chat
+        `(("RPCHandler.SendChatMessage" . ,(lambda (_params) reply)))
+      (setq crs-chat-backends crs-test--chat-backends)
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+        (crs--chat-render (current-buffer))
+        (goto-char (point-max))
+        (insert "Who calls it?")
+        (crs-chat-send)
+        (should (equal (json-encode (cdar calls))
+                       "[{\"ChatID\":\"chat-1\",\"Message\":\"Who calls it?\"}]"))
+        (should (equal (crs--chat-input) ""))
+        ;; Refused: the message stays to send again.
+        (setq reply `((okay . :json-false) (message . "the agent is still answering")
+                      (chat . ,(crs-test--chat)))
+              crs--chat (crs-test--chat))
+        (insert "Again?")
+        (crs-chat-send)
+        (should (equal (crs--chat-input) "Again?"))
+        (should-not crs--chat-sending)
+        ;; An RPC error leaves it too.
+        (setq reply '((error . "rpc: server down")))
+        (crs-chat-send)
+        (should (equal (crs--chat-input) "Again?"))
+        ;; Nothing written, nothing sent.
+        (delete-region crs--chat-input-start (point-max))
+        (setq calls nil)
+        (should-error (crs-chat-send) :type 'user-error)
+        (should-not calls)))))
+
+;;; --- Review chat images ---
+
+(defconst crs-test--png (concat "\x89PNG\r\n\x1a\n" (make-string 24 ?\0))
+  "The start of a PNG: enough for the chat to tell it is one.")
+(defconst crs-test--jpeg (concat "\xff\xd8\xff\xe0" (make-string 24 ?\0))
+  "The start of a JPEG.")
+
+(defun crs-test--image-file (name data)
+  "A temporary file called NAME holding DATA, a unibyte string; its path."
+  (let ((file (expand-file-name name (make-temp-file "crs-chat-images" t))))
+    (let ((coding-system-for-write 'binary))
+      (write-region data nil file nil 'silent))
+    file))
+
+(ert-deftest crs-test-chat-image-mime ()
+  "An image's kind is told by its bytes: PNG, JPEG, GIF and WebP only."
+  (should (equal (crs--chat-image-mime crs-test--png) "image/png"))
+  (should (equal (crs--chat-image-mime crs-test--jpeg) "image/jpeg"))
+  (should (equal (crs--chat-image-mime "GIF89a......") "image/gif"))
+  (should (equal (crs--chat-image-mime "RIFF\x24\0\0\0WEBPVP8 ") "image/webp"))
+  (should-not (crs--chat-image-mime "<svg xmlns='http://www.w3.org/2000/svg'/>"))
+  (should-not (crs--chat-image-mime "RIFF\x24\0\0\0WAVEfmt "))
+  (should-not (crs--chat-image-mime ""))
+  ;; Bytes that come as a multibyte string, as a selection can.
+  (should (equal (crs--chat-image-mime (string-to-multibyte crs-test--png)) "image/png"))
+  (should (equal (crs--chat-unibyte (string-to-multibyte crs-test--png)) crs-test--png))
+  (should (crs--chat-image-file-p "/tmp/Shot.PNG"))
+  (should (crs--chat-image-file-p "/tmp/a.jpeg"))
+  (should-not (crs--chat-image-file-p "/tmp/notes.txt"))
+  ;; One saved without an extension, by its bytes.
+  (should (crs--chat-image-file-p (crs-test--image-file "Screenshot" crs-test--png)))
+  (should-not (crs--chat-image-file-p (crs-test--image-file "README" "Just text.")))
+  (should (equal (crs--chat-file-image-mime (crs-test--image-file "shot.bin" crs-test--jpeg)) "image/jpeg"))
+  (should (equal (crs--chat-size-label 800) "800 bytes"))
+  (should (equal (crs--chat-size-label (* 340 1024)) "340 KB"))
+  (should (equal (crs--chat-size-label (* 12 1024 1024)) "12 MB"))
+  ;; Rounded up to a tenth: just over a limit never reads as the limit.
+  (should (equal (crs--chat-size-label (1+ (* 340 1024))) "340.1 KB"))
+  (should (equal (crs--chat-size-label (+ (* 13 1024 1024) (* 512 1024))) "13.5 MB"))
+  (should (equal (crs--chat-size-label crs--chat-max-image-bytes) "20 MB"))
+  (should (equal (crs--chat-size-label (1+ crs--chat-max-image-bytes)) "20.1 MB")))
+
+(ert-deftest crs-test-chat-attaches-and-sends-images ()
+  "Images attached from a file and the clipboard go with the message, then leave."
+  (let ((reply `((okay . t) (message . "")
+                 (chat . ,(crs-test--chat 'status "running")))))
+    (crs-test--with-chat
+        `(("RPCHandler.StartChat" . ,(lambda (_params) reply)))
+      (setq crs-chat-backends crs-test--chat-backends)
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (should (string-match-p "C-c C-i attaches an image, C-c C-p pastes one" (crs-test--chat-text)))
+        (crs-chat-attach-image (crs-test--image-file "login.png" crs-test--png))
+        (cl-letf (((symbol-function 'crs--chat-clipboard-image-native)
+                   (lambda (&rest _) (cons "image/jpeg" crs-test--jpeg))))
+          (crs-chat-paste-image))
+        (should (equal (mapcar (lambda (img) (plist-get img :name)) crs--chat-images) '("login.png" "")))
+        (let ((line (overlay-get crs--chat-prompt 'before-string)))
+          (should (string-match-p "📎 login.png  Image 2  · C-c DEL takes one off" line)))
+        ;; What isn't an image the server would take is refused.
+        (should-error (crs-chat-attach-image (crs-test--image-file "notes.png" "just text"))
+                      :type 'user-error)
+        (should-error (crs--chat-add-image (make-string (1+ crs--chat-max-image-bytes) ?\0) "big.png")
+                      :type 'user-error)
+        (should (= (length crs--chat-images) 2))
+        ;; Images alone are a message.
+        (goto-char (point-max))
+        (setq calls nil)
+        (crs-chat-send)
+        (let ((params (aref (cdar calls) 0)))
+          (should (equal (cdr (assq 'Message params)) ""))
+          (should (equal (append (cdr (assq 'Images params)) nil)
+                         `(((Name . "login.png") (Data . ,(base64-encode-string crs-test--png t)))
+                           ((Name . "") (Data . ,(base64-encode-string crs-test--jpeg t)))))))
+        (should-not crs--chat-images)
+        (should-not (string-match-p "📎" (overlay-get crs--chat-prompt 'before-string)))))))
+
+(ert-deftest crs-test-chat-refused-images-stay ()
+  "A message the server refuses keeps its images, to send again; one without any sends none."
+  (let ((reply `((okay . :json-false) (message . "notes.png isn't a PNG")
+                 (chat . ,(crs-test--chat)))))
+    (crs-test--with-chat
+        `(("RPCHandler.SendChatMessage" . ,(lambda (_params) reply)))
+      (setq crs-chat-backends crs-test--chat-backends)
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+        (crs--chat-render (current-buffer))
+        (crs--chat-add-image crs-test--png "")
+        (goto-char (point-max))
+        (insert "Look")
+        (crs-chat-send)
+        (should (= (length crs--chat-images) 1))
+        (should (equal (crs--chat-input) "Look"))
+        ;; Taken off, the message goes without.
+        (crs-chat-remove-image)
+        (should-not crs--chat-images)
+        (should-error (crs-chat-remove-image) :type 'user-error)
+        (setq reply `((okay . t) (chat . ,(crs-test--chat))))
+        (crs-chat-send)
+        (should (equal (json-encode (cdar calls)) "[{\"ChatID\":\"chat-1\",\"Message\":\"Look\"}]"))))))
+
+(ert-deftest crs-test-chat-remove-image-asks-which ()
+  "Of several images, the one picked is taken off; with a prefix argument, all."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (crs--chat-add-image crs-test--png "a.png")
+      (crs--chat-add-image crs-test--jpeg "")
+      (crs--chat-add-image crs-test--png "c.png")
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _)
+                   (should (equal (mapcar #'car choices)
+                                  '("1. a.png (32 bytes)" "2. Image 2 (28 bytes)" "3. c.png (32 bytes)")))
+                   "2. Image 2 (28 bytes)")))
+        (crs-chat-remove-image))
+      (should (equal (mapcar (lambda (img) (plist-get img :name)) crs--chat-images) '("a.png" "c.png")))
+      (crs-chat-remove-image t)
+      (should-not crs--chat-images)
+      ;; Eleven is one too many.
+      (dotimes (_ crs--chat-max-images) (crs--chat-add-image crs-test--png ""))
+      (should-error (crs--chat-add-image crs-test--png "") :type 'user-error))))
+
+(ert-deftest crs-test-chat-transcript-shows-images ()
+  "A message's images are image links to their files, which open on RET."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (let ((file (crs-test--image-file "0123456789abcdef.png" crs-test--png)))
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket)
+                        (crs-test--chat 'messages
+                                        (vector `((id . 1) (role . "user") (content . "Why so red?")
+                                                  (images . [((file . "images/0123456789abcdef.png")
+                                                              (name . "shot [1].png") (mime_type . "image/png")
+                                                              (size . 32) (path . ,file))
+                                                             ((file . "images/fedcba9876543210.jpg")
+                                                              (mime_type . "image/jpeg") (size . 9))]))
+                                                '((id . 2) (role . "user") (content . "")
+                                                  (images . [((file . "images/0123456789abcdef.png")
+                                                              (mime_type . "image/png") (size . 32)
+                                                              (path . "/no where/x.png"))])))))
+        (crs--chat-render (current-buffer))
+        (should (equal (crs-test--chat-text)
+                       (concat "# You\n\nWhy so red?\n\n"
+                               "![shot 1.png](" file ")\n📎 Image 2\n\n"
+                               "# You\n\n![Image 1](</no where/x.png>)\n\n")))
+        ;; The link carries its file, which an overlay opens.
+        (goto-char (point-min))
+        (search-forward "![shot")
+        (let ((ov (seq-find (lambda (ov) (overlay-get ov 'crs-chat-image)) (overlays-at (point)))))
+          (should ov)
+          (should (equal (overlay-get ov 'crs-chat-image-path) file))
+          (should (eq (lookup-key (overlay-get ov 'keymap) (kbd "RET")) #'crs-chat-open-image))
+          (let ((opened nil))
+            (cl-letf (((symbol-function 'find-file-other-window) (lambda (f) (setq opened f))))
+              (crs-chat-open-image))
+            (should (equal opened file))))
+        ;; Drawn again, the overlays are made afresh rather than piling up.
+        (crs--chat-render (current-buffer))
+        (should (= (length (seq-filter (lambda (ov) (overlay-get ov 'crs-chat-image))
+                                       (overlays-in (point-min) (point-max))))
+                   2))))))
+
+(ert-deftest crs-test-chat-image-links-are-redrawn-whole ()
+  "A link whose path changes only in the middle, as a fork's does, is one image of the new file."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (let ((chat-with (lambda (id path)
+                       (crs-test--chat 'id id
+                                       'messages
+                                       (vector `((id . 1) (role . "user") (content . "Why so red?")
+                                                 (images . [((file . "images/0123456789abcdef.png")
+                                                             (mime_type . "image/png") (size . 32)
+                                                             (path . ,path))]))
+                                               '((id . 2) (role . "assistant") (content . "A typo."))))))
+          (old "/tmp/crs-chats/aaaa-1111/images/0123456789abcdef.png")
+          (new "/tmp/crs-chats/aaaa-2222/images/0123456789abcdef.png"))
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket) (funcall chat-with "chat-1" old))
+        (crs--chat-render (current-buffer))
+        ;; The fork, opened in the same buffer.
+        (setq crs--chat-id "chat-2")
+        (crs--chat-show (crs--chat-ticket) (funcall chat-with "chat-2" new))
+        (crs--chat-render (current-buffer))
+        (should (equal (crs-test--chat-text)
+                       (concat "# You\n\nWhy so red?\n\n![Image 1](" new ")\n\n"
+                               "# Claude Code\n\nA typo.\n\n")))
+        (goto-char (point-min))
+        (search-forward "![Image 1]")
+        (let* ((start (match-beginning 0))
+               (end (search-forward ")"))
+               (overlays (seq-filter (lambda (ov) (overlay-get ov 'crs-chat-image))
+                                     (overlays-in (point-min) (point-max)))))
+          ;; One image, of the fork's file, over the whole link.
+          (should (= (length overlays) 1))
+          (should (equal (overlay-get (car overlays) 'crs-chat-image-path) new))
+          (should (= (overlay-start (car overlays)) start))
+          (should (= (overlay-end (car overlays)) end))
+          (should-not (text-property-not-all start end 'crs-chat-image
+                                             (get-text-property start 'crs-chat-image)))
+          (should (equal (get-text-property start 'crs-chat-image) new)))))))
+
+(ert-deftest crs-test-chat-yank-pastes-an-image-from-the-clipboard ()
+  "In a graphical frame, `yank' attaches the clipboard's image when it holds no text."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (goto-char (point-max))
+      (let ((targets [TARGETS TIMESTAMP image/png])
+            (yanked nil))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'gui-get-selection)
+                   (lambda (_selection &optional type)
+                     (pcase type
+                       ('TARGETS targets)
+                       ('image/png crs-test--png)
+                       ('UTF8_STRING "copied text"))))
+                  ((symbol-function 'yank) (lambda (&optional _arg) (setq yanked t))))
+          (crs-chat-yank)
+          (should (= (length crs--chat-images) 1))
+          (should-not yanked)
+          ;; Text on the clipboard too: a plain yank.
+          (setq targets [TARGETS UTF8_STRING image/png])
+          (crs-chat-yank)
+          (should yanked)
+          (should (= (length crs--chat-images) 1))
+          ;; A prefix argument always yanks.
+          (setq targets [TARGETS image/png] yanked nil)
+          (crs-chat-yank 2)
+          (should yanked)
+          ;; The explicit paste takes the image whatever else is there.
+          (setq targets [TARGETS UTF8_STRING image/png])
+          (crs-chat-paste-image)
+          (should (= (length crs--chat-images) 2))))
+      ;; In a terminal, `yank' is just `yank'.
+      (let ((yanked nil))
+        (cl-letf (((symbol-function 'yank) (lambda (&optional _arg) (setq yanked t)))
+                  ((symbol-function 'crs--chat-clipboard-image-external) (lambda () (error "Not asked"))))
+          (crs-chat-yank)
+          (should yanked))))))
+
+(ert-deftest crs-test-chat-paste-image-runs-a-program ()
+  "Where Emacs can't read the clipboard, a program that can is run."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (let ((ran nil))
+        (cl-letf (((symbol-function 'call-process)
+                   (lambda (program _infile destination _display &rest args)
+                     (setq ran (cons program args))
+                     (should (equal destination '(t nil)))
+                     (insert crs-test--png)
+                     0)))
+          (let ((crs-chat-clipboard-image-command '("my-paste" "--png")))
+            (crs-chat-paste-image))
+          (should (equal ran '("my-paste" "--png")))
+          (should (equal (plist-get (car crs--chat-images) :data) crs-test--png))))
+      ;; One that writes nothing: no image.
+      (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 1)))
+        (let ((crs-chat-clipboard-image-command '("my-paste")))
+          (should-error (crs-chat-paste-image) :type 'user-error))))
+    ;; The program is picked by what is installed.
+    (cl-letf (((symbol-function 'executable-find) (lambda (name) (member name '("xclip" "pngpaste"))))
+              ((symbol-function 'getenv) (lambda (name) (and (equal name "DISPLAY") ":0"))))
+      (let ((crs-chat-clipboard-image-command nil))
+        (should (equal (crs--chat-clipboard-command)
+                       '("xclip" "-selection" "clipboard" "-target" "image/png" "-out")))
+        (let ((system-type 'darwin))
+          (cl-letf (((symbol-function 'getenv) #'ignore))
+            (should (equal (crs--chat-clipboard-command) '("pngpaste" "-")))))))
+    ;; What osascript prints for the clipboard as PNG.
+    (should (equal (crs--chat-osascript-png "«data PNGf89504E470D0A1A0A»\n") "\x89PNG\r\n\x1a\n"))
+    (should-not (crs--chat-osascript-png "execution error: Can't make some data into the expected type."))))
+
+(ert-deftest crs-test-chat-drops-and-yank-media-attach-images ()
+  "An image file dropped on the buffer is attached, as is an image `yank-media' pastes."
+  (crs-test--with-chat '()
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (let ((file (crs-test--image-file "drop.png" crs-test--png)))
+        (should (eq (cdr (assoc "^file:" dnd-protocol-alist)) #'crs--chat-dnd-file))
+        (should (eq (crs--chat-dnd-file (concat "file://" file) 'copy) 'private))
+        (should (equal (plist-get (car crs--chat-images) :name) "drop.png"))
+        ;; A screenshot saved without an extension is told by its bytes.
+        (should (eq (crs--chat-dnd-file (concat "file://" (crs-test--image-file "Screenshot" crs-test--png))
+                                        'copy)
+                    'private))
+        (should (equal (plist-get (cadr crs--chat-images) :name) "Screenshot"))
+        ;; Anything else opens as a drop would elsewhere: a local file as a
+        ;; local one, a URL naming a host through `dnd-open-file'.
+        (let ((notes (crs-test--image-file "notes.txt" "just text"))
+              (opened nil))
+          (cl-letf (((symbol-function 'dnd-open-local-file)
+                     (lambda (url _action) (push (cons 'local url) opened)))
+                    ((symbol-function 'dnd-open-file)
+                     (lambda (url _action) (push (cons 'host url) opened))))
+            (crs--chat-dnd-file (concat "file://" notes) 'copy)
+            (crs--chat-dnd-file "file:///no/such/file.png" 'copy)
+            (crs--chat-dnd-file "file://otherhost/home/me/notes.txt" 'copy))
+          (should (equal (reverse opened)
+                         `((local . ,(concat "file://" notes))
+                           (local . "file:///no/such/file.png")
+                           (host . "file://otherhost/home/me/notes.txt"))))
+          (should (= (length crs--chat-images) 2))))
+      (crs--chat-yank-media-image 'image/jpeg crs-test--jpeg)
+      (should (equal (plist-get (nth 2 crs--chat-images) :mime) "image/jpeg"))
+      (when (boundp 'yank-media--registered-handlers)
+        (should (rassq #'crs--chat-yank-media-image yank-media--registered-handlers))))))
+
+(ert-deftest crs-test-chat-follows-notifications-one-read-at-a-time ()
+  "Server.ChatChanged re-reads the chat it names; reads don't pile up."
+  (let ((pending '())
+        (crs-chat-backends crs-test--chat-backends)
+        (crs--chat-timer nil)
+        (change '((owner . "acme") (repo . "widgets") (number . 42)
+                  (chat_id . "chat-1") (status . "running"))))
+    (cl-letf (((symbol-function 'crs--send-request)
+               (lambda (method params callback) (push (list method params callback) pending)))
+              ((symbol-function 'run-with-timer) (lambda (&rest _) 'crs-test-timer)))
+      (let ((buffer (crs--chat-create "acme" "widgets" 42))
+            (take (lambda (method)
+                    (let ((request (assoc method pending)))
+                      (setq pending (delq request pending))
+                      request))))
+        (unwind-protect
+            (with-current-buffer buffer
+              (setq crs--chat-id "chat-1")
+              (crs--handle-notification "Server.ChatChanged" (vector change))
+              (crs--handle-notification "Server.ChatChanged" (vector change))
+              (crs--handle-notification "Server.ChatChanged"
+                                        (vector '((chat_id . "other") (status . "idle"))))
+              (crs--handle-notification "Server.AIOutputChanged" (vector change))
+              ;; One read of the chat in flight and one listing of the PR's
+              ;; sessions; another of each due once it lands.
+              (should (equal (sort (mapcar #'car pending) #'string<)
+                             '("RPCHandler.GetChat" "RPCHandler.ListChats")))
+              (should (eq crs--chat-fetching 'again))
+              (should (eq crs--chat-listing 'again))
+              (funcall (nth 2 (funcall take "RPCHandler.GetChat"))
+                       `((chat . ,(crs-test--chat 'status "running" 'draft "Gre"))))
+              (should (string-suffix-p "Gre\n\n" (crs-test--chat-text)))
+              (should (= (length pending) 2))
+              (funcall (nth 2 (funcall take "RPCHandler.GetChat"))
+                       `((chat . ,(crs-test--chat 'status "running" 'draft "Greets"))))
+              (should (string-suffix-p "Greets\n\n" (crs-test--chat-text)))
+              (should-not crs--chat-fetching)
+              (funcall (nth 2 (funcall take "RPCHandler.ListChats")) '((chats . [((id . "chat-1"))])))
+              (should (equal (mapcar #'car pending) '("RPCHandler.ListChats")))
+              (funcall (nth 2 (funcall take "RPCHandler.ListChats"))
+                       '((chats . [((id . "chat-1") (created_at . "2026-11-19T10:00:00Z"))
+                                   ((id . "chat-0") (created_at . "2026-11-18T10:00:00Z"))])))
+              (should-not crs--chat-listing)
+              (should (string-prefix-p "Session 2/2 · " (crs--chat-header-line)))
+              (should-not pending))
+          (kill-buffer buffer))))))
+
+(ert-deftest crs-test-chat-ignores-stale-replies ()
+  "A reply older than the one shown, or about a chat left, isn't shown."
+  (let ((crs-chat-backends crs-test--chat-backends))
+    (with-temp-buffer
+      (crs-chat-mode)
+      (setq crs--chat-id "chat-1")
+      (let ((older (crs--chat-ticket))
+            (newer (crs--chat-ticket)))
+        (should (crs--chat-show newer (crs-test--chat 'draft "newer")))
+        (should-not (crs--chat-show older (crs-test--chat 'draft "older")))
+        (should (equal (cdr (assq 'draft crs--chat)) "newer"))
+        (should-not (crs--chat-show (crs--chat-ticket) (crs-test--chat 'id "chat-2")))
+        ;; A new chat ignores what was asked about the one before.
+        (let ((asked (crs--chat-ticket)))
+          (crs-chat-new)
+          (should-not (crs--chat-show asked (crs-test--chat)))
+          (should-not crs--chat-id))))))
+
+(ert-deftest crs-test-chat-deleted-elsewhere ()
+  "A chat deleted from another client turns the buffer into a new chat."
+  (crs-test--with-chat
+      '(("RPCHandler.GetChat" . ((error . "there is no chat \"chat-1\""))))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (setq crs--chat-id "chat-1")
+      (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+      (crs--chat-on-notification "Server.ChatChanged" '((chat_id . "chat-1") (status . "idle")))
+      (should-not crs--chat-id)
+      (should-not crs--chat)
+      (should (string-prefix-p "Ask Claude Code" (crs-test--chat-text))))))
+
+(ert-deftest crs-test-chat-switch-and-delete ()
+  "Another of the PR's chats opens in the buffer; deleting leaves a new one."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChats" . ((chats . [((id . "chat-1") (title . "What does greet do?")
+                                              (updated_at . "2026-11-19T10:01:00Z"))
+                                             ((id . "chat-0") (title . "Older")
+                                              (status . "running"))])))
+        ("RPCHandler.GetChat" . ,(lambda (params)
+                                   `((chat . ,(crs-test--chat
+                                               'id (cdr (assq 'ChatID (aref params 0))))))))
+        ("RPCHandler.DeleteChat" . ((okay . t))))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt collection &rest _)
+                   (should (equal (car (nth 0 collection)) "New session"))
+                   (should (string-match-p "\\`Older  (\\?, answering)\\'" (car (nth 2 collection))))
+                   (car (nth 2 collection)))))
+        (crs-chat-switch))
+      (should (equal crs--chat-id "chat-0"))
+      (should (equal (json-encode (cdar calls)) "[{\"ChatID\":\"chat-0\"}]"))
+      (should (string-prefix-p "# You" (crs-test--chat-text)))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
+        (crs-chat-delete))
+      (should (equal (json-encode (cdr (assoc "RPCHandler.DeleteChat" calls)))
+                     "[{\"ChatID\":\"chat-0\"}]"))
+      ;; The PR's sessions are listed again after.
+      (should (equal (caar calls) "RPCHandler.ListChats"))
+      (should-not crs--chat-id)
+      (should (string-prefix-p "Ask Claude Code" (crs-test--chat-text))))))
+
+(ert-deftest crs-test-chat-select-model ()
+  "The model chosen goes with the next new chat, here and in later buffers."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-backends)))
+        ("RPCHandler.StartChat" . ((okay . t) (chat . ,(crs-test--chat)))))
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt _collection &rest _)
+                   ;; The server's agent: only its model is asked for.
+                   (should (equal prompt "Claude Code model: "))
+                   "Opus")))
+        (crs-chat-select-model))
+      (should (equal crs--chat-model "opus"))
+      (should (equal crs--chat-last-models '(("claude" . "opus"))))
+      (should (string-match-p "Claude Code · Opus" (crs--chat-header-line)))
+      (goto-char (point-max))
+      (insert "Hi")
+      (crs-chat-send)
+      (should (string-match-p "\"Model\":\"opus\"" (json-encode (cdar calls)))))
+    (with-current-buffer (crs--chat-create "acme" "widgets" 7)
+      (should (equal crs--chat-model "opus")))))
+
+(ert-deftest crs-test-chat-new-server-reads-again ()
+  "A new server's subscription re-reads the agents and each open chat."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-backends)))
+        ("RPCHandler.GetChat" . ((chat . ,(crs-test--chat)))))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (setq crs--chat-id "chat-1"
+            crs--chat-fetching t
+            crs--chat-sending t)
+      (run-hooks 'crs-server-subscribed-hook)
+      (should (equal (mapcar #'car (reverse calls))
+                     '("RPCHandler.ListChatBackends" "RPCHandler.GetChat" "RPCHandler.ListChats")))
+      (should-not crs--chat-fetching)
+      (should-not crs--chat-sending)
+      (should (equal (crs-test--chat-text) crs-test--chat-transcript)))))
+
+(ert-deftest crs-test-chat-keys-bound ()
+  "The chat opens from a review; its keys leave markdown-mode's turn-stepping."
+  (should (eq (lookup-key my-code-review-mode-map (kbd "t")) #'crs-chat))
+  (dolist (binding '(("C-c C-c" . crs-chat-send) ("C-c RET" . crs-chat-send)
+                     ("C-c C-k" . crs-chat-stop) ("C-c C-n" . crs-chat-new)
+                     ("C-c C-w" . crs-chat-switch) ("C-c C-e" . crs-chat-select-model)
+                     ("C-c C-a" . crs-chat-select-agent)
+                     ("C-c C-y" . crs-chat-fork) ("C-c C-t" . crs-chat-rename)
+                     ("C-c C-v" . crs-chat-sessions) ("C-c {" . crs-chat-previous-session)
+                     ("C-c }" . crs-chat-next-session)
+                     ("C-c C-r" . crs-chat-refresh) ("C-c C-d" . crs-chat-delete)
+                     ("C-c C-i" . crs-chat-attach-image) ("C-c C-p" . crs-chat-paste-image)
+                     ("C-c DEL" . crs-chat-remove-image)
+                     ("C-c C-q" . crs-chat-quit)))
+    (should (eq (lookup-key crs-chat-mode-map (kbd (car binding))) (cdr binding))))
+  (should (eq (lookup-key crs-chat-mode-map [remap yank]) #'crs-chat-yank))
+  (should (eq (lookup-key crs-chat-mode-map (kbd "C-c C-f")) #'markdown-outline-next-same-level))
+  (should (eq (lookup-key crs-chat-mode-map (kbd "C-c C-o")) #'markdown-follow-thing-at-point))
+  (dolist (binding '(("RET" . crs-chat-sessions-open) ("n" . crs-chat-sessions-new)
+                     ("f" . crs-chat-sessions-fork) ("R" . crs-chat-sessions-rename)
+                     ("d" . crs-chat-sessions-delete) ("g" . revert-buffer) ("q" . quit-window)))
+    (should (eq (lookup-key crs-chat-sessions-mode-map (kbd (car binding))) (cdr binding)))))
+
+(defconst crs-test--chat-sessions
+  [((id . "chat-2") (backend . "gemini") (title . "Fork: What does greet do?") (forked_from . "chat-1")
+    (status . "running") (turns . 1) (preview . "Reading it again")
+    (created_at . "2026-11-19T12:00:00Z") (updated_at . "2026-11-19T12:05:00Z"))
+   ((id . "chat-0") (title . "Older") (turns . 3) (preview . "Long ago")
+    (created_at . "2026-11-18T09:00:00Z") (updated_at . "2026-11-19T11:00:00Z"))
+   ((id . "chat-1") (backend . "claude") (title . "What does greet do?") (turns . 1) (preview . "It greets.")
+    (created_at . "2026-11-19T10:00:00Z") (updated_at . "2026-11-19T10:01:00Z"))]
+  "ListChats' chats for acme/widgets #42, the most recently active first.
+By age: chat-0, chat-1, then chat-2, a fork of chat-1.")
+
+(defun crs-test--chat-get (params)
+  "A GetChat reply for the chat PARAMS name."
+  `((chat . ,(crs-test--chat 'id (cdr (assq 'ChatID (aref params 0)))))))
+
+(ert-deftest crs-test-chat-header-counts-sessions ()
+  "The header line says which of the PR's sessions the buffer shows, by age."
+  (let ((crs-chat-backends crs-test--chat-backends))
+    (with-temp-buffer
+      (crs-chat-mode)
+      (setq crs--chat-owner "acme" crs--chat-repo "widgets" crs--chat-number 42)
+      (should (string-prefix-p "New session · acme/widgets #42" (crs--chat-header-line)))
+      (setq crs--chat-sessions (append crs-test--chat-sessions nil))
+      (should (string-prefix-p "New session (3 earlier) · " (crs--chat-header-line)))
+      (setq crs--chat-id "chat-1"
+            crs--chat (crs-test--chat))
+      (should (string-prefix-p "Session 2/3 · acme/widgets #42 · Claude Code · Sonnet"
+                               (crs--chat-header-line)))
+      ;; A session the list doesn't hold yet (it just started) is still one.
+      (setq crs--chat-id "chat-9")
+      (should (string-prefix-p "Session · " (crs--chat-header-line))))))
+
+(ert-deftest crs-test-chat-steps-between-sessions ()
+  "Previous and next step through the PR's sessions in the order they started."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions)))
+        ("RPCHandler.GetChat" . crs-test--chat-get))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      ;; From a new session, the one before is the latest; there is none after.
+      (should-error (crs-chat-next-session) :type 'user-error)
+      (crs-chat-previous-session)
+      (should (equal crs--chat-id "chat-2"))
+      (should (equal (json-encode (cdr (assoc "RPCHandler.GetChat" calls))) "[{\"ChatID\":\"chat-2\"}]"))
+      (crs-chat-previous-session)
+      (should (equal crs--chat-id "chat-1"))
+      (should (string-prefix-p "Session 2/3 · " (crs--chat-header-line)))
+      (crs-chat-previous-session)
+      (should (equal crs--chat-id "chat-0"))
+      (should-error (crs-chat-previous-session) :type 'user-error)
+      (should (equal crs--chat-id "chat-0"))
+      (crs-chat-next-session)
+      (crs-chat-next-session)
+      (should (equal crs--chat-id "chat-2"))
+      (should-error (crs-chat-next-session) :type 'user-error))))
+
+(ert-deftest crs-test-chat-fork ()
+  "Forking opens the new session the server made; a running or new one can't fork."
+  (let ((reply `((okay . t) (message . "")
+                 (chat . ,(crs-test--chat
+                           'id "chat-2" 'title "Fork: What does greet do?" 'forked_from "chat-1"
+                           'head_sha ""
+                           'messages (vconcat (cdr (assq 'messages (crs-test--chat)))
+                                              [((id . 4) (role . "notice")
+                                                (content . "Forked from “What does greet do?”."))]))))))
+    (crs-test--with-chat
+        `(("RPCHandler.ForkChat" . ,(lambda (_params) reply))
+          ("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions))))
+      (setq crs-chat-backends crs-test--chat-backends)
+      (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+        (should-error (crs-chat-fork) :type 'user-error)
+        (setq crs--chat-id "chat-1")
+        (crs--chat-show (crs--chat-ticket) (crs-test--chat 'status "running"))
+        (should-error (crs-chat-fork) :type 'user-error)
+        (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+        (setq calls nil)
+        (crs-chat-fork)
+        (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                       "[{\"ChatID\":\"chat-1\",\"Agent\":\"\",\"Model\":\"\"}]"))
+        (should (equal crs--chat-id "chat-2"))
+        (should (string-suffix-p "> *Forked from “What does greet do?”.*\n\n" (crs-test--chat-text)))
+        ;; The new session counts among the PR's, which are listed again.
+        (should (equal (caar calls) "RPCHandler.ListChats"))
+        (should (string-prefix-p "Session 3/3 · " (crs--chat-header-line)))
+        ;; A refusal says why and leaves the buffer where it was.
+        (setq reply '((okay . :json-false) (message . "the agent is still answering") (chat)))
+        (crs-chat-fork)
+        (should (equal crs--chat-id "chat-2"))))))
+
+(ert-deftest crs-test-chat-rename ()
+  "Renaming retitles the session, then lists the sessions and reads the chat again."
+  (crs-test--with-chat
+      `(("RPCHandler.RenameChat" . ((okay . t) (chat . ,(crs-test--chat 'title "Greeting"))))
+        ("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions)))
+        ("RPCHandler.GetChat" . ((chat . ,(crs-test--chat 'title "Greeting")))))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (with-current-buffer (crs--chat-create "acme" "widgets" 42)
+      (should-error (crs-chat-rename) :type 'user-error)
+      (setq crs--chat-id "chat-1")
+      (crs--chat-show (crs--chat-ticket) (crs-test--chat))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (_prompt initial) (should (equal initial "What does greet do?")) "  Greeting ")))
+        (crs-chat-rename))
+      (should (equal (mapcar #'car (reverse calls))
+                     '("RPCHandler.RenameChat" "RPCHandler.ListChats" "RPCHandler.GetChat")))
+      (should (equal (json-encode (cdr (assoc "RPCHandler.RenameChat" calls)))
+                     "[{\"ChatID\":\"chat-1\",\"Title\":\"Greeting\"}]"))
+      (should (equal (cdr (assq 'title crs--chat)) "Greeting"))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "  ")))
+        (should-error (crs-chat-rename) :type 'user-error)))))
+
+(ert-deftest crs-test-chat-session-list ()
+  "The session list takes the chat's window, opens, starts, forks, renames and deletes."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions)))
+        ("RPCHandler.GetChat" . crs-test--chat-get)
+        ("RPCHandler.ForkChat" . ((okay . t) (chat . ,(crs-test--chat 'id "chat-3" 'forked_from "chat-0"))))
+        ("RPCHandler.RenameChat" . ((okay . t) (chat . ,(crs-test--chat 'id "chat-0" 'title "Renamed"))))
+        ("RPCHandler.DeleteChat" . ((okay . t))))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (delete-other-windows)
+    (let ((chat (crs--chat-create "acme" "widgets" 42)))
+      (unwind-protect
+          (progn
+            (switch-to-buffer chat)
+            (with-current-buffer chat
+              (setq crs--chat-id "chat-1")
+              (crs--chat-show (crs--chat-ticket) (crs-test--chat)))
+            (let* ((window (selected-window))
+                   (list (crs-chat-sessions "acme" "widgets" 42)))
+              (should (eq (window-buffer window) list))
+              (with-current-buffer list
+                (should (eq major-mode 'crs-chat-sessions-mode))
+                (should (equal (mapcar #'car tabulated-list-entries) '("chat-2" "chat-0" "chat-1")))
+                ;; The open session is marked, the running one too.
+                (should (equal (aref (cadr (assoc "chat-1" tabulated-list-entries)) 0) "▸ "))
+                (should (equal (substring-no-properties
+                                (aref (cadr (assoc "chat-2" tabulated-list-entries)) 0))
+                               " ●"))
+                (should (equal (aref (cadr (assoc "chat-0" tabulated-list-entries)) 2) "3"))
+                ;; Each names its agent; one the server doesn't list, by its ID.
+                (should (equal (aref (cadr (assoc "chat-1" tabulated-list-entries)) 3) "Claude Code"))
+                (should (equal (aref (cadr (assoc "chat-2" tabulated-list-entries)) 3) "gemini"))
+                (should (equal (aref (cadr (assoc "chat-0" tabulated-list-entries)) 3) ""))
+                (should (string-match-p "Older" (buffer-string)))
+                (should (string-match-p "Long ago" (buffer-string)))
+                ;; RET opens the session on the line in the chat, in this window.
+                (goto-char (point-min))
+                (while (not (equal (tabulated-list-get-id) "chat-0")) (forward-line 1))
+                (crs-chat-sessions-open))
+              (should (eq (window-buffer window) chat))
+              (with-current-buffer chat
+                (should (equal crs--chat-id "chat-0")))
+              (with-current-buffer list
+                (should (equal (aref (cadr (assoc "chat-0" tabulated-list-entries)) 0) "▸ ")))
+              ;; Rename and fork the one on the line.
+              (switch-to-buffer list)
+              (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Renamed")))
+                (crs-chat-sessions-rename))
+              (should (equal (json-encode (cdr (assoc "RPCHandler.RenameChat" calls)))
+                             "[{\"ChatID\":\"chat-0\",\"Title\":\"Renamed\"}]"))
+              (crs-chat-sessions-fork)
+              (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                             "[{\"ChatID\":\"chat-0\",\"Agent\":\"\",\"Model\":\"\"}]"))
+              (should (eq (window-buffer window) chat))
+              (should (equal (buffer-local-value 'crs--chat-id chat) "chat-3"))
+              ;; A running session can't be forked.
+              (switch-to-buffer list)
+              (goto-char (point-min))
+              (while (not (equal (tabulated-list-get-id) "chat-2")) (forward-line 1))
+              (should-error (crs-chat-sessions-fork) :type 'user-error)
+              ;; Delete the one the chat shows: the chat becomes a new session.
+              (with-current-buffer chat (setq crs--chat-id "chat-2"))
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) t)))
+                (crs-chat-sessions-delete))
+              (should (equal (json-encode (cdr (assoc "RPCHandler.DeleteChat" calls)))
+                             "[{\"ChatID\":\"chat-2\"}]"))
+              (should-not (buffer-local-value 'crs--chat-id chat))
+              ;; n starts a new session, q goes back to the chat.
+              (with-current-buffer chat (setq crs--chat-id "chat-1"))
+              (crs-chat-sessions-new)
+              (should (eq (window-buffer window) chat))
+              (should-not (buffer-local-value 'crs--chat-id chat))
+              (switch-to-buffer list)
+              (quit-window)
+              (should (eq (window-buffer window) chat))))
+        (when-let ((list (get-buffer (crs--chat-sessions-buffer-name "acme" "widgets" 42))))
+          (kill-buffer list))))))
+
+(ert-deftest crs-test-chat-session-list-follows-notifications ()
+  "A change to any of the PR's chats lists its sessions again; another PR's doesn't."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions))))
+    (let ((list (get-buffer-create (crs--chat-sessions-buffer-name "acme" "widgets" 42))))
+      (unwind-protect
+          (with-current-buffer list
+            (crs-chat-sessions-mode)
+            (setq crs--chat-owner "acme" crs--chat-repo "widgets" crs--chat-number 42)
+            (crs--chat-on-notification "Server.ChatChanged"
+                                       '((owner . "ACME") (repo . "widgets") (number . 42)
+                                         (chat_id . "chat-9") (status . "idle")))
+            (should (equal (mapcar #'car calls) '("RPCHandler.ListChats")))
+            (should (= (length tabulated-list-entries) 3))
+            (crs--chat-on-notification "Server.ChatChanged"
+                                       '((owner . "acme") (repo . "widgets") (number . 7)
+                                         (chat_id . "chat-8") (status . "idle")))
+            (should (= (length calls) 1)))
+        (kill-buffer list)))))
+
+(ert-deftest crs-test-chat-session-list-leaves-the-chat-window-closable ()
+  "Opening a session from the list leaves the chat's window as quitting expects.
+The list borrowed the chat's window, so the chat's quit closes it rather
+than bringing the list back; and asking for the list from the list itself
+opens no second chat window."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChats" . ((chats . ,crs-test--chat-sessions)))
+        ("RPCHandler.GetChat" . crs-test--chat-get))
+    (setq crs-chat-backends crs-test--chat-backends)
+    (delete-other-windows)
+    (let ((review (get-buffer-create "*crs-test review*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer review)
+            (let* ((chat (crs-chat "acme" "widgets" 42))
+                   (window (selected-window))
+                   (list (crs-chat-sessions "acme" "widgets" 42)))
+              (should (seq-set-equal-p (mapcar #'window-buffer (window-list)) (list review list)))
+              (should (eq (window-buffer window) list))
+              (crs-chat-sessions "acme" "widgets" 42)
+              (should (eq (selected-window) window))
+              (should (seq-set-equal-p (mapcar #'window-buffer (window-list)) (list review list)))
+              (with-current-buffer list
+                (goto-char (point-min))
+                (while (not (equal (tabulated-list-get-id) "chat-0")) (forward-line 1))
+                (crs-chat-sessions-open))
+              (should (eq (window-buffer window) chat))
+              (crs-chat-quit)
+              (should-not (window-live-p window))
+              (should (equal (mapcar #'window-buffer (window-list)) (list review)))))
+        (kill-buffer review)
+        (when-let ((list (get-buffer (crs--chat-sessions-buffer-name "acme" "widgets" 42))))
+          (kill-buffer list))))))
+
+;;; --- Opening on the code, and the discussion beside it ---
+
+(defconst crs-test--discussion-payload
+  `((okay . t)
+    (metadata . ((number . 42) (title . "Widgets") (author . "alice")
+                 (url . "https://github.com/acme/widgets/pull/42")
+                 (body . "Adds widgets.")))
+    (diff . ,crs-test--full-diff)
+    (comments . [((id . "7") (author . "bob") (body . "two-nit")
+                  (path . "a.txt") (position . "2"))
+                 ((id . "8") (author . "bob") (body . "extra-nit")
+                  (path . "b.txt") (position . "4") (resolved . t))
+                 ((id . "9") (author . "carol") (body . "file-note")
+                  (path . "b.txt") (position . ""))
+                 ;; On the PR: the conversation's.  Its first line reads
+                 ;; like a file's heading.
+                 ((id . "10") (author . "carol")
+                  (body . "I renamed the helper\n\nconversation-tail")
+                  (path . "") (created_at . "2026-10-01T11:00:00Z"))])
+    (outdated_comments . [((id . "3") (author . "dave") (body . "stale-nit")
+                           (path . "c.txt") (position . "") (outdated . t)
+                           (thread_id . "T1")
+                           (diff_hunk . "@@ -1,2 +1,2 @@\n one\n-gone\n+went"))
+                          ((id . "4") (author . "alice") (body . "stale-reply")
+                           (path . "c.txt") (position . "") (outdated . t)
+                           (thread_id . "T1") (in_reply_to . 3))])
+    (reviews . [((user . "erin") (state . "APPROVED") (body . "review-body")
+                 (submitted_at . "2026-10-02T09:00:00Z"))])
+    (commits . []))
+  "A GetPR reply with a conversation, three review threads and an outdated one.
+In b.txt, the thread on row 4 is about head line 3, and one is on the file.")
+
+(defmacro crs-test--with-new-review (payload &rest body)
+  "Run BODY in `buffer', a new review buffer that PAYLOAD opened.
+With the options as they are by default, in the only window, as a review
+opens.  The buffer and its discussion buffer are killed afterwards.
+Bodies are filled by character: batch Emacs fills one drawn in a
+proportional font a word to a line, and these tests read whole lines."
+  (declare (indent 1))
+  `(let ((buffer (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42)))
+         (shr-use-fonts nil))
+     (unwind-protect
+         (save-window-excursion
+           (delete-other-windows)
+           (switch-to-buffer buffer)
+           (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+             (crs--render-and-update buffer ,payload))
+           (with-current-buffer buffer
+             ,@body))
+       (kill-buffer buffer)
+       (when-let ((discussion (get-buffer (crs--discussion-buffer-name "acme" "widgets" 42))))
+         (kill-buffer discussion)))))
+
+(defun crs-test--shown-p (regexp)
+  "Non-nil if the text the first match for REGEXP starts at isn't folded away."
+  (save-excursion
+    (goto-char (point-min))
+    (re-search-forward regexp)
+    (not (invisible-p (match-beginning 0)))))
+
+(ert-deftest crs-test-review-opens-on-the-code ()
+  "A new review buffer opens with comments as indicators and its conversation folded."
+  (should-not (eval (car (get 'crs-review-show-comments 'standard-value))))
+  (should (equal (eval (car (get 'crs-review-collapsed-sections 'standard-value)))
+                 '("Conversation")))
+  (crs-test--with-new-review crs-test--discussion-payload
+    (should-not crs--buffer-show-comments)
+    (should (equal crs--buffer-collapsed-sections '("Conversation")))
+    (let ((text (buffer-string)))
+      (should (string-match-p "^\\+two +<C: bob>$" text))
+      (should-not (string-match-p "two-nit" text)))
+    ;; All of the conversation is folded, a line of it reading like a
+    ;; heading too...
+    (should-not (crs-test--shown-p "^From: carol"))
+    (should-not (crs-test--shown-p "renamed the helper"))
+    (should-not (crs-test--shown-p "conversation-tail"))
+    (should-not (crs-test--shown-p "review-body"))
+    ;; ...and nothing else.
+    (should (crs-test--shown-p "^Conversation$"))
+    (should (crs-test--shown-p "Adds widgets"))
+    (should (crs-test--shown-p "^Changes$"))
+    (should (crs-test--shown-p "^\\+two"))
+    (should (crs-test--shown-p "^\\+extra b"))))
+
+(ert-deftest crs-test-review-opens-as-configured ()
+  "The options pick what a new review buffer shows and folds."
+  (let ((crs-review-show-comments t)
+        (crs-review-collapsed-sections '("Description")))
+    (crs-test--with-new-review crs-test--discussion-payload
+      (should (string-match-p "two-nit" (buffer-string)))
+      (should-not (crs-test--shown-p "Adds widgets"))
+      (should (crs-test--shown-p "review-body")))))
+
+(ert-deftest crs-test-folds-survive-a-redraw ()
+  "What is folded stays folded as the buffer is drawn again, and what isn't, open."
+  (crs-test--with-new-review crs-test--discussion-payload
+    ;; Showing comments draws the buffer again.
+    (crs-toggle-comments)
+    (should (string-match-p "two-nit" (buffer-string)))
+    (should-not (crs-test--shown-p "review-body"))
+    ;; Fold a.txt and unfold the conversation; a sync keeps both so.
+    (goto-char (point-min))
+    (re-search-forward "^modified +a\\.txt$")
+    (crs-toggle-section)
+    (should-not (crs-test--shown-p "^\\+two"))
+    (goto-char (point-min))
+    (re-search-forward "^Conversation$")
+    (crs-toggle-section)
+    (should (crs-test--shown-p "review-body"))
+    (crs--render-and-update buffer crs-test--discussion-payload)
+    (should (crs-test--shown-p "review-body"))
+    (should-not (crs-test--shown-p "^\\+two"))
+    (should (crs-test--shown-p "^\\+extra b"))
+    (should (equal crs--buffer-collapsed-sections '("modified     a.txt")))
+    (crs-expand-all-sections)
+    (should (crs-test--shown-p "^\\+two"))
+    (should-not crs--buffer-collapsed-sections)
+    (crs-collapse-all-sections)
+    (should-not (crs-test--shown-p "Adds widgets"))
+    (should-not (crs-test--shown-p "^\\+extra b"))
+    (should (member "Description" crs--buffer-collapsed-sections))))
+
+(ert-deftest crs-test-section-ends-at-the-next-heading ()
+  "A fold runs to the next heading, past body and diff lines that read like one."
+  (let ((payload (cons (cons 'diff (concat "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n"
+                                           "@@ -1 +1,3 @@\n one\n+x renamed y\n+tail\n"
+                                           "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n"
+                                           "@@ -1 +1,2 @@\n b\n+bee\n"))
+                       crs-test--discussion-payload)))
+    (crs-test--with-new-review payload
+      (goto-char (point-min))
+      (re-search-forward "^modified +a\\.txt$")
+      (crs-toggle-section)
+      (should-not (crs-test--shown-p "^\\+tail"))
+      (should (crs-test--shown-p "^modified +b\\.txt$"))
+      (should (crs-test--shown-p "^\\+bee"))
+      (dolist (line '("renamed the helper" "^\\+x renamed y"))
+        (goto-char (point-min))
+        (re-search-forward line)
+        (should-not (crs--section-header-line-p))))))
+
+(ert-deftest crs-test-diff-row-at-position ()
+  "A diff's row is read by its position, with its line on each side."
+  (should (equal (crs--diff-row-at-position crs-test--full-diff "b.txt" 4)
+                 '(:marker ?+ :text "+extra b" :head 3 :base nil)))
+  (should (equal (crs--diff-row-at-position crs-test--full-diff "b.txt" 2)
+                 '(:marker ?- :text "-old b" :head nil :base 2)))
+  (should (equal (crs--diff-row-at-position crs-test--full-diff "a.txt" 1)
+                 '(:marker ?\s :text " one" :head 1 :base 1)))
+  (should-not (crs--diff-row-at-position crs-test--full-diff "a.txt" 4))
+  (should-not (crs--diff-row-at-position crs-test--full-diff "c.txt" 1))
+  ;; Context an expansion spliced in takes no position, but is a line.
+  (let ((diff (concat "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n"
+                      "@@ -1,3 +1,4 @@\n"
+                      (propertize " zero\n" 'crs-expanded t)
+                      " one\n+two\n three\n")))
+    (should (equal (crs--diff-row-at-position diff "a.txt" 2)
+                   '(:marker ?+ :text "+two" :head 3 :base nil)))))
+
+(ert-deftest crs-test-discussion-keys-bound ()
+  "s opens the discussion; in it, RET, n and p lead to the code."
+  (should (eq (lookup-key my-code-review-mode-map (kbd "s")) #'crs-show-discussion))
+  (should (eq (lookup-key crs-discussion-mode-map (kbd "RET")) #'crs-discussion-visit-thread))
+  (should (eq (lookup-key crs-discussion-mode-map (kbd "n")) #'crs-discussion-next-thread))
+  (should (eq (lookup-key crs-discussion-mode-map (kbd "p")) #'crs-discussion-previous-thread))
+  (should (eq (lookup-key crs-discussion-mode-map (kbd "TAB")) #'crs-toggle-section))
+  (should (eq (lookup-key crs-discussion-mode-map (kbd "g")) #'crs-discussion-sync)))
+
+(ert-deftest crs-test-discussion-shows-the-discussion ()
+  "The discussion opens beside the code: description, conversation and threads."
+  (crs-test--with-new-review crs-test--discussion-payload
+    (let ((review-window (selected-window)))
+      (crs-show-discussion)
+      (let ((discussion (get-buffer (crs--discussion-buffer-name "acme" "widgets" 42))))
+        (should (eq (current-buffer) discussion))
+        (should (eq major-mode 'crs-discussion-mode))
+        (should buffer-read-only)
+        (should (eq (window-buffer (window-in-direction 'right review-window)) discussion))
+        (should (eq (window-buffer review-window) buffer))
+        (let ((text (buffer-string)))
+          (should (string-prefix-p
+                   (concat "#42: Widgets\n"
+                           "acme/widgets · @alice · https://github.com/acme/widgets/pull/42\n")
+                   text))
+          (should (string-match-p "^Description\n\\(?:.*\n\\)*?Adds widgets" text))
+          (should (string-match-p
+                   (concat "^Conversation\n\\(?:.*\n\\)*?From: carol .*\n"
+                           "\\(?:.*\n\\)*?I renamed the helper\n\\(?:.*\n\\)*?conversation-tail\n"
+                           "\\(?:.*\n\\)*?From: erin .*\\[APPROVED\\]\n\\(?:.*\n\\)*?review-body")
+                   text))
+          ;; The threads come in the order the diff shows their lines, each
+          ;; under its file and line, then the line's row; the comment on
+          ;; the PR is in none.
+          (should (string-match-p
+                   (concat "^Review threads (3)\n\n"
+                           "a\\.txt:2\n    \\+two\n    ┌─ bob.*\n    │ two-nit\n    └─\n\n"
+                           "b\\.txt · on the file\n    ┌─ carol.*\n    │ file-note\n    └─\n\n"
+                           "b\\.txt:3 · resolved\n    \\+extra b\n    ┌─ bob.*\n    │ extra-nit\n    └─\n")
+                   text))
+          (should (string-match-p
+                   (concat "^Outdated threads (1)\n\n"
+                           "c\\.txt\n    \\+went\n    ┌─ dave · outdated\n    │ stale-nit\n"
+                           "    ├─ alice.*\n    │ stale-reply\n    └─")
+                   text)))
+        ;; Its blocks get their faces, and its headings fold.
+        (goto-char (point-min))
+        (re-search-forward "^    ┌─ bob")
+        (should (memq 'crs-comment-author
+                      (ensure-list (get-text-property (- (point) 1) 'font-lock-face))))
+        (goto-char (point-min))
+        (re-search-forward "^Conversation$")
+        (crs-toggle-section)
+        (should-not (crs-test--shown-p "review-body"))
+        (should (crs-test--shown-p "^Review threads"))))))
+
+(ert-deftest crs-test-discussion-leads-to-the-code ()
+  "The discussion opens on the thread at point, and its threads lead to their lines."
+  (crs-test--with-new-review crs-test--discussion-payload
+    (let ((review-window (selected-window)))
+      (re-search-forward "^\\+extra b")
+      (crs-show-discussion)
+      (should (looking-at "b\\.txt:3"))
+      ;; Stepping back, the review window follows, and the discussion
+      ;; keeps the focus.
+      (crs-discussion-previous-thread)
+      (should (looking-at "b\\.txt · on the file"))
+      (should-not (eq (selected-window) review-window))
+      (with-selected-window review-window
+        (should (string-prefix-p " first b" (crs--line-text))))
+      (crs-discussion-previous-thread)
+      (should (looking-at "a\\.txt:2"))
+      (with-selected-window review-window
+        (should (string-prefix-p "+two" (crs--line-text))))
+      (crs-discussion-previous-thread)
+      (should (looking-at "a\\.txt:2"))
+      (crs-discussion-next-thread)
+      (crs-discussion-next-thread)
+      (should (looking-at "b\\.txt:3"))
+      ;; RET from anywhere in a thread goes to its line.
+      (re-search-forward "│ extra-nit")
+      (crs-discussion-visit-thread)
+      (should (eq (selected-window) review-window))
+      (should (string-prefix-p "+extra b" (crs--line-text))))))
+
+(ert-deftest crs-test-discussion-on-a-filtered-diff ()
+  "On a filtered diff the threads are the full diff's, and lead to their rows there."
+  (crs-test--with-new-review crs-test--discussion-payload
+    (let ((crs-diff-filters crs-test--diff-filters)
+          (sent '())
+          (review-window (selected-window)))
+      (cl-letf (((symbol-function 'crs--send-request)
+                 (lambda (method params callback)
+                   (push (list method params callback) sent))))
+        (crs-show-filtered-diff "since-last-review")
+        (funcall (nth 2 (car sent)) crs-test--filtered-reply))
+      (should (crs--filtered-diff-displayed-p))
+      (goto-char (point-min))
+      (crs-show-discussion)
+      (should (string-match-p "^a\\.txt:2\n    \\+two\n" (buffer-string)))
+      (should (string-match-p "^b\\.txt:3 · resolved\n    \\+extra b\n" (buffer-string)))
+      ;; The filtered diff doesn't show a.txt: the review stays put.
+      (let ((before (window-point review-window)))
+        (re-search-forward "^a\\.txt:2")
+        (crs-discussion-visit-thread)
+        (should-not (eq (selected-window) review-window))
+        (should (= (window-point review-window) before)))
+      ;; b.txt's row 4 is its row 3 there.
+      (re-search-forward "^b\\.txt:3")
+      (crs-discussion-visit-thread)
+      (should (eq (selected-window) review-window))
+      (should (string-prefix-p "+extra b" (crs--line-text))))))
+
+(ert-deftest crs-test-discussion-redrawn-with-the-review ()
+  "A fresh payload draws the discussion again, keeping its place; a toggle doesn't."
+  (crs-test--with-new-review crs-test--discussion-payload
+    (crs-show-discussion)
+    (let ((discussion (current-buffer))
+          (more (cons (cons 'comments
+                            (vconcat (cdr (assq 'comments crs-test--discussion-payload))
+                                     [((id . "11") (author . "frank") (body . "new-nit")
+                                       (path . "a.txt") (position . "2"))]))
+                      crs-test--discussion-payload)))
+      (re-search-forward "^b\\.txt:3")
+      (forward-line 0)
+      (with-current-buffer buffer
+        (crs-toggle-comments))
+      (should-not (string-match-p "new-nit" (buffer-string)))
+      (crs--render-and-update buffer more)
+      (with-current-buffer discussion
+        (should (string-match-p "│ two-nit\n    ├─ frank.*\n    │ new-nit\n" (buffer-string)))
+        (should (looking-at "b\\.txt:3"))))))
 
 ;; Keybindings are installed in crs-client.el, so an autoloaded command must
 ;; load crs-client, not just its own module.  A bare `;;;###autoload' cookie

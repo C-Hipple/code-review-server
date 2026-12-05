@@ -149,10 +149,11 @@ browser cannot. Reproduce them if you want the corresponding features.
 | `POST /api/read-file` | Read a file from disk. Accepts an absolute `filePath`, or `repoPath` + relative `filePath` (rejects paths that escape `repoPath`). Powers the code viewer. |
 | `POST /api/list-files` | Recursive file listing under `repoPath`, skipping `node_modules`, `.git`, `.next`, `dist`. Powers the code viewer's file tree. |
 | `GET /api/check-lsp` | Whether the `diff-lsp` binary is on `PATH`. |
-| `GET /api/check-lsp-file?lang=` | Whether a per-language server is on `PATH`. |
+| `GET /api/check-lsp-file?lang=` | Whether a per-language server is on `PATH` (`go`, `rust`, `python`, `typescript`; `javascript`, `tsx` and `jsx` name the TypeScript one). |
+| `POST /api/lsp-workspace` | For `{ checkout, file }`: which language server the code viewer uses for the file (`lang`, `server`, whether it's installed), the `languageId` its `didOpen` names, where it's rooted (`root`), and whether the file is `outside` the checkout. See `lsp_languages.ts`. |
 | `POST /api/prepare-diff-lsp` | Writes the diff plus a `Project/Root/Worktree/Buffer/Type` header to a temp file and returns its path; `diff-lsp` consumes that file. |
 | `WS /api/lsp?tempfile=` | Connects to a `diff-lsp` for the tempfile's workspace. |
-| `WS /api/lsp-file?lang=&root=` | Connects to a plain language server (`gopls`, `typescript-language-server`, `rust-analyzer`, `pyright-langserver`, resolved at startup) for `root`. |
+| `WS /api/lsp-file?lang=&root=` | Connects to a plain language server for `root`, started there: the first installed of `gopls`; `rust-analyzer`; `pyright-langserver`, `basedpyright-langserver`, `pylsp`, `jedi-language-server`; `typescript-language-server`, `vtsls`. Looked up on `PATH` when first asked for, and again after 30 s while a language has none. |
 | `GET /api/events` | Server-Sent Events: each server notification as an event named after its method (`Server.Heartbeat`, `Server.PluginOutputChanged`, `Server.AIOutputChanged`, `Server.PRUpdated`), data its params. A new stream opens with the latest heartbeat if the next isn't overdue yet. The connection has no idle timeout. |
 | `POST /api/lsp-lines` | The text on each line a list of LSP locations points at, read from disk, so the popover can show what each reference is. |
 
@@ -167,13 +168,21 @@ code-viewer file change re-indexed the workspace from scratch; the emacs client
 has always reused its `diff-lsp`. To share a server the pool replays the first
 `initialize` answer to later sockets, forwards `initialized` once, rewrites
 request ids (including in `$/cancelRequest`), and sends `didClose` for a
-socket's documents when it disconnects.
+socket's documents when it disconnects. It answers the server's own requests
+itself (`workspace/configuration` with default settings,
+`window/workDoneProgress/create`, registrations and refreshes acknowledged,
+edits refused) rather than forwarding them: a shared server may have several
+sockets or none, and pyright and rust-analyzer wait on those answers. Work the
+server reports with `$/progress` (rust-analyzer's indexing, gopls loading
+packages) is remembered, and replayed to a socket that joins while it runs.
 
 ---
 
 ## 3. Feature inventory
 
 ### 3.1 Review list (`PRList.tsx`)
+
+![The review list](img/bun-client-list.png)
 
 The landing view. Backed by a single `GetAllReviews` call; the client uses the
 structured `items` array (not the org-mode `content` string).
@@ -390,8 +399,8 @@ misplaces comments:
   [filtered one](protocol.md#filtered-diffs) (*Since my last review*, *Since my last
   interaction*) from `GetFilteredDiff`, with a banner above the diff naming the range
   and a way back. A filtered diff's positions aren't the PR's, so comments go
-  through the reply's `positions`. Threads on lines it shows render on their rows
-  there (`commentsOnFilteredDiff`). Clicking a row opens the comment form for the
+  through the reply's `positions`. Threads on lines it shows get their badges on
+  their rows there (`commentsOnFilteredDiff`). Clicking a row opens the comment form for the
   same line's full-diff position (`toFullPosition`), or toasts for a row that has
   none, such as a removed line. The submit preview keeps anchoring local comments
   to the full diff (kept in `fullDiff`). A result with no diff (`no-baseline`,
@@ -399,10 +408,13 @@ misplaces comments:
   banner saying why. Sync and submit re-request the filter, since either can move
   its baseline.
 - **Mobile layout** — the whole diff becomes a horizontally scrollable
-  `width: max-content` block so long lines can be read; inline cards are pinned to
-  the left edge with `position: sticky` so they stay readable while scrolled.
+  `width: max-content` block so long lines can be read; the comment form and
+  annotation cards are pinned to the left edge with `position: sticky` so they stay
+  readable while scrolled.
 
 ### 3.6 Comments
+
+![A thread open in the comment tray](img/bun-review.png)
 
 Local (pending) comments are stored server-side until the review is submitted; the
 client treats `author === 'local'` as "mine, still editable".
@@ -412,19 +424,39 @@ client treats `author === 'local'` as "mine, still editable".
 - **Free-form comment modal** — the toolbar's `+ Comment` opens a modal where file
   and position are typed manually.
 - **Threading** — comments are grouped into threads by walking `in_reply_to` up to
-  the root, and rendered as a tree with each reply indented under the comment it
-  answered. Grouping must be **transitive**: replying to a thread targets its *last*
+  the root. Grouping must be **transitive**: replying to a thread targets its *last*
   comment, so a "root plus its direct children" grouping silently drops replies to
   replies. A reply whose parent is missing starts its own thread instead of
-  vanishing. See `groupIntoThreads` / `buildReplyTree` in `discussion_utils.ts`.
-  Clicking a thread replies to its last comment; clicking a local thread edits it.
-- **Resolved threads** are faded and badged from the `resolved` / `resolved_by`
-  fields. Absence of the field means "unknown", so no *Unresolved* badge is ever
-  rendered — only a *Resolved* one.
-- **Collapsed by default** — threads render as a small indicator badge next to the
-  line, in a fixed-width gutter left of the line numbers so the diff never shifts.
-  Hovering previews the thread; clicking expands every thread on that row.
-- **Edit / delete** local comments; newly added comments auto-expand their thread.
+  vanishing. See `groupIntoThreads` in `discussion_utils.ts`.
+- **Every author is shown.** The server used to drop comments from any login
+  containing `advanced` (GitHub Advanced Security's bot); it no longer filters by
+  author, in the review or in the list's comment counts.
+- **Comment tray** (`CommentTray.tsx`, `comment_tray_utils.ts`) — threads live in a
+  panel down the right edge, not inside the diff, opened from the toolbar's
+  **💬 Comments** button (which counts the open threads). On a wide screen it sits
+  *beside* the diff — `Review.tsx` sets `--comment-tray-space` to its width and the
+  app pads itself by that much — so the code stays readable while a conversation is
+  open; its left edge drags to resize (remembered in `localStorage`). On a phone it
+  takes the screen. It lists the PR-level conversation first, then each file in the
+  order the diff shows them (`buildTrayGroups`), each thread on a card with the line
+  it is on (from the full diff's rows, or the tail of `diff_hunk` for an outdated
+  thread), its comments in order with an avatar, author and relative time, and
+  *Pending* / *Outdated* / *Resolved* chips. **All / Open / Resolved** tabs filter
+  it; resolved threads fold to one line until opened.
+- **Moving between threads** — selecting a card scrolls the diff to its row
+  (`data-thread-anchors` on each commented row), tints that row and flashes it;
+  ↑/↓ in the tray's header, or `j`/`k` anywhere but a text field, step to the
+  previous/next thread, wrapping round. A row's gutter badge opens the tray on that
+  row's thread (and closes it when it's already showing it); with the tray closed,
+  hovering the badge previews the comments.
+- **Resolved threads** are badged from the `resolved` / `resolved_by` fields.
+  Absence of the field means "unknown", so no *Unresolved* badge is ever rendered —
+  only a *Resolved* one.
+- **Reply / edit / delete in the tray** — *Reply…* on a card opens a composer that
+  answers the thread's last comment GitHub knows about (`replyTargetFor`), with the
+  root's file and full-diff position; your pending (local) comments carry *Edit* and
+  *Delete*. A new comment, typed under a line or adopted from an annotation, opens
+  the tray on its thread (on desktop).
 - **Outdated comments** — surfaced per file via a warning button on the file header,
   which opens a right-hand drawer listing each outdated comment with its stored
   `diff_hunk` as syntax-highlighted context.
@@ -493,6 +525,8 @@ themselves (§3.18).
 
 ### 3.9 Plugins
 
+![The plugins view](img/bun-plugins.png)
+
 Two surfaces, both reading `GetPluginOutput` (a `{pluginName: PluginOutput}` map):
 
 - **Plugins drawer** in the review view — right-hand drawer with each plugin's status
@@ -526,6 +560,8 @@ Behavior worth reproducing:
 
 ### 3.10 Plugin annotations in the diff (`annotation_utils.ts`)
 
+![Plugin annotations expanded in the diff](img/bun-annotations.png)
+
 Plugins can emit line-level annotations, and the client anchors them to diff rows:
 
 - Annotations are collected from the **loaded plugin outputs** (successful runs only),
@@ -556,8 +592,17 @@ Optional, and degrades cleanly when the binaries or the local clone aren't there
   time and references is the slow one. Coordinates are offset for the
   five-line context header and the diff's `+`/`-` prefix column; the clicked column
   is computed from the click's pixel position.
-- **File mode** — inside the code viewer, connects to a real language server for that
-  file's language via `/api/lsp-file?lang=`.
+- **File mode** (`useFileLsp.ts`) — inside the code viewer, the file's own language
+  server, as an editor would start it: `/api/lsp-workspace` names the server and its
+  root (the checkout when it has the language's project marker — `go.mod`,
+  `Cargo.toml`, `pyproject.toml`, `package.json`, ... — else the nearest one above
+  the file), and the viewer connects via `/api/lsp-file?lang=&root=`, telling the
+  server its workspace folder and that it can report progress. One connection per
+  language and root: moving to another file of the project closes the old document
+  and opens the new one; a file outside the checkout (the standard library, a
+  dependency) stays on the server it was reached from. Asks hover, definition, type
+  definition, implementation and references, retrying a request the server answers
+  with "content modified" while it indexes.
 - **Popover** — inline (inside the comment form) or floating, listing hover text,
   definitions, type definitions and references. It opens on the first answer and
   fills in the rest as they arrive (or after 300ms with a loading state), and a
@@ -574,11 +619,25 @@ Optional, and degrades cleanly when the binaries or the local clone aren't there
   syntax highlighting, virtualized rendering (`VirtualizedCodeBlock`) for large files,
   jump-to-line, a browsable/expandable file tree from `/api/list-files`, and its own
   LSP session. Full-screen and non-draggable on phones.
+- **Code navigation** — the viewer moves through the checkout like an editor. A click
+  on a symbol opens the LSP popover (now with **Implementations**); a location in it
+  opens there. **Ctrl/⌘+click** goes straight to the definition (a popover to pick
+  from when there are several, a note when there's none). **Back / Forward** (the ←/→
+  buttons, or Alt+←/→ while the viewer has focus) walk a jump history that remembers
+  the line each jump was made from. **Symbols** opens a side panel with the file's
+  outline (`textDocument/documentSymbol`), filtered as you type, and past two letters
+  matching declarations anywhere in the workspace (`workspace/symbol`). The header's
+  badge names the server and what it's busy with ("Indexing 40%").
 - **Docking** — drag a floating viewer onto the dock zone, or click ⊞ on a file header
   to open that file's diff as a tab. Tabs live beside a permanent "Review" tab.
 - **Split view** — two side-by-side panels; tabs can be dragged between them
   (`application/x-tab` drag payload). Turning split off merges the right panel into
   the left. Split is force-disabled on phones.
+- **AI reports** dock too: an AI report's **◫ Pin beside code** moves it out of its
+  modal into a tab (`AIReportPane.tsx`), in the right panel with the view split, so
+  it stays beside the diff the left panel scrolls (see 3.17). A split that pinning
+  opened closes again with the right panel's last tab, unless the reviewer has
+  rearranged the tabs since.
 - The docking state machine is pure and separately unit-tested (`dock_utils.test.ts`)
   — worth reading if you implement something similar.
 
@@ -624,12 +683,15 @@ the editor, with no Retry.
 
 Client-side only, persisted in `localStorage`:
 
-- **Theme** — 21 options (One Dark/Light, GitHub, Gruvbox, Solarized, Monokai,
-  Dracula, Nord, Night Owl, Tokyo Night, the four Catppuccins, Everforest, Rosé Pine,
-  SynthWave '84), applied as `data-theme` on `<html>` with CSS custom
+- **Theme** — 32 options (One Dark/Light, GitHub, Gruvbox, Solarized, Monokai,
+  Dracula, Nord, Night Owl, Tokyo Night, the four Catppuccins, Everforest and
+  Everforest Light, Rosé Pine and Rosé Pine Dawn, SynthWave '84, Material Ocean,
+  Shades of Purple, Tomorrow Night, Twilight, Lucario, Coldark Dark/Cold,
+  Hopscotch, A11y Dark/Light), applied as `data-theme` on `<html>` with CSS custom
   properties; initial value follows `prefers-color-scheme`. Legacy stored values are
   migrated through `resolveTheme`. The Prism diff theme is derived from the active
-  theme.
+  theme, and a test holds every theme's syntax colors to a legible contrast against
+  its background.
 - **Preferred review location** — clicking a PR title opens it in-app or on GitHub.
 - **Diff font size** — five steps published as `--diff-font-size`; line numbers,
   gutters and hunk headers size in `em` off it so the whole diff scales together. The
@@ -639,8 +701,9 @@ Client-side only, persisted in `localStorage`:
 
 `useMediaQuery` / `useIsMobile` drive real behavioral changes, not just CSS: line
 wrapping defaults on, the diff becomes horizontally scrollable, line-number gutters
-are hidden, split view is disabled, the code viewer goes full-screen, inline cards
-stick to the left edge, and the bottom review action bar appears (the review chat's
+are hidden, split view is disabled, the code viewer goes full-screen, the comment
+tray takes the whole screen (revealing a thread in the diff closes it), the comment
+form and annotation cards stick to the left edge, and the bottom review action bar appears (the review chat's
 button moves up above it). The review list
 restacks in CSS alone: the sidebar becomes a header, its state buckets a horizontally
 scrolling strip, and row actions stay visible instead of waiting for a hover.
@@ -648,7 +711,9 @@ scrolling strip, and row actions stay visible instead of waiting for a hover.
 ### 3.16 Miscellaneous
 
 - **Escape** closes the plugins drawer, comment modal, submit modal, inline comment
-  form, LSP popover, and outdated-comments drawer.
+  form, LSP popover, and outdated-comments drawer, and cancels a reply or edit being
+  written in the comment tray. The tray itself stays open until its × or the
+  toolbar button closes it, so stepping through threads survives an Escape.
 - Transient toasts for sync results; `alert()` for errors (a gap worth improving in a
   new client).
 - Loading states on every async button.
@@ -664,14 +729,21 @@ scrolling strip, and row actions stay visible instead of waiting for a hover.
 
 ---
 
-### 3.17 AI reports (`AIReportModal.tsx`, `AIOutput.tsx`, `ai_utils.ts`, `MermaidDiagram.tsx`)
+### 3.17 AI reports (`AIReportModal.tsx`, `AIReportPane.tsx`, `AIOutput.tsx`, `ai_utils.ts`, `MermaidDiagram.tsx`)
+
+![A report pinned beside the code](img/bun-ai-pinned.png)
 
 The server's [AI features](ai_features.md) — comments-addressed, feature-flags and
 change-diagram — have two
 surfaces, both limited to the features `ListAIFeatures` reports as enabled. None are
 enabled by default, and an older server without the AI RPCs just shows neither.
 
-- **Review toolbar** — a button per feature, opening its report in a modal. The
+- **Review toolbar** — a button per feature, opening its report in a modal, which
+  **◫ Pin beside code** turns into a pane of the review's split view, to read the
+  report beside the diff: jumping to a thread from the pane opens it in the comment
+  tray, scrolls the diff to it and leaves the pane open, **↗** puts it back into the modal, and the toolbar button
+  brings a pinned report to the front rather than opening the modal. On a phone,
+  where the view never splits, it is a tab of the single panel. The
   review view loads `GetAIOutput` for the enabled features on open (and after a sync
   or a submit), and each button counts the items needing attention, or shows ✓ when
   none do. comments-addressed counts its outstanding and unclear items; any other
@@ -684,10 +756,10 @@ enabled by default, and an older server without the AI RPCs just shows neither.
 
 Both run and render a report the same way (`useAIReport`, `AIReportView`):
 
-- **Run on open** — opening a report (the modal, or each card of the AI view) loads
-  the feature's output and calls `RunAIFeature` (not forced) when the feature never
-  ran for the PR (`not-run`) or its result is `stale`; the server answers from its
-  cache when nothing changed. **↻ Re-run** forces a run.
+- **Run on open** — opening a report (the modal, a pinned pane, or each card of the
+  AI view) loads the feature's output and calls `RunAIFeature` (not forced) when the
+  feature never ran for the PR (`not-run`) or its result is `stale`; the server
+  answers from its cache when nothing changed. **↻ Re-run** forces a run.
 - **Following runs** — nothing is polled. The server sends a
   [`Server.AIOutputChanged`](protocol.md#serveraioutputchanged) as a run of the
   feature starts and as it lands, whoever asked for it, and the report reads
@@ -702,9 +774,9 @@ Both run and render a report the same way (`useAIReport`, `AIReportView`):
   unclear) with each item's status and whether GitHub or the model decided it,
   the code an open thread was left on (its `code_context`, with the commented
   line marked), active change requests, and the addressed items collapsed. In the
-  review's modal, clicking an item's location closes the modal, reveals the thread
-  in the diff and scrolls to it (threads carry `data-thread-root`), or opens the outdated-comments
-  panel for a thread no longer in the diff.
+  review's modal, clicking an item's location closes the modal, opens the thread
+  in the comment tray and scrolls the diff to its row (or its file, for a thread no
+  longer in the diff).
 - **change-diagram** draws the raw Mermaid source in its `report.mermaid` with the
   [mermaid](https://mermaid.js.org) library (`MermaidDiagram.tsx`, `mermaid_utils.ts`),
   loaded as a separate chunk the first time a diagram is drawn and run at
@@ -729,6 +801,28 @@ Both run and render a report the same way (`useAIReport`, `AIReportView`):
   won't read back a canvas an SVG with HTML labels was drawn on, so there the
   diagram is drawn again with SVG-text labels for the image. The AI view draws the
   diagram inline in its card.
+
+  A node the report's `sources` place in the diff
+  ([change-diagram](ai_features.md#change-diagram)) shows its code while the
+  pointer is on it: a tooltip (`DiagramSourceTooltip.tsx`) with each place's file
+  and lines and the diff's lines there, colored as the diff colors them. Clicking
+  the node — in the modal or pinned beside the code — takes the diff to its first
+  line and tints the lines through its last for a moment (`revealSourceInDiff`
+  in `Review.tsx`); the modal closes, a pinned report stays. The diff's code rows
+  carry their file and line numbers (`data-file`, `data-old-line`,
+  `data-new-line`) for this, and a line the diff on screen doesn't show — a filtered
+  diff that leaves it out — goes to its file instead. So does removed code while a
+  filtered diff is shown: that diff numbers its base side from the commit it starts
+  at rather than the PR's base, so only head-side lines are matched on it
+  (`headOnly`). On a touch screen the first tap shows the code and a second goes
+  to it; from the keyboard, Tab reaches each such node, focus shows its code,
+  Enter goes to it and Escape hides it. The node
+  IDs are read back from mermaid's SVG (`diagramNodeId` in `diagram_sources.ts`),
+  and the SVG is written once per drawing rather than on every render, so a
+  heartbeat doesn't redraw it out from under the pointer. The AI view, with no
+  diff beside it, shows the code without the jump.
+
+  ![A change diagram node's code, shown while the pointer is on it](img/bun-change-diagram-source.png)
 - **Any other feature** renders its markdown `body` with `PluginBodyView`.
 
 ### 3.18 Live updates from webhooks (`usePRUpdates.ts`, `server_events.ts`)
@@ -745,11 +839,10 @@ since whatever was sent meanwhile is lost.
 - **Review** (`Review.tsx`, `refreshLive`): an update for the open PR, other than one
   that only touched the list's rows (`sections`), re-calls `GetPR` — served from the
   caches the delivery just wrote — and takes in the comments, reviews, metadata and,
-  when it changed, the diff, without the loading state a sync shows. Open threads,
-  the comment being written and the feedback being typed are left alone, and
+  when it changed, the diff, without the loading state a sync shows. The comment
+  tray and its selection, the comment being written and the feedback being typed are left alone, and
   expanded hunk context stays unless the diff itself changed. A new diff while an
-  inline comment is open or a comment is being edited would move the row it is
-  anchored to, so it waits: a toast says the PR changed and will refresh once the
+  inline comment is open would move the row it is anchored to, so it waits: a toast says the PR changed and will refresh once the
   comment is done, and closing the form brings it in. With a filtered diff on
   screen the new full diff is kept for comment positions, and the filtered one is
   asked for again after a push or the user's own review or comment (either can
@@ -768,31 +861,68 @@ since whatever was sent meanwhile is lost.
 
 ### 3.19 Review chat (`ChatWidget.tsx`, `useChat.ts`, `chat_utils.ts`)
 
+![The review chat](img/bun-review-chat.png)
+
 A round chat button sits in the review's bottom-left corner (above the bottom bar
 on mobile). Resting the pointer on it opens a chat panel above it: a conversation
-with a local coding agent about the PR — Claude Code, run by the server (see
-[Review chat](protocol.md#review-chat)). The panel closes when the pointer leaves
+with a local coding agent about the PR — the server config's default (Claude
+Code, say) or any other agent it defines (Antigravity, any ACP agent), run by the
+server (see [Review chat](protocol.md#review-chat)). The panel closes when the pointer leaves
 unless the reviewer is working in it: focus inside it, a message half written, or
 pinned open (📌, or clicking the button, which also focuses the message box). Escape
 or × closes it. On a touch screen the button toggles it.
 
-- **Starting**: a new chat offers the server's backends (`ListChatBackends`) and the
-  picked one's models, remembered per browser; an unavailable backend says why and
-  can't be written to. The first message (Enter sends, Shift+Enter is a newline)
-  calls `StartChat`; the server sends the agent that we're reviewing the PR, the
-  message, then the PR's description and diff, and the message shows a 📎 line
-  saying so.
+- **Starting**: a new chat starts with the server config's default agent
+  (`ListChatBackends`' `agent`). When the server defines more than one, an **Agent**
+  select offers them all, the default marked *(default)* and one that can't run
+  *(unavailable)* — picking that one says why, and it can't be written to. The pick
+  holds for the new sessions started while the PR is open; the next PR starts at the
+  default again. The agent's models are offered when it has more than its default,
+  the one picked remembered per browser and per agent. The first message (Enter
+  sends, Shift+Enter is a newline) calls `StartChat` with the agent and model; the
+  server sends the agent that we're reviewing the PR, the message, then the PR's
+  description and diff, and the message shows a 📎 line saying so.
 - **Following**: nothing is polled. The panel reads `GetChat` on each
   [`Server.ChatChanged`](protocol.md#serverchatchanged) for the PR (and when the event
   stream reconnects), with the same ticketing as the AI reports so a slow reply
   can't overwrite a newer one. The reply streams in as `draft`, with a cursor; tool
   calls show as a line each (`✓ Read pr.diff`); errors and stops show where they
-  happened. The button pulses while the agent works. **Stop** calls `StopChat`.
+  happened. The button pulses while the agent works in any of the PR's sessions.
+  **Stop** calls `StopChat`.
 - **Continuing**: later messages call `SendChatMessage`. Reopening the PR reopens
-  its most recent chat (`ListChats`); the header's select switches between the
-  PR's chats or starts a new one, **+** starts a new one, and **Delete** removes the
-  open one (`DeleteChat`). A chat whose PR has new commits since it attached the
-  diff says so, and suggests a new chat.
+  its most recent session (`ListChats`).
+- **Images**: a message can attach images — a PNG, JPEG, GIF or WebP, up to ten,
+  20 MB each and 40 MB together — which the agent sees with it. Paste one into the
+  message box (Ctrl+V / ⌘V with a screenshot on the clipboard; a paste that carries
+  text too pastes the text as well), drop image files anywhere on the panel (it says
+  *Drop images to attach them* while they're dragged over it), or pick them with the
+  attach button left of the box. They wait above the box as thumbnails, each with a
+  × to take it off, and keep the panel open as a half-written message does; one the
+  server wouldn't take is turned away with a line saying why. With images attached
+  the message may be empty. They go to `StartChat` / `SendChatMessage` as `Images`
+  (base64), and the conversation shows each message's as thumbnails that open full
+  size, served by the bridge's `GET /api/chat-image?chat=&file=`, which asks the
+  server where the file is (`GetChatImage`).
+- **Sessions**: a PR can hold several chats, each a context of its own. The header
+  names the open session and counts the PR's; clicking it lists them in place of
+  the conversation (`SessionList`), the most recently active first, each with its
+  title, how many turns it had, when it was last active, its agent, model and cost, a line
+  of its last reply, a pulsing dot while its agent answers and a *fork* tag for a
+  fork. A row opens that session; **Rename** retitles it in place (Enter saves,
+  Escape cancels; `RenameChat`) and **Delete** removes it (`DeleteChat`). Escape
+  closes the list, not the panel. **+ New session** clears the context: the next
+  message starts a new session, the old one staying in the list. **Fork**
+  (`ForkChat`) carries the open session into a new one: its messages are copied
+  and the next message opens a fresh conversation that gets them and the PR's
+  latest diff. A session whose PR has new commits since it attached the diff says
+  so, with buttons to fork it or start a new one.
+- **Switching agents**: a session keeps the agent it started with, which the line
+  above the conversation names. **Continue with…**, beside it when another agent
+  can run, carries the session over to one: a fork (`ForkChat` with that `Agent`)
+  whose next message opens a conversation with the new agent, which gets the
+  session's messages and the PR's latest diff (with the model last picked for it).
+  The notice it opens with names the agent it came from, and new sessions talk to
+  the new agent from then on.
 
 ### 3.20 Shared server: account, linking and refusals (`AccountPanel.tsx`, `LinkGitHubDialog.tsx`, `session.ts`)
 
@@ -840,12 +970,14 @@ Called by the current client:
 `DeleteComment`, `SetFeedback`, `SubmitReview`, `GetPluginOutput`, `RerunPlugins`,
 `GetHunkContext`, `GetConfig`, `UpdateConfig`, `ListAIFeatures`, `RunAIFeature`,
 `GetAIOutput`, the review chat's `ListChatBackends`, `ListChats`, `StartChat`,
-`SendChatMessage`, `GetChat`, `StopChat` and `DeleteChat`, and the account's
-`StartGitHubLink`, `GetGitHubLink` and `UnlinkGitHub` (through `/api/rpc`).
+`SendChatMessage`, `GetChat`, `StopChat`, `ForkChat`, `RenameChat` and `DeleteChat`,
+and the account's `StartGitHubLink`, `GetGitHubLink` and `UnlinkGitHub` (through
+`/api/rpc`).
 
-Called by the bridge itself: `GetImage` (for `/api/github-image`), and in remote mode
-`Authenticate` / `RegisterUser` (the connect flow) and `GetMyWorkflows` (for
-`/api/session`'s link flags).
+Called by the bridge itself: `GetImage` (for `/api/github-image`), `GetChatImage` (for
+`/api/chat-image`, which a bridge in remote mode doesn't serve: the image is a file on
+the server's machine), and in remote mode `Authenticate` / `RegisterUser` (the connect
+flow) and `GetMyWorkflows` (for `/api/session`'s link flags).
 
 Bridged in `server.ts` but not called by the UI: `RemovePRComments`, `ListPlugins`.
 

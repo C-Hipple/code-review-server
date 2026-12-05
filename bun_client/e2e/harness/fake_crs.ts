@@ -49,6 +49,11 @@ import {
     type PRFixture,
     type ReviewJSON,
 } from '../fixtures/prs';
+import { buildFixtures as buildDemoFixtures, orgContent } from '../fixtures/demo';
+
+// CRS_E2E_FIXTURES=demo serves the README screenshots' data (e2e/screenshots.ts).
+const demo = process.env.CRS_E2E_FIXTURES === 'demo';
+const fixtures = demo ? buildDemoFixtures : buildFixtures;
 
 interface Request {
     method: string;
@@ -64,6 +69,51 @@ const DIAGRAM_SOURCE = `flowchart TD
     classDef added fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef changed fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef removed fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-dasharray: 5 5`;
+
+// Where in WIDGETS_DIFF each of DIAGRAM_SOURCE's nodes is, as the server
+// stores the model's answer: main's change runs from the line it removes to
+// the last it adds; greet is formatGreeting, from its head line 8 to 10.
+const DIAGRAM_SOURCES = {
+    main: [
+        {
+            path: 'src/main.ts',
+            start_side: 'LEFT',
+            start_line: 3,
+            end_side: 'RIGHT',
+            end_line: 4,
+            code: [
+                "-console.log('hello');",
+                "+const message = formatGreeting({ name: 'world', punctuation: '!' });",
+                '+console.log(message);',
+            ].join('\n'),
+        },
+    ],
+    greet: [
+        {
+            path: 'src/greet.ts',
+            start_side: 'RIGHT',
+            start_line: 8,
+            end_side: 'RIGHT',
+            end_line: 10,
+            code: [
+                ' export function formatGreeting(greeting: Greeting): string {',
+                '-    return `Hello, ${greeting.name}!`;',
+                '+    return `Hello, ${greeting.name}${greeting.punctuation}`;',
+                ' }',
+            ].join('\n'),
+        },
+    ],
+    punct: [
+        {
+            path: 'src/greet.ts',
+            start_side: 'RIGHT',
+            start_line: 5,
+            end_side: 'RIGHT',
+            end_line: 5,
+            code: '+    punctuation: string;',
+        },
+    ],
+};
 
 interface State {
     prs: PRFixture[];
@@ -90,12 +140,14 @@ interface State {
     nextReviewId: number;
     // AI features: whether comments-addressed is enabled, whether review-ease
     // is (the fixtures' ratings are served only while it is), whether
-    // change-diagram is and the Mermaid source it serves, the runs in flight
-    // and the results there are — both keyed by PR and feature.
+    // change-diagram is and the Mermaid source it serves, with where its
+    // nodes' code is, the runs in flight and the results there are — both
+    // keyed by PR and feature.
     aiEnabled: boolean;
     reviewEaseEnabled: boolean;
     diagramEnabled: boolean;
     diagramSource: string;
+    diagramSources: Record<string, unknown> | undefined;
     aiRuns: Set<string>;
     aiDone: Set<string>;
     // Background runs (plugin re-runs, AI runs) land on a timer, as the
@@ -109,8 +161,8 @@ interface State {
     // Heartbeats stop while this is set (E2E.SetHeartbeat), as if the server
     // had hung.
     heartbeatPaused: boolean;
-    // Review chats, by ID, and whether the Claude backend is available
-    // (E2E.SetChatAvailable).
+    // Review chats, by ID, whether the Claude backend is available
+    // (E2E.SetChatAvailable), and the agents offered (E2E.SetChatAgents).
     chats: Map<string, FakeChat>;
     nextChatId: number;
     nextChatMessageId: number;
@@ -125,6 +177,7 @@ interface State {
     linkAvailable: boolean;
     linkInterval: number;
     linkFlows: Map<string, LinkFlow>;
+    chatAgents: string[];
 }
 
 interface FakeChatMessage {
@@ -136,6 +189,17 @@ interface FakeChatMessage {
     tool_status?: string;
     attached?: string[];
     head_sha?: string;
+    images?: FakeChatImage[];
+}
+
+/** An image a message attached, as GetChat lists it (docs/protocol.md's ChatImage). */
+interface FakeChatImage {
+    file: string;
+    name?: string;
+    mime_type: string;
+    size: number;
+    /** The file on this machine, which the Emacs client shows. */
+    path: string;
 }
 
 interface FakeChat {
@@ -154,6 +218,7 @@ interface FakeChat {
     messages: FakeChatMessage[];
     draft: string;
     started_at?: string;
+    forked_from?: string;
     // Bumped by each turn and by StopChat, so a stopped turn's steps land nowhere.
     turn: number;
 }
@@ -192,7 +257,7 @@ function freshConfig(): Record<string, unknown> {
 
 function freshState(): State {
     return {
-        prs: buildFixtures(),
+        prs: fixtures(),
         localComments: new Map(),
         feedback: new Map(),
         calls: [],
@@ -206,8 +271,10 @@ function freshState(): State {
         nextReviewId: 800,
         aiEnabled: true,
         reviewEaseEnabled: true,
-        diagramEnabled: false,
+        // The README screenshots show the diagram; the specs turn it on.
+        diagramEnabled: demo,
         diagramSource: DIAGRAM_SOURCE,
+        diagramSources: DIAGRAM_SOURCES,
         aiRuns: new Set(),
         aiDone: new Set(),
         runsHeld: false,
@@ -222,6 +289,7 @@ function freshState(): State {
         linkAvailable: false,
         linkInterval: 1,
         linkFlows: new Map(),
+        chatAgents: ['claude'],
     };
 }
 
@@ -331,7 +399,7 @@ function payload(pr: PRFixture, session: Session) {
             head_ref: pr.headRef,
             state: pr.item.status === 'DONE' ? 'closed' : 'open',
             milestone: '',
-            labels: ['e2e'],
+            labels: pr.labels ?? ['e2e'],
             assignees: [],
             reviewers: [],
             requested_teams: [],
@@ -357,21 +425,64 @@ function payload(pr: PRFixture, session: Session) {
         reviews: pr.reviews,
         commits: [],
         feedback: state.feedback.get(ownKey(session, pr)) ?? '',
-        annotations: [],
+        annotations: pluginAnnotations(pr),
         images: [],
     };
 }
 
+// Every plugin result's annotations, by plugin in name order, as the server's
+// collectPluginAnnotations gathers them.
+function pluginAnnotations(pr: PRFixture) {
+    return Object.keys(pr.plugins)
+        .sort()
+        .flatMap(plugin => {
+            const result = pr.plugins[plugin] as { annotations?: object[] };
+            return (result.annotations ?? []).map(a => ({ ...a, plugin, source: 'plugin' }));
+        });
+}
+
 // --- Review chat --------------------------------------------------------------
 //
-// One backend, a stand-in for Claude Code. Each turn runs in the background as
-// the server's do: the reply is drafted, the agent reads pr.diff, then the
-// reply lands — each step announced with a Server.ChatChanged. A held run
-// (E2E.HoldRuns) stops short of the reply.
+// A stand-in for Claude Code, the default agent, and on request
+// (E2E.SetChatAgents) one for Hermes beside it. Each turn runs in the
+// background as the server's do: the reply is drafted, the agent reads
+// pr.diff, then the reply lands — each step announced with a
+// Server.ChatChanged. A held run (E2E.HoldRuns) stops short of the reply.
 
 const CHAT_HEAD_SHA = 'e2e-head-sha';
+const DEFAULT_CHAT_AGENT = 'claude';
 
-function chatBackend() {
+/** A chat agent as ListChatBackends lists it (docs/protocol.md's ChatBackend). */
+interface FakeChatAgent {
+    id: string;
+    name: string;
+    available: boolean;
+    reason?: string;
+    models: { id: string; name: string }[];
+    default_model: string;
+}
+
+function chatAgent(id: string): FakeChatAgent {
+    if (id === 'hermes') {
+        return {
+            id: 'hermes',
+            name: 'Hermes',
+            available: true,
+            models: [{ id: '', name: 'Default' }],
+            default_model: '',
+        };
+    }
+    return chatBackend();
+}
+
+/** The agent called id when it is offered and can run; else why not. */
+function offeredAgent(id: string): FakeChatAgent | string {
+    if (!state.chatAgents.includes(id)) return `there is no chat agent named "${id}"`;
+    const agent = chatAgent(id);
+    return agent.available ? agent : `${agent.name} isn't available: ${agent.reason}`;
+}
+
+function chatBackend(): FakeChatAgent {
     return {
         id: 'claude',
         name: 'Claude Code',
@@ -403,13 +514,25 @@ function chatMessage(fields: Omit<FakeChatMessage, 'id' | 'created_at'>): FakeCh
     return { id: state.nextChatMessageId++, created_at: new Date().toISOString(), ...fields };
 }
 
+/** What a list of chats shows of one's messages: the reviewer's turns, and the last reply. */
+function chatCounts(chat: FakeChat) {
+    const last = (role: string) => chat.messages.filter(m => m.role === role).at(-1)?.content;
+    return {
+        turns: chat.messages.filter(m => m.role === 'user').length,
+        preview: (last('assistant') ?? last('user') ?? '')
+            .replace(/\*\*|__|`/g, '')
+            .replace(/\s+/g, ' ')
+            .slice(0, 140),
+    };
+}
+
 function chatSummary(chat: FakeChat) {
     const { messages: _m, draft: _d, started_at: _s, turn: _t, ...summary } = chat;
-    return summary;
+    return { ...summary, ...chatCounts(chat) };
 }
 
 function chatPayload(chat: FakeChat) {
-    return { ...chat, turn: undefined, current_sha: CHAT_HEAD_SHA };
+    return { ...chat, ...chatCounts(chat), turn: undefined, current_sha: CHAT_HEAD_SHA };
 }
 
 function findChat(id: string): FakeChat {
@@ -418,13 +541,61 @@ function findChat(id: string): FakeChat {
     return chat;
 }
 
+// The images messages attach are written where the server would keep them,
+// a directory per chat, for the bridge to serve (GetChatImage names the file).
+const CHAT_IMAGES_DIR = `/tmp/crs-e2e/chat-images/${process.pid}`;
+const CHAT_IMAGE_TYPES: Array<[string, string, (b: Uint8Array) => boolean]> = [
+    ['image/png', 'png', b => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47],
+    ['image/jpeg', 'jpg', b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+    ['image/gif', 'gif', b => String.fromCharCode(...b.subarray(0, 4)) === 'GIF8'],
+    ['image/webp', 'webp', b => String.fromCharCode(...b.subarray(8, 12)) === 'WEBP'],
+];
+
+interface DecodedImage {
+    name: string;
+    bytes: Uint8Array;
+    mime: string;
+    ext: string;
+}
+
+/** A message's images as StartChat and SendChatMessage take them, or why the server would refuse them. */
+function decodeChatImages(images: unknown): DecodedImage[] | string {
+    const out: DecodedImage[] = [];
+    for (const [i, img] of (Array.isArray(images) ? images : []).entries()) {
+        const name = String(img?.Name ?? '');
+        const bytes = new Uint8Array(Buffer.from(String(img?.Data ?? ''), 'base64'));
+        const type = CHAT_IMAGE_TYPES.find(([, , test]) => test(bytes));
+        if (!type) return `${name || `Image ${i + 1}`} isn't a PNG, JPEG, GIF or WebP image`;
+        out.push({ name: name.split('/').pop() ?? '', bytes, mime: type[0], ext: type[1] });
+    }
+    return out;
+}
+
+function saveChatImages(chat: FakeChat, images: DecodedImage[]): FakeChatImage[] {
+    return images.map(img => {
+        const hash = new Bun.CryptoHasher('sha256').update(img.bytes).digest('hex').slice(0, 32);
+        const file = `images/${hash}.${img.ext}`;
+        mkdirSync(join(CHAT_IMAGES_DIR, chat.id, 'images'), { recursive: true });
+        writeFileSync(join(CHAT_IMAGES_DIR, chat.id, file), img.bytes);
+        return {
+            file,
+            ...(img.name ? { name: img.name } : {}),
+            mime_type: img.mime,
+            size: img.bytes.length,
+            path: join(CHAT_IMAGES_DIR, chat.id, file),
+        };
+    });
+}
+
 /** Stores the reviewer's message and answers it in the background. */
-function chatTurn(chat: FakeChat, message: string, attach: boolean) {
+function chatTurn(chat: FakeChat, message: string, attach: boolean, images: DecodedImage[] = []) {
+    const stored = saveChatImages(chat, images);
     chat.messages.push(
         chatMessage({
             role: 'user',
             content: message,
             ...(attach ? { attached: ['description', 'diff'], head_sha: CHAT_HEAD_SHA } : {}),
+            ...(stored.length > 0 ? { images: stored } : {}),
         })
     );
     chat.status = 'running';
@@ -445,8 +616,18 @@ function chatTurn(chat: FakeChat, message: string, attach: boolean) {
             () => {
                 if (!live()) return;
                 chat.draft = '';
+                const pr = state.prs.find(
+                    p =>
+                        p.item.owner === chat.owner &&
+                        p.item.repo === chat.repo &&
+                        p.item.number === chat.number
+                );
+                const seen = images.length > 0 ? ` (and ${images.length} image(s))` : '';
                 chat.messages.push(
-                    chatMessage({ role: 'assistant', content: `**Fake answer** to: ${message}` })
+                    chatMessage({
+                        role: 'assistant',
+                        content: pr?.chatReply ?? `**Fake answer** to: ${message}${seen}`,
+                    })
                 );
                 chat.status = 'idle';
                 chat.started_at = undefined;
@@ -499,7 +680,7 @@ const APPLIED_AI_FEATURES = [
     },
 ];
 
-// change-diagram: off unless a test turns it on (E2E.SetDiagram), so the
+// change-diagram: off unless a test turns it on (E2E.SetDiagram) or the demo fixtures are served, so the
 // other specs see only comments-addressed.
 const DIAGRAM_FEATURE = {
     id: 'change-diagram',
@@ -569,9 +750,11 @@ function reportFeatures() {
 // A feature's canned result, once its run has landed.
 function aiResult(pr: PRFixture, feature: string) {
     if (feature === DIAGRAM_FEATURE.id) {
+        const mermaid = pr.diagram ?? state.diagramSource;
+        const sources = pr.diagram ? pr.diagramSources : state.diagramSources;
         return {
-            body: '```mermaid\n' + state.diagramSource + '\n```\n',
-            report: { mermaid: state.diagramSource, diagram_type: 'flowchart' },
+            body: '```mermaid\n' + mermaid + '\n```\n',
+            report: { mermaid, diagram_type: 'flowchart', ...(sources && { sources }) },
             outstanding: null,
         };
     }
@@ -674,6 +857,7 @@ function startAIRun(pr: PRFixture, feature: string) {
 
 // Lines of a file in the fixture checkout, for GetHunkContext.
 function fileLines(pr: PRFixture, filename: string): string[] {
+    if (pr.files) return (pr.files[filename] ?? '').replace(/\n$/, '').split('\n');
     if (!pr.repoPath) return [];
     try {
         return readFileSync(join(pr.repoPath, filename), 'utf-8').replace(/\n$/, '').split('\n');
@@ -1304,7 +1488,8 @@ const handlers: Record<string, (args: any, peer: Peer) => unknown> = {
     // user's is too once a cycle has built it, and empty until then.
     'RPCHandler.GetAllReviews': (_args, peer) => ({
         okay: true,
-        content: '',
+        // The org-mode list the Emacs client shows; the demo's only.
+        content: demo ? orgContent(state.prs) : '',
         // Counted like the server does, from the PR's GitHub comments: local
         // drafts don't count until they are submitted.
         items:
@@ -1567,7 +1752,10 @@ const handlers: Record<string, (args: any, peer: Peer) => unknown> = {
         return { output: Object.fromEntries(features.map(f => [f.id, aiOutput(pr, f)])) };
     },
 
-    'RPCHandler.ListChatBackends': () => ({ backends: [chatBackend()] }),
+    'RPCHandler.ListChatBackends': () => ({
+        backends: state.chatAgents.map(chatAgent),
+        agent: DEFAULT_CHAT_AGENT,
+    }),
 
     'RPCHandler.ListChats': args => {
         const pr = findPR(args);
@@ -1585,19 +1773,24 @@ const handlers: Record<string, (args: any, peer: Peer) => unknown> = {
     'RPCHandler.StartChat': args => {
         const pr = findPR(args);
         const message = String(args.Message ?? '').trim();
-        if (!message) return { okay: false, message: 'the message is empty', chat: null };
-        if (!state.chatAvailable) {
-            return { okay: false, message: `Claude Code isn't available`, chat: null };
-        }
+        const images = decodeChatImages(args.Images);
+        if (typeof images === 'string') return { okay: false, message: images, chat: null };
+        if (!message && images.length === 0)
+            return { okay: false, message: 'the message is empty', chat: null };
+        // The agent asked for, else the config's default.
+        const agent = offeredAgent(String(args.Agent || DEFAULT_CHAT_AGENT));
+        if (typeof agent === 'string') return { okay: false, message: agent, chat: null };
         const now = new Date().toISOString();
         const chat: FakeChat = {
             id: `chat-${state.nextChatId++}`,
             owner: pr.item.owner,
             repo: pr.item.repo,
             number: pr.item.number,
-            backend: args.Backend || 'claude',
-            model: args.Model ?? '',
-            title: message.slice(0, 80),
+            backend: agent.id,
+            model: args.Model || agent.default_model,
+            title:
+                message.slice(0, 80) ||
+                (images.length === 1 ? 'An image' : `${images.length} images`),
             head_sha: CHAT_HEAD_SHA,
             cost_usd: 0,
             status: 'idle',
@@ -1608,14 +1801,17 @@ const handlers: Record<string, (args: any, peer: Peer) => unknown> = {
             turn: 0,
         };
         state.chats.set(chat.id, chat);
-        chatTurn(chat, message, true);
+        chatTurn(chat, message, true, images);
         return { okay: true, message: '', chat: chatPayload(chat) };
     },
 
     'RPCHandler.SendChatMessage': args => {
         const chat = findChat(args.ChatID);
         const message = String(args.Message ?? '').trim();
-        if (!message)
+        const images = decodeChatImages(args.Images);
+        if (typeof images === 'string')
+            return { okay: false, message: images, chat: chatPayload(chat) };
+        if (!message && images.length === 0)
             return { okay: false, message: 'the message is empty', chat: chatPayload(chat) };
         if (chat.status === 'running') {
             return {
@@ -1624,11 +1820,87 @@ const handlers: Record<string, (args: any, peer: Peer) => unknown> = {
                 chat: chatPayload(chat),
             };
         }
-        chatTurn(chat, message, false);
+        // A fork's first turn opens its conversation, attaching the PR.
+        const attach = !chat.head_sha;
+        if (attach) chat.head_sha = CHAT_HEAD_SHA;
+        chatTurn(chat, message, attach, images);
+        return { okay: true, message: '', chat: chatPayload(chat) };
+    },
+
+    'RPCHandler.ForkChat': args => {
+        const from = findChat(args.ChatID);
+        if (from.status === 'running') {
+            return {
+                okay: false,
+                message: 'the agent is still answering; wait for it, or stop it',
+                chat: null,
+            };
+        }
+        // The agent asked for, else the forked chat's while it can run, else the default.
+        const asked =
+            String(args.Agent ?? '') ||
+            (typeof offeredAgent(from.backend) === 'string' ? DEFAULT_CHAT_AGENT : from.backend);
+        const agent = offeredAgent(asked);
+        if (typeof agent === 'string') return { okay: false, message: agent, chat: null };
+        const fromName = chatAgent(from.backend).name;
+        const origin = agent.id === from.backend ? '' : `, a conversation with ${fromName}`;
+        const now = new Date().toISOString();
+        const chat: FakeChat = {
+            ...from,
+            id: `chat-${state.nextChatId++}`,
+            backend: agent.id,
+            model: args.Model || (agent.id === from.backend ? from.model : agent.default_model),
+            title: `Fork: ${from.title}`.slice(0, 80),
+            head_sha: '',
+            cost_usd: 0,
+            status: 'idle',
+            created_at: now,
+            updated_at: now,
+            forked_from: from.id,
+            messages: [
+                ...from.messages
+                    .filter(m => ['user', 'assistant', 'tool'].includes(m.role))
+                    .map(m => ({ ...m, id: state.nextChatMessageId++ })),
+                chatMessage({
+                    role: 'notice',
+                    content: `Forked from “${from.title}”${origin}. Your next message starts a new conversation with ${agent.name}, which gets the messages above and the PR's description and diff as they are then.`,
+                }),
+            ],
+            draft: '',
+            started_at: undefined,
+            turn: 0,
+        };
+        state.chats.set(chat.id, chat);
+        chatChanged(chat);
+        return { okay: true, message: '', chat: chatPayload(chat) };
+    },
+
+    'RPCHandler.RenameChat': args => {
+        const chat = findChat(args.ChatID);
+        const title = String(args.Title ?? '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 80);
+        if (!title) return { okay: false, message: 'the title is empty', chat: chatPayload(chat) };
+        chat.title = title;
+        chatChanged(chat);
         return { okay: true, message: '', chat: chatPayload(chat) };
     },
 
     'RPCHandler.GetChat': args => ({ chat: chatPayload(findChat(args.ChatID)) }),
+
+    'RPCHandler.GetChatImage': args => {
+        const chat = state.chats.get(String(args.ChatID));
+        const image = chat?.messages
+            .flatMap(m => m.images ?? [])
+            .find(img => img.file === args.File);
+        if (!chat || !image) return { okay: false, error: "that isn't one of the chat's images" };
+        return {
+            okay: true,
+            path: join(CHAT_IMAGES_DIR, chat.id, image.file),
+            content_type: image.mime_type,
+        };
+    },
 
     'RPCHandler.StopChat': args => {
         const chat = findChat(args.ChatID);
@@ -1867,16 +2139,26 @@ const handlers: Record<string, (args: any, peer: Peer) => unknown> = {
         return { okay: true };
     },
 
+    // Offer these chat agents ("claude", "hermes"), the default first.
+    'E2E.SetChatAgents': args => {
+        state.chatAgents = Array.isArray(args.ids) ? args.ids.map(String) : ['claude'];
+        return { okay: true };
+    },
+
     // Stop or resume heartbeats.
     'E2E.SetHeartbeat': args => {
         state.heartbeatPaused = !args.beating;
         return { okay: true };
     },
 
-    // Turn change-diagram on or off, optionally serving other Mermaid source.
+    // Turn change-diagram on or off, optionally serving other Mermaid source,
+    // whose nodes have no sources.
     'E2E.SetDiagram': args => {
         state.diagramEnabled = !!args.enabled;
-        if (typeof args.mermaid === 'string') state.diagramSource = args.mermaid;
+        if (typeof args.mermaid === 'string') {
+            state.diagramSource = args.mermaid;
+            state.diagramSources = undefined;
+        }
         return { okay: true };
     },
 

@@ -4,7 +4,11 @@ import (
 	"context"
 	"crs/chat"
 	"crs/database"
+	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -13,16 +17,27 @@ import (
 
 // stubChatBackend answers every turn with a fixed reply, after a read of the
 // diff, and records what it was asked. With hold set, a turn waits for a
-// value on it before answering.
+// value on it before answering. Its ID is "stub" unless id says another.
 type stubChatBackend struct {
+	id    string
 	mu    sync.Mutex
 	turns []chat.Turn
 	hold  chan struct{}
 }
 
-func (b *stubChatBackend) ID() string { return "stub" }
+func (b *stubChatBackend) ID() string {
+	if b.id != "" {
+		return b.id
+	}
+	return "stub"
+}
+
 func (b *stubChatBackend) Info() chat.BackendInfo {
-	return chat.BackendInfo{ID: "stub", Name: "Stub agent", Available: true,
+	name := "Stub agent"
+	if b.id != "" {
+		name = "Stub " + b.id
+	}
+	return chat.BackendInfo{ID: b.ID(), Name: name, Available: true,
 		Models: []chat.Model{{ID: "", Name: "Default"}, {ID: "big", Name: "Big"}}}
 }
 
@@ -50,11 +65,11 @@ func (b *stubChatBackend) recorded() []chat.Turn {
 	return append([]chat.Turn(nil), b.turns...)
 }
 
-// useChatBackend swaps the chat manager the RPCs use for one running backend
-// for the rest of the test.
-func useChatBackend(t *testing.T, b chat.Backend) {
+// useChatBackend swaps the chat manager the RPCs use for one running the
+// given backends, the first the default, for the rest of the test.
+func useChatBackend(t *testing.T, b ...chat.Backend) {
 	t.Helper()
-	m := newChatManager(b)
+	m := newChatManager(chat.Fixed(b))
 	m.OnChange = notifyChatChanged
 	orig := chatManager
 	chatManager = m
@@ -105,8 +120,9 @@ func TestChatRPCs(t *testing.T) {
 	if err := h.ListChatBackends(&ListChatBackendsArgs{}, &backends); err != nil {
 		t.Fatal(err)
 	}
-	if len(backends.Backends) != 1 || backends.Backends[0].ID != "stub" || len(backends.Backends[0].Models) != 2 {
-		t.Fatalf("backends = %+v", backends.Backends)
+	if len(backends.Backends) != 1 || backends.Backends[0].ID != "stub" || len(backends.Backends[0].Models) != 2 ||
+		backends.Agent != "stub" {
+		t.Fatalf("backends = %+v", backends)
 	}
 
 	var started ChatReply
@@ -259,4 +275,254 @@ func TestChatMessageJSONReadsTheMeta(t *testing.T) {
 
 func databaseMessage(meta string) database.ChatMessage {
 	return database.ChatMessage{ID: 1, Role: chat.RoleUser, Content: "x", Meta: meta}
+}
+
+func TestChatSessionRPCs(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	backend := &stubChatBackend{}
+	useChatBackend(t, backend)
+	out := subscribedNotifier(t)
+	h := &RPCHandler{}
+
+	var started ChatReply
+	if err := h.StartChat(&StartChatArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber, Model: "big",
+		Message: "What does the new field do?"}, &started); err != nil || !started.Okay {
+		t.Fatalf("StartChat = %+v, %v", started, err)
+	}
+	first := started.Chat.ID
+	untilIdle(t, out, first)
+
+	var list ListChatsReply
+	if err := h.ListChats(&ListChatsArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber}, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Chats) != 1 || list.Chats[0].Turns != 1 || list.Chats[0].Preview != "It adds a punctuation field." ||
+		list.Chats[0].ForkedFrom != "" {
+		t.Errorf("ListChats = %+v", list.Chats)
+	}
+
+	// A fork is a new session carrying the conversation; nothing runs yet.
+	var forked ChatReply
+	if err := h.ForkChat(&ForkChatArgs{ChatID: first}, &forked); err != nil || !forked.Okay || forked.Chat == nil {
+		t.Fatalf("ForkChat = %+v, %v", forked, err)
+	}
+	fork := forked.Chat
+	if fork.ID == first || fork.ForkedFrom != first || fork.Model != "big" || fork.Status != chat.StatusIdle ||
+		fork.HeadSHA != "" || fork.Turns != 1 || fork.Title != "Fork: What does the new field do?" {
+		t.Errorf("the fork = %+v", fork.ChatSummary)
+	}
+	if n := len(fork.Messages); n != 4 || fork.Messages[3].Role != chat.RoleNotice {
+		t.Errorf("the fork's messages = %+v", fork.Messages)
+	}
+	if got := chatChange(t, out); got != (ChatChanged{Owner: aiOwner, Repo: aiRepo, Number: aiNumber, ChatID: fork.ID, Status: chat.StatusIdle}) {
+		t.Errorf("the fork's announcement = %+v", got)
+	}
+
+	var sent ChatReply
+	if err := h.SendChatMessage(&SendChatMessageArgs{ChatID: fork.ID, Message: "And with no default?"}, &sent); err != nil || !sent.Okay {
+		t.Fatalf("SendChatMessage to the fork = %+v, %v", sent, err)
+	}
+	untilIdle(t, out, fork.ID)
+	turns := backend.recorded()
+	last := turns[len(turns)-1]
+	if last.Resume || last.SessionID == turns[0].SessionID ||
+		!strings.Contains(last.Prompt, "**Reviewer:** What does the new field do?") ||
+		!strings.Contains(last.Prompt, "And with no default?") || !strings.Contains(last.Prompt, "## Diff") {
+		t.Errorf("the fork's first turn should open a conversation carrying the old one: %+v", last)
+	}
+	var got GetChatReply
+	if err := h.GetChat(&GetChatArgs{ChatID: fork.ID}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Chat.HeadSHA != "sha-1" || got.Chat.CurrentSHA != "sha-1" {
+		t.Errorf("the fork attached the PR at %q (now %q)", got.Chat.HeadSHA, got.Chat.CurrentSHA)
+	}
+
+	// Renaming retitles it, and says so; an empty title is refused.
+	var renamed ChatReply
+	if err := h.RenameChat(&RenameChatArgs{ChatID: first, Title: " The new field "}, &renamed); err != nil || !renamed.Okay ||
+		renamed.Chat.Title != "The new field" {
+		t.Fatalf("RenameChat = %+v, %v", renamed, err)
+	}
+	if got := chatChange(t, out); got.ChatID != first || got.Status != chat.StatusIdle {
+		t.Errorf("the rename's announcement = %+v", got)
+	}
+	var empty ChatReply
+	if err := h.RenameChat(&RenameChatArgs{ChatID: first, Title: "  "}, &empty); err != nil || empty.Okay ||
+		empty.Message == "" || empty.Chat.Title != "The new field" {
+		t.Errorf("an empty title = %+v, %v", empty, err)
+	}
+
+	if err := h.ListChats(&ListChatsArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber}, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Chats) != 2 || list.Chats[0].ID != fork.ID || list.Chats[0].Turns != 2 || list.Chats[1].Title != "The new field" {
+		t.Errorf("ListChats after the fork = %+v", list.Chats)
+	}
+
+	for _, err := range []error{
+		h.ForkChat(&ForkChatArgs{ChatID: "nope"}, &ChatReply{}),
+		h.RenameChat(&RenameChatArgs{ChatID: "nope", Title: "x"}, &ChatReply{}),
+	} {
+		if err == nil || !strings.Contains(err.Error(), `there is no chat "nope"`) {
+			t.Errorf("a missing chat = %v", err)
+		}
+	}
+}
+
+func TestChatRPCsTalkToTheAgentAskedFor(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	stub, other := &stubChatBackend{}, &stubChatBackend{id: "other"}
+	useChatBackend(t, stub, other)
+	out := subscribedNotifier(t)
+	h := &RPCHandler{}
+
+	var backends ListChatBackendsReply
+	if err := h.ListChatBackends(&ListChatBackendsArgs{}, &backends); err != nil {
+		t.Fatal(err)
+	}
+	if len(backends.Backends) != 2 || backends.Agent != "stub" {
+		t.Fatalf("backends = %+v", backends)
+	}
+
+	var started ChatReply
+	if err := h.StartChat(&StartChatArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber, Agent: "other",
+		Message: "What does the new field do?"}, &started); err != nil || !started.Okay {
+		t.Fatalf("StartChat = %+v, %v", started, err)
+	}
+	if started.Chat.Backend != "other" {
+		t.Errorf("a chat asking for other talks to %q", started.Chat.Backend)
+	}
+	untilIdle(t, out, started.Chat.ID)
+	if len(stub.recorded()) != 0 || len(other.recorded()) != 1 {
+		t.Errorf("turns: stub %d, other %d", len(stub.recorded()), len(other.recorded()))
+	}
+
+	// A fork can carry the conversation back to the default agent.
+	var forked ChatReply
+	if err := h.ForkChat(&ForkChatArgs{ChatID: started.Chat.ID, Agent: "stub", Model: "big"}, &forked); err != nil || !forked.Okay {
+		t.Fatalf("ForkChat = %+v, %v", forked, err)
+	}
+	if forked.Chat.Backend != "stub" || forked.Chat.Model != "big" ||
+		!strings.Contains(forked.Chat.Messages[len(forked.Chat.Messages)-1].Content, "a conversation with Stub other") {
+		t.Errorf("the fork = %+v", forked.Chat)
+	}
+	untilIdle(t, out, forked.Chat.ID)
+	var sent ChatReply
+	if err := h.SendChatMessage(&SendChatMessageArgs{ChatID: forked.Chat.ID, Message: "Again?"}, &sent); err != nil || !sent.Okay {
+		t.Fatalf("SendChatMessage = %+v, %v", sent, err)
+	}
+	untilIdle(t, out, forked.Chat.ID)
+	if turns := stub.recorded(); len(turns) != 1 || turns[0].Resume ||
+		!strings.Contains(turns[0].Prompt, "**Reviewer:** What does the new field do?") {
+		t.Errorf("the default agent's first turn should carry the conversation: %+v", turns)
+	}
+
+	// An agent the server doesn't have is refused, and makes no chat.
+	var refused ChatReply
+	if err := h.StartChat(&StartChatArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber, Agent: "codex", Message: "hi"}, &refused); err != nil {
+		t.Fatal(err)
+	}
+	if refused.Okay || refused.Chat != nil || !strings.Contains(refused.Message, `"codex"`) {
+		t.Errorf("StartChat with an unknown agent = %+v", refused)
+	}
+	var refusedFork ChatReply
+	if err := h.ForkChat(&ForkChatArgs{ChatID: started.Chat.ID, Agent: "codex"}, &refusedFork); err != nil {
+		t.Fatal(err)
+	}
+	if refusedFork.Okay || !strings.Contains(refusedFork.Message, `"codex"`) {
+		t.Errorf("ForkChat to an unknown agent = %+v", refusedFork)
+	}
+	var list ListChatsReply
+	if err := h.ListChats(&ListChatsArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber}, &list); err != nil || len(list.Chats) != 2 {
+		t.Errorf("ListChats = %+v, %v", list.Chats, err)
+	}
+}
+
+func TestChatPreviewIsOneShortLine(t *testing.T) {
+	if got := chatPreview("  It adds\n\na field.  "); got != "It adds a field." {
+		t.Errorf("chatPreview = %q", got)
+	}
+	if got := chatPreview("## Short answer\n\nIt adds a **punctuation** field:\n\n```ts\nconst x = 1;\n```\n\n- see `greet.ts`\n> quoted"); got != "Short answer It adds a punctuation field: const x = 1; see greet.ts quoted" {
+		t.Errorf("chatPreview of Markdown = %q", got)
+	}
+	if got := chatPreview("#123 fixed it"); got != "#123 fixed it" {
+		t.Errorf("a # that isn't a heading's stays: %q", got)
+	}
+	long := chatPreview(strings.Repeat("word ", 100))
+	if n := len([]rune(long)); n != maxChatPreview || !strings.HasSuffix(long, "…") {
+		t.Errorf("a long preview is cut to %d characters: %d %q", maxChatPreview, n, long)
+	}
+}
+
+func TestChatRPCsCarryImages(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	backend := &stubChatBackend{}
+	useChatBackend(t, backend)
+	// The chats kept somewhere other than $CRS_HOME/chats: the paths GetChat
+	// gives are where the manager keeps them.
+	chatsRoot := t.TempDir()
+	chatManager.Dir = func() (string, error) { return chatsRoot, nil }
+	out := subscribedNotifier(t)
+	h := &RPCHandler{}
+
+	png := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), make([]byte, 40)...)
+	// As a client sends it: the image's bytes in base64.
+	var args StartChatArgs
+	raw := `{"Owner":"` + aiOwner + `","Repo":"` + aiRepo + `","Number":` + strconv.Itoa(aiNumber) +
+		`,"Message":"Why is this red?","Images":[{"Name":"shot.png","Data":"` + base64.StdEncoding.EncodeToString(png) + `"}]}`
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		t.Fatal(err)
+	}
+	var started ChatReply
+	if err := h.StartChat(&args, &started); err != nil || !started.Okay {
+		t.Fatalf("StartChat = %+v, %v", started, err)
+	}
+	untilIdle(t, out, started.Chat.ID)
+
+	var got GetChatReply
+	if err := h.GetChat(&GetChatArgs{ChatID: started.Chat.ID}, &got); err != nil {
+		t.Fatal(err)
+	}
+	images := got.Chat.Messages[0].Images
+	if len(images) != 1 || images[0].Name != "shot.png" || images[0].MIMEType != "image/png" || images[0].Size != int64(len(png)) ||
+		!strings.HasPrefix(images[0].File, "images/") {
+		t.Fatalf("the message's images = %+v", images)
+	}
+	if data, err := os.ReadFile(images[0].Path); err != nil || string(data) != string(png) {
+		t.Errorf("the image's path should hold it: %v", err)
+	}
+	if want := filepath.Join(chatsRoot, started.Chat.ID, filepath.FromSlash(images[0].File)); images[0].Path != want {
+		t.Errorf("the image's path = %q, want %q, in the manager's directory", images[0].Path, want)
+	}
+	turns := backend.recorded()
+	if len(turns) != 1 || len(turns[0].Images) != 1 || turns[0].Images[0].Path != images[0].Path ||
+		!strings.Contains(turns[0].Prompt, images[0].File) {
+		t.Errorf("the agent's turn should attach the image and say where it is: %+v", turns)
+	}
+
+	var image GetChatImageReply
+	if err := h.GetChatImage(&GetChatImageArgs{ChatID: started.Chat.ID, File: images[0].File}, &image); err != nil ||
+		!image.Okay || image.Path != images[0].Path || image.ContentType != "image/png" {
+		t.Errorf("GetChatImage = %+v, %v", image, err)
+	}
+	for _, bad := range []GetChatImageArgs{{ChatID: started.Chat.ID, File: "../../config.toml"}, {ChatID: "nope", File: images[0].File}} {
+		image = GetChatImageReply{}
+		if err := h.GetChatImage(&bad, &image); err != nil || image.Okay || image.Error == "" || image.Path != "" {
+			t.Errorf("GetChatImage(%+v) = %+v, %v", bad, image, err)
+		}
+	}
+
+	// A message whose image the server can't take is refused, the chat as it was.
+	var sent ChatReply
+	if err := h.SendChatMessage(&SendChatMessageArgs{ChatID: started.Chat.ID, Message: "And this?",
+		Images: []ChatImageArg{{Name: "notes.txt", Data: []byte("plain text")}}}, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Okay || !strings.Contains(sent.Message, "notes.txt isn't a PNG") || len(sent.Chat.Messages) != len(got.Chat.Messages) {
+		t.Errorf("SendChatMessage with a text file = %+v", sent)
+	}
 }

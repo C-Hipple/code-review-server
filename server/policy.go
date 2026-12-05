@@ -102,7 +102,10 @@ var methodPolicy = map[string]access{
 	"StartChat":        accessUser,
 	"SendChatMessage":  accessUser,
 	"GetChat":          accessUser,
+	"GetChatImage":     accessUser, // a path on the server, which only a bridge on this machine can open
 	"StopChat":         accessUser,
+	"ForkChat":         accessUser, // runs nothing; the fork's next message runs like SendChatMessage
+	"RenameChat":       accessUser,
 	"DeleteChat":       accessUser,
 
 	// The server itself: its configuration, which holds plugin commands and

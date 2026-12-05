@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func testGeminiClient(srv *httptest.Server) *GeminiClient {
@@ -42,6 +44,10 @@ func TestGeminiGenerate(t *testing.T) {
 		if got := r.URL.Path; got != "/models/test-model:generateContent" {
 			t.Errorf("unexpected path %q", got)
 		}
+		// The key goes in a header, out of the URL an error would quote.
+		if r.Header.Get("x-goog-api-key") != "test-key" || r.URL.RawQuery != "" {
+			t.Errorf("request carried the key wrongly: %s %v", r.URL, r.Header)
+		}
 		w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"REVIEW_EASE: easy\nmain.go\n"}]}}]}`))
 	}))
 	defer srv.Close()
@@ -63,6 +69,23 @@ func TestGeminiGenerateHTTPStatus(t *testing.T) {
 
 	_, err := testGeminiClient(srv).Generate("prompt")
 	wantCallError(t, err, StageHTTPStatus)
+}
+
+func TestGeminiRequestErrorLeavesTheKeyOut(t *testing.T) {
+	// A request that fails on the way out — here a timeout — quotes its URL,
+	// and the error is stored as the run's result and written to the call log.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+	}))
+	defer srv.Close()
+	c := testGeminiClient(srv)
+	c.http = &http.Client{Timeout: 20 * time.Millisecond}
+
+	_, err := c.Generate("prompt")
+	wantCallError(t, err, StageRequest)
+	if strings.Contains(err.Error(), "test-key") {
+		t.Errorf("the error quotes the key: %v", err)
+	}
 }
 
 func TestGeminiGenerateDecodeError(t *testing.T) {

@@ -3,6 +3,7 @@ package config
 import (
 	"crs/subprocess"
 	"fmt"
+	"maps"
 	"net"
 	"path/filepath"
 	"regexp"
@@ -87,6 +88,8 @@ func Validate(cfg *Config) []ValidationError {
 	problems = append(problems, validatePlugins(cfg)...)
 	problems = append(problems, validateGitHubAPI(cfg)...)
 	problems = append(problems, validateWebhooks(cfg)...)
+	problems = append(problems, validateChat(cfg)...)
+	problems = append(problems, validateForges(cfg)...)
 	return append(problems, validateAI(cfg)...)
 }
 
@@ -187,6 +190,74 @@ func validateWorkflowEntries(cfg *Config, raws []RawWorkflow) []ValidationError 
 		problems = append(problems, validateAlwaysRunPlugins(cfg, i, wf)...)
 	}
 	return problems
+}
+
+// validateChat checks the [Chat] table: that Agent names an agent the config
+// defines, and that each [Chat.Agents] table can be run. A chat agent that
+// can't run only says so when a chat starts, which is why it is worth
+// catching here.
+func validateChat(cfg *Config) []ValidationError {
+	var problems []ValidationError
+	agent := cfg.ChatAgent()
+	if !IsBuiltinChatAgent(agent) {
+		if _, ok := cfg.Chat.Agents[agent]; !ok {
+			problems = append(problems, rootError("Chat.Agent",
+				"there is no agent %q: define it in %s, or use %q for Claude Code or %q for Antigravity",
+				agent, ChatTable(agent), ChatBackendClaude, ChatBackendAntigravity))
+		}
+	}
+	for _, b := range []struct {
+		field, protocol, name string
+		settings              ChatBackendSettings
+	}{
+		{"Chat.Claude", ChatProtocolClaudeCode, "Claude Code", cfg.Chat.Claude},
+		{"Chat.Antigravity", ChatProtocolAntigravity, "Antigravity", cfg.Chat.Antigravity},
+	} {
+		if p := strings.TrimSpace(b.settings.Protocol); p != "" && p != b.protocol {
+			problems = append(problems, rootError(b.field+".Protocol",
+				"[%s] is always %s; run another agent from a [Chat.Agents.<id>] table", b.field, b.name))
+		}
+		problems = append(problems, validateChatCommand(b.field+".Command", b.settings.Command)...)
+	}
+	for _, id := range slices.Sorted(maps.Keys(cfg.Chat.Agents)) {
+		field := func(name string) string { return "Chat.Agents." + tomlKey(id) + "." + name }
+		if strings.TrimSpace(id) == "" {
+			problems = append(problems, rootError("Chat.Agents", "an agent's ID can't be empty"))
+			continue
+		}
+		if IsBuiltinChatAgent(id) {
+			problems = append(problems, rootError("Chat.Agents."+id,
+				"%q is a built-in agent: configure it in %s, or give this one another ID", id, ChatTable(id)))
+			continue
+		}
+		s := cfg.ChatBackend(id)
+		if !slices.Contains(ChatProtocols, s.Protocol) {
+			problems = append(problems, rootError(field("Protocol"),
+				"unknown protocol %q (expected one of: %s)", s.Protocol, strings.Join(ChatProtocols, ", ")))
+			continue
+		}
+		if strings.TrimSpace(s.Command) == "" && s.Protocol == ChatProtocolACP {
+			problems = append(problems, rootError(field("Command"),
+				"is required: the command that starts the agent speaking ACP on stdio, e.g. \"gemini --experimental-acp\""))
+			continue
+		}
+		problems = append(problems, validateChatCommand(field("Command"), s.Command)...)
+	}
+	return problems
+}
+
+// validateChatCommand checks a chat agent's Command, when it has one, splits
+// into a program and its arguments.
+func validateChatCommand(field, command string) []ValidationError {
+	if strings.TrimSpace(command) == "" {
+		return nil
+	}
+	if argv, err := subprocess.SplitCommand(command); err != nil {
+		return []ValidationError{rootError(field, "%v", err)}
+	} else if len(argv) == 0 {
+		return []ValidationError{rootError(field, "names no program")}
+	}
+	return nil
 }
 
 // validateWebhooks checks the [Webhooks] table. A table that asks for webhooks

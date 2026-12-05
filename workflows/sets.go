@@ -23,6 +23,7 @@ package workflows
 import (
 	"crs/config"
 	"crs/database"
+	"crs/forge"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -36,8 +37,14 @@ import (
 // decode or build is skipped with a log, as MatchWorkflows skips a bad config
 // workflow; when the users cannot be loaded at all, the set is the config's
 // alone.
+//
+// The forge each repository the set lists is on is recorded once every
+// dashboard is built (forge.SetListedRepos replaces what it held), so one
+// dashboard's build doesn't forget the repositories another lists.
 func RunSet(cfg config.Config, now time.Time) []Workflow {
-	run := buildDashboard(cfg.RawWorkflows, cfg.Repos, cfg.JiraDomain, cfg.SectionPriority)
+	listed := map[string]string{}
+	defer forge.SetListedRepos(listed)
+	run := buildDashboard(cfg.RawWorkflows, cfg.Repos, cfg.JiraDomain, cfg.SectionPriority, listed)
 
 	dashboards, err := loadUserDashboards(cfg.DB)
 	if err != nil {
@@ -55,15 +62,16 @@ func RunSet(cfg config.Config, now time.Time) []Workflow {
 		if len(d.user.Repos) > 0 {
 			repos = d.user.Repos
 		}
-		run = append(run, buildDashboard(d.runnable(), repos, cfg.JiraDomain, d.user.SectionPriority)...)
+		run = append(run, buildDashboard(d.runnable(), repos, cfg.JiraDomain, d.user.SectionPriority, listed)...)
 	}
 	return run
 }
 
 // buildDashboard builds one dashboard's workflows. repos is the fallback for a
-// workflow that names none, and sectionPriority where each section sorts.
-func buildDashboard(raws []config.RawWorkflow, repos []string, jiraDomain string, sectionPriority map[string]int) []Workflow {
-	built := MatchWorkflows(raws, &repos, jiraDomain)
+// workflow that names none, and sectionPriority where each section sorts; the
+// forge each repository they list is on is added to listed.
+func buildDashboard(raws []config.RawWorkflow, repos []string, jiraDomain string, sectionPriority map[string]int, listed map[string]string) []Workflow {
+	built := buildWorkflows(raws, &repos, jiraDomain, listed)
 	for i, wf := range built {
 		built[i] = withSectionPriority(wf, sectionPriority[wf.GetOrgSectionName()])
 	}

@@ -5,6 +5,7 @@ import (
 	"crs/ai"
 	"crs/config"
 	"crs/database"
+	"crs/forge"
 	"crs/git_tools"
 	"crs/org"
 	"crs/utils"
@@ -247,7 +248,7 @@ type ReviewItem struct {
 	RequiredTeams []git_tools.TeamReviewStatus `json:"required_teams"`
 	// CommentCount is how many comments the PR has: conversation comments and
 	// review comments on the code together, the number GitHub's pull request
-	// list shows, less the ones the review view hides (see filterComments).
+	// list shows.
 	// Read from the PRComments cache the workflow layer fills, so it is 0 until
 	// a cycle has fetched the PR's comments.
 	CommentCount int `json:"comment_count"`
@@ -362,9 +363,9 @@ func (r *OrgRenderer) requiredTeams(owner, repo string, number int) []git_tools.
 }
 
 // commentCount totals a PR's cached comments for its row on the review list,
-// skipping the authors the review view also hides (hiddenCommentAuthor). Like
-// requiredTeams it never fails a render: an unreadable cache entry just leaves
-// the row without a count.
+// every author's alike, as the review view shows them all. Like requiredTeams
+// it never fails a render: an unreadable cache entry just leaves the row
+// without a count.
 func (r *OrgRenderer) commentCount(owner, repo string, number int) int {
 	counts, err := r.db.GetPRCommentCountsByAuthor(owner, repo, number)
 	if err != nil {
@@ -372,10 +373,8 @@ func (r *OrgRenderer) commentCount(owner, repo string, number int) int {
 		return 0
 	}
 	total := 0
-	for login, count := range counts {
-		if !hiddenCommentAuthor(login) {
-			total += count
-		}
+	for _, count := range counts {
+		total += count
 	}
 	return total
 }
@@ -1139,12 +1138,12 @@ func writeCacheMissLog(state cacheMissState) {
 }
 
 // GetPRDetails returns everything a review of the PR shows, from the DB caches
-// where they hold it and from GitHub where they don't. Everything in it is
-// shared by every user but the drafts merged into Comments, which are viewer's
-// own: "" for the server's, which is also what callers serving no one in
-// particular (the post-update hooks, the AI features) pass.
+// where they hold it and from the PR's forge where they don't. Everything in
+// it is shared by every user but the drafts merged into Comments, which are
+// viewer's own: "" for the server's, which is also what callers serving no one
+// in particular (the post-update hooks, the AI features) pass.
 func GetPRDetails(viewer, owner, repo string, number int, skipCache bool) (*PRDetails, error) {
-	client := git_tools.GetGithubClient()
+	remote := forge.ForRepo(owner, repo)
 	ctx := context.Background()
 
 	// Probe all caches upfront to record hit/miss state for the log.
@@ -1202,7 +1201,7 @@ func GetPRDetails(viewer, owner, repo string, number int, skipCache bool) (*PRDe
 	// 2. Fetch fresh PR details from GitHub if needed
 	if needsFreshFetch {
 		missState.missedFields = append(missState.missedFields, "metadata")
-		pr, _, err := client.PullRequests.Get(ctx, owner, repo, number)
+		pr, err := remote.GetPR(ctx, owner, repo, number)
 		if err != nil {
 			// If we have cached data, return that instead of failing
 			if metadata.Number != 0 {
@@ -1391,7 +1390,7 @@ func GetPRDetails(viewer, owner, repo string, number int, skipCache bool) (*PRDe
 	}
 	if diff == "" {
 		missState.missedFields = append(missState.missedFields, "diff")
-		d, _, err := client.PullRequests.GetRaw(ctx, owner, repo, number, github.RawOptions{Type: github.Diff})
+		d, err := remote.Diff(ctx, owner, repo, number)
 		if err != nil {
 			slog.Error("Error getting PR diff", "pr", number, "repo", repo, "error", err)
 		} else {
@@ -1424,13 +1423,13 @@ func GetPRDetails(viewer, owner, repo string, number int, skipCache bool) (*PRDe
 	if githubComments == nil {
 		missState.missedFields = append(missState.missedFields, "comments")
 		var err error
-		githubComments, err = git_tools.ListAllPRComments(ctx, client, owner, repo, number)
+		githubComments, err = remote.ReviewComments(ctx, owner, repo, number)
 		if err != nil {
 			slog.Error("Error fetching PR review comments", "pr", number, "repo", repo, "error", err)
 		}
 		reviewCommentsErr := err
 
-		issueComments, err := git_tools.ListAllIssueComments(ctx, client, owner, repo, number)
+		issueComments, err := remote.IssueComments(ctx, owner, repo, number)
 		if err != nil {
 			slog.Error("Error fetching PR issue comments", "pr", number, "repo", repo, "error", err)
 		}
@@ -1455,7 +1454,6 @@ func GetPRDetails(viewer, owner, repo string, number int, skipCache bool) (*PRDe
 	}
 
 	comments := convertToPRComments(githubComments)
-	comments = filterComments(comments)
 
 	localComments, err := config.C().DB.GetLocalCommentsForPR(viewer, owner, repo, number)
 	if err != nil {
@@ -1498,7 +1496,7 @@ func GetPRDetails(viewer, owner, repo string, number int, skipCache bool) (*PRDe
 	}
 	if commits == nil {
 		missState.missedFields = append(missState.missedFields, "commits")
-		ghCommits, err := git_tools.ListAllPRCommits(ctx, client, owner, repo, number)
+		ghCommits, err := remote.Commits(ctx, owner, repo, number)
 		if err != nil {
 			slog.Error("Error fetching commits", "error", err)
 		} else {
@@ -1801,7 +1799,7 @@ func GetFullPRResponse(viewer, owner, repo string, number int, skipCache bool, d
 	// We effectively want to run `processPRDiffWithComments` but utilizing the data we already have.
 	// But `processPRDiffWithComments` is designed to fetch.
 
-	// Let's see: `processPRDiffWithComments(client, owner, repo, number, diff, parsedDiff, skipCache, latestSha)`
+	// Let's see: `processPRDiffWithComments(remote, owner, repo, number, diff, parsedDiff, skipCache, latestSha)`
 	// It checks DB or fetches.
 
 	// Since we already HAVE the comments in `details.Comments`, we should use them.
@@ -1928,7 +1926,7 @@ func (c *JSONPRComment) GetHTMLURL() string      { return c.HTMLURL }
 // GetPRDiffWithInlineComments formats the PR's diff with its comments, and
 // viewer's drafts, inline.
 func GetPRDiffWithInlineComments(viewer, owner, repo string, number int, skipCache bool, pr *github.PullRequest) (string, int) {
-	client := git_tools.GetGithubClient()
+	remote := forge.ForRepo(owner, repo)
 
 	// Check database first - skip API call if cached
 	if !skipCache {
@@ -1944,7 +1942,7 @@ func GetPRDiffWithInlineComments(viewer, owner, repo string, number int, skipCac
 				// Continue to fetch from API
 			} else {
 				// Process cached diff with comments
-				return processPRDiffWithComments(client, viewer, owner, repo, number, cachedBody, parsedDiff, skipCache, cachedSha)
+				return processPRDiffWithComments(remote, viewer, owner, repo, number, cachedBody, parsedDiff, skipCache, cachedSha)
 			}
 		}
 	}
@@ -1956,13 +1954,13 @@ func GetPRDiffWithInlineComments(viewer, owner, repo string, number int, skipCac
 		latestSha = *pr.Head.SHA
 	} else {
 		// If no PR provided, fetch briefly
-		p, _, err := client.PullRequests.Get(context.Background(), owner, repo, number)
+		p, err := remote.GetPR(context.Background(), owner, repo, number)
 		if err == nil && p.Head != nil && p.Head.SHA != nil {
 			latestSha = *p.Head.SHA
 		}
 	}
 
-	diff, _, err := client.PullRequests.GetRaw(context.Background(), owner, repo, number, github.RawOptions{Type: github.Diff})
+	diff, err := remote.Diff(context.Background(), owner, repo, number)
 	if err != nil {
 		slog.Error("Error getting PR diff", "pr", number, "repo", repo, "error", err)
 		return "", 0
@@ -1977,10 +1975,10 @@ func GetPRDiffWithInlineComments(viewer, owner, repo string, number int, skipCac
 	}
 
 	// Store the result in the database (with latest_sha for future feature)
-	return processPRDiffWithComments(client, viewer, owner, repo, number, diff, parsedDiff, skipCache, latestSha)
+	return processPRDiffWithComments(remote, viewer, owner, repo, number, diff, parsedDiff, skipCache, latestSha)
 }
 
-func processPRDiffWithComments(client *github.Client, viewer, owner, repo string, number int, diff string, parsedDiff *utils.Diff, skipCache bool, latestSha string) (string, int) {
+func processPRDiffWithComments(remote forge.Forge, viewer, owner, repo string, number int, diff string, parsedDiff *utils.Diff, skipCache bool, latestSha string) (string, int) {
 	var githubComments []*github.PullRequestComment
 	var comments []PRComment
 
@@ -1998,7 +1996,6 @@ func processPRDiffWithComments(client *github.Client, viewer, owner, repo string
 			} else {
 				// Convert to PRComment interface
 				comments = convertToPRComments(githubComments)
-				comments = filterComments(comments)
 				// Continue with processing cached comments
 			}
 		}
@@ -2007,7 +2004,7 @@ func processPRDiffWithComments(client *github.Client, viewer, owner, repo string
 	// Not in cache or error occurred, fetch from API
 	if comments == nil {
 		var apiErr error
-		githubComments, apiErr = git_tools.ListAllPRComments(context.Background(), client, owner, repo, number)
+		githubComments, apiErr = remote.ReviewComments(context.Background(), owner, repo, number)
 		if apiErr != nil {
 			slog.Error("Error getting Comments", "pr", number, "repo", repo, "error", apiErr)
 			return diff, 0
@@ -2026,7 +2023,6 @@ func processPRDiffWithComments(client *github.Client, viewer, owner, repo string
 
 		// Convert to PRComment interface
 		comments = convertToPRComments(githubComments)
-		comments = filterComments(comments)
 	}
 
 	// Fetch the viewer's LocalComments for this specific PR and add them to the comments list
@@ -2569,26 +2565,8 @@ func reviewCommentHeadLines(rawComments string) map[string]int {
 	return lines
 }
 
-func filterComments(comments []PRComment) []PRComment {
-	output := []PRComment{}
-	for _, comment := range comments {
-		if hiddenCommentAuthor(comment.GetLogin()) {
-			continue
-		}
-		output = append(output, comment)
-	}
-	return output
-}
-
-// hiddenCommentAuthor reports whether the review leaves out this login's
-// comments. The review list's comment counts skip the same authors.
-func hiddenCommentAuthor(login string) bool {
-	// I don't care about the lint warning stuff
-	return strings.Contains(login, "advanced")
-}
-
 func GetRequestedReviewers(owner, repo string, number int, skipCache bool) (*github.Reviewers, error) {
-	client := git_tools.GetGithubClient()
+	remote := forge.ForRepo(owner, repo)
 
 	if !skipCache {
 		cachedReviewersJSON, err := config.C().DB.GetRequestedReviewers(owner, repo, number)
@@ -2604,7 +2582,7 @@ func GetRequestedReviewers(owner, repo string, number int, skipCache bool) (*git
 		}
 	}
 
-	reviewers, err := git_tools.ListAllRequestedReviewers(context.Background(), client, owner, repo, number)
+	reviewers, err := remote.RequestedReviewers(context.Background(), owner, repo, number)
 	if err != nil {
 		return nil, err
 	}
@@ -2640,8 +2618,8 @@ func GetPRReviews(owner, repo string, number int, skipCache bool) ([]ReviewJSON,
 		}
 	}
 
-	client := git_tools.GetGithubClient()
-	ghReviews, err := git_tools.ListAllPRReviews(context.Background(), client, owner, repo, number)
+	remote := forge.ForRepo(owner, repo)
+	ghReviews, err := remote.Reviews(context.Background(), owner, repo, number)
 	if err != nil {
 		return nil, err
 	}
@@ -2695,7 +2673,7 @@ func GetPRReviewThreads(owner, repo string, number int, skipCache bool) []git_to
 		}
 	}
 
-	threads, err := git_tools.GetReviewThreads(owner, repo, number)
+	threads, err := forge.ForRepo(owner, repo).ReviewThreads(owner, repo, number)
 	if err != nil {
 		slog.Error("Error fetching review threads", "pr", number, "repo", repo, "error", err)
 		return nil
@@ -2728,7 +2706,7 @@ func GetPRReactions(owner, repo string, number int, skipCache bool) *git_tools.P
 		}
 	}
 
-	reactions, err := git_tools.GetReactions(owner, repo, number)
+	reactions, err := forge.ForRepo(owner, repo).Reactions(owner, repo, number)
 	if err != nil {
 		slog.Error("Error fetching reactions", "pr", number, "repo", repo, "error", err)
 		return nil
@@ -2770,7 +2748,7 @@ type CombinedPRStatus struct {
 }
 
 func GetLatestCIStatus(owner, repo string, prNumber int, sha string, skipCache bool) (*CombinedPRStatus, error) {
-	client := git_tools.GetGithubClient()
+	remote := forge.ForRepo(owner, repo)
 
 	if !skipCache {
 		cachedStatusJSON, err := config.C().DB.GetCIStatus(owner, repo, prNumber, sha)
@@ -2794,12 +2772,12 @@ func GetLatestCIStatus(owner, repo string, prNumber int, sha string, skipCache b
 		}
 	}
 
-	status, err := git_tools.GetCombinedStatus(client, owner, repo, sha)
+	status, err := remote.CombinedStatus(owner, repo, sha)
 	if err != nil {
 		slog.Error("Error fetching combined status", "error", err)
 	}
 
-	checkRuns, err := git_tools.GetCheckRuns(client, owner, repo, sha)
+	checkRuns, err := remote.CheckRuns(owner, repo, sha)
 	if err != nil {
 		slog.Error("Error fetching check runs", "error", err)
 	}

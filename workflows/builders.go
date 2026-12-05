@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"crs/config"
+	"crs/forge"
 	"crs/git_tools"
 	"fmt"
 	"log/slog"
@@ -10,9 +11,29 @@ import (
 	"github.com/google/go-github/v74/github"
 )
 
+// MatchWorkflows builds the workflows workflow_maps describe, and records the
+// forge each repository they list is on (forge.SetListedRepos) once they are
+// built, so a repository no workflow lists any more is forgotten. A hosted
+// server's cycle builds several dashboards' workflows, and records them all at
+// once instead (RunSet).
 func MatchWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDomain string) []Workflow {
+	listed := map[string]string{}
+	defer forge.SetListedRepos(listed)
+	return buildWorkflows(workflow_maps, repos, jiraDomain, listed)
+}
+
+// buildWorkflows is MatchWorkflows without the recording: it adds the forge
+// each repository the workflows list is on to listed, for the caller to
+// record.
+func buildWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDomain string, listed map[string]string) []Workflow {
 	workflows := []Workflow{}
 	for _, raw_workflow := range workflow_maps {
+		// Resolved here, so each builder copies the forge's ID as it is.
+		raw_workflow.Forge = config.C().WorkflowForgeID(raw_workflow)
+		if _, err := forge.For(raw_workflow.Forge); err != nil {
+			slog.Warn("Skipping workflow whose forge can't be opened", "name", raw_workflow.Name, "forge", raw_workflow.Forge, "error", err)
+			continue
+		}
 		var wf Workflow
 		var err error
 		switch raw_workflow.WorkflowType {
@@ -36,9 +57,29 @@ func MatchWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDom
 			slog.Warn("Skipping improperly configured workflow", "name", raw_workflow.Name, "user", raw_workflow.User, "error", err)
 			continue
 		}
+		listRepos(listed, wf, raw_workflow.Forge)
 		workflows = append(workflows, wf)
 	}
 	return workflows
+}
+
+// listRepos adds to listed the forge each repository wf lists is on, so that
+// what a client asks about one of its PRs goes there (forge.ForRepo). A search
+// workflow names no repositories; it remembers the ones it finds as it runs,
+// and a listed repository's forge outranks those.
+func listRepos(listed map[string]string, wf Workflow, forgeID string) {
+	var entries []string
+	switch w := wf.(type) {
+	case SyncReviewRequestsWorkflow:
+		entries = w.Repos
+	case ProjectListWorkflow:
+		entries = w.Repos
+	}
+	for _, entry := range entries {
+		if owner, repo, err := git_tools.ParseRepoName(strings.TrimSpace(entry)); err == nil {
+			listed[owner+"/"+repo] = forgeID
+		}
+	}
 }
 
 func BuildSingleRepoReviewWorkflow(raw *config.RawWorkflow, repos *[]string) (Workflow, error) {
@@ -49,6 +90,7 @@ func BuildSingleRepoReviewWorkflow(raw *config.RawWorkflow, repos *[]string) (Wo
 	}
 	wf := SyncReviewRequestsWorkflow{
 		Name:                 raw.Name,
+		Forge:                raw.Forge,
 		Owner:                raw.Owner,
 		Repos:                []string{raw.Repo},
 		Filters:              filters,
@@ -74,6 +116,7 @@ func BuildSyncReviewRequestWorkflow(raw *config.RawWorkflow, repos *[]string) (W
 	}
 	wf := SyncReviewRequestsWorkflow{
 		Name:                 raw.Name,
+		Forge:                raw.Forge,
 		Owner:                raw.Owner,
 		Repos:                workflowRepos,
 		Filters:              filters,
@@ -108,6 +151,7 @@ func BuildListMyPRsWorkflow(raw *config.RawWorkflow, repos *[]string) (Workflow,
 	filters = append([]git_tools.PRFilter{git_tools.MakeAuthorFilter(login)}, filters...)
 	wf := SyncReviewRequestsWorkflow{
 		Name:                 raw.Name,
+		Forge:                raw.Forge,
 		Owner:                raw.Owner,
 		Repos:                workflowRepos,
 		Filters:              filters,
@@ -133,6 +177,7 @@ func BuildSearchWorkflow(raw *config.RawWorkflow, mode SearchMode) (Workflow, er
 	}
 	wf := SearchWorkflow{
 		Name:         raw.Name,
+		Forge:        raw.Forge,
 		SectionTitle: raw.SectionTitle,
 		Mode:         mode,
 		Login:        strings.TrimSpace(raw.GithubUsername),
@@ -169,6 +214,7 @@ func BuildProjectListWorkflow(raw *config.RawWorkflow, repos *[]string, jiraDoma
 	}
 	wf := ProjectListWorkflow{
 		Name:                 raw.Name,
+		Forge:                raw.Forge,
 		Repos:                workflowRepos,
 		JiraDomain:           jiraDomain,
 		JiraEpic:             raw.JiraEpic,

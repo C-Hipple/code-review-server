@@ -10,11 +10,15 @@
 (require 'crs-html)
 (require 'crs-filtered-diff)
 (require 'washer)
+(require 'parse-time)
+(require 'color)
+(require 'cl-lib)
 
 (declare-function crs--get-comment-context "crs-comments")
 (declare-function crs--get-current-review-info "crs-review")
 (declare-function delta-wash "washer")
 (declare-function my-code-review-mode "crs-review")
+(declare-function crs--refresh-discussion "crs-discussion")
 
 (defun crs--diff-line-marker (line)
   "Return the unified-diff marker for a diff content LINE, or nil.
@@ -70,76 +74,144 @@ either side, so together they read as one hunk."
        (= (+ (plist-get above :new-start) (plist-get above :new-length))
           (plist-get below :new-start))))
 
-(defun crs-toggle-section ()
-  "Toggle visibility of the section under the current header."
-  (interactive)
-  (let ((line-content (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
-    (if (string-match crs--section-header-regexp line-content)
-        (let* ((header-text-end (line-end-position))
-               (next-line-start (save-excursion (forward-line 1) (point)))
-               (content-end (save-excursion
-                              (forward-line 1)
-                              (if (re-search-forward crs--section-header-regexp nil t)
-                                  (1- (match-beginning 0))
-                                (point-max))))
-               (overlays (overlays-in header-text-end content-end))
-               (found-collapsed nil))
-          (dolist (ov overlays)
-            (when (overlay-get ov 'codereview-hide)
-              (delete-overlay ov)
-              (setq found-collapsed t)))
-          (unless found-collapsed
-            ;; 1. Ellipsis on the newline
-            (when (< header-text-end next-line-start)
-              (let ((ov (make-overlay header-text-end next-line-start)))
-                (overlay-put ov 'codereview-hide t)
-                ;; (overlay-put ov 'display "...")
-                ))
-            ;; 2. Hide content
-            (when (< next-line-start content-end)
-              (let ((ov (make-overlay next-line-start content-end)))
-                (overlay-put ov 'codereview-hide t)
-                (overlay-put ov 'invisible 'codereview-hide)))))
-      (message "Not on a section header"))))
+;;; Sections
+;;
+;; A review buffer is a run of sections, each under a heading line that
+;; `crs--section-header-regexp' matches: Description, Conversation, Changes,
+;; then one per file.  TAB folds the one at point.  Folding hides the
+;; section's text behind an invisible `codereview-hide' overlay, which
+;; drawing the buffer again would lose with the text it hid, so the buffer
+;; remembers the headings it has folded (`crs--buffer-collapsed-sections')
+;; and folds them again after each render.  A new review buffer starts with
+;; `crs-review-collapsed-sections' folded.
 
-(defun crs-collapse-all-sections ()
-  "Collapse all sections in the current buffer."
-  (interactive)
+(defun crs--section-header-line-p ()
+  "Non-nil if the line at point is a section's heading.
+It matches `crs--section-header-regexp', and isn't a line of a body
+\(`crs-body', see `crs--process-html-placeholders') or of the diff: either
+can read like a heading -- \"I renamed the helper\", \"+  modified := true\"
+-- and taking one for a heading would end the section above it there."
   (save-excursion
-    (goto-char (point-min))
-    (while (re-search-forward crs--section-header-regexp nil t)
-      (let* ((header-text-end (line-end-position))
-             (next-line-start (save-excursion (forward-line 1) (point)))
-             (content-end (save-excursion
-                            (forward-line 1)
-                            (if (re-search-forward crs--section-header-regexp nil t)
-                                (1- (match-beginning 0))
-                              (point-max)))))
-        ;; Check if already collapsed
-        (let ((overlays (overlays-in header-text-end content-end))
-              (already-collapsed nil))
-          (dolist (ov overlays)
-            (when (overlay-get ov 'codereview-hide)
-              (setq already-collapsed t)))
+    (forward-line 0)
+    (and (looking-at crs--section-header-regexp)
+         (not (get-text-property (point) 'crs-body))
+         (not (crs--diff-line-marker
+               (buffer-substring-no-properties (point) (line-end-position)))))))
 
-          (unless already-collapsed
-            (when (< header-text-end next-line-start)
-              (let ((ov (make-overlay header-text-end next-line-start)))
-                (overlay-put ov 'codereview-hide t)
-                ;; (overlay-put ov 'display "...\n")
-                ))
-            (when (< next-line-start content-end)
-              (let ((ov (make-overlay next-line-start content-end)))
-                (overlay-put ov 'codereview-hide t)
-                (overlay-put ov 'invisible 'codereview-hide)))))))))
+(defun crs--next-section-header ()
+  "Move to the next section heading below point's line, and return its start.
+Return nil, and leave point anywhere, when no heading follows."
+  (let ((found nil))
+    (while (and (not found)
+                (zerop (forward-line 1))
+                (re-search-forward crs--section-header-regexp nil t))
+      (goto-char (match-beginning 0))
+      (when (crs--section-header-line-p)
+        (setq found (point))))
+    found))
 
-(defun crs-expand-all-sections ()
-  "Expand all sections in the current buffer."
-  (interactive)
+(defun crs--section-bounds (header)
+  "Return (HEADER-END CONTENT-START CONTENT-END) for the heading at HEADER.
+HEADER is the start of a section's heading line; its text runs from the
+line after it to just before the newline ending the line above the next
+heading, or to the end of the buffer."
   (save-excursion
-    (dolist (ov (overlays-in (point-min) (point-max)))
+    (goto-char header)
+    (let ((header-end (line-end-position))
+          (content-start (progn (forward-line 1) (point)))
+          (content-end (progn (goto-char header)
+                              (if (crs--next-section-header)
+                                  (1- (point))
+                                (point-max)))))
+      (list header-end content-start (max content-start content-end)))))
+
+(defun crs--section-folded-p (header)
+  "Non-nil if the section whose heading starts at HEADER is folded."
+  (pcase-let ((`(,header-end ,_ ,content-end) (crs--section-bounds header)))
+    (seq-some (lambda (ov) (overlay-get ov 'codereview-hide))
+              (overlays-in header-end content-end))))
+
+(defun crs--fold-section (header)
+  "Fold the section whose heading starts at HEADER, unless it already is."
+  (unless (crs--section-folded-p header)
+    (pcase-let ((`(,header-end ,content-start ,content-end) (crs--section-bounds header)))
+      ;; The heading's newline marks the section folded even when it has
+      ;; no text to hide.
+      (when (< header-end content-start)
+        (overlay-put (make-overlay header-end content-start) 'codereview-hide t))
+      (when (< content-start content-end)
+        (let ((ov (make-overlay content-start content-end)))
+          (overlay-put ov 'codereview-hide t)
+          (overlay-put ov 'invisible 'codereview-hide))))))
+
+(defun crs--unfold-section (header)
+  "Unfold the section whose heading starts at HEADER."
+  (pcase-let ((`(,header-end ,_ ,content-end) (crs--section-bounds header)))
+    (dolist (ov (overlays-in header-end content-end))
       (when (overlay-get ov 'codereview-hide)
         (delete-overlay ov)))))
+
+(defun crs--section-headers ()
+  "Return the start of each section heading in the buffer, in order."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((headers (when (crs--section-header-line-p) (list (point)))))
+      (while (crs--next-section-header)
+        (push (point) headers))
+      (nreverse headers))))
+
+(defun crs--apply-collapsed-sections ()
+  "Fold the sections whose headings `crs--buffer-collapsed-sections' names.
+Called once the buffer is drawn, which leaves every section open.  It
+reads no further than the last of them: by default the Conversation,
+near the top, and not the diff below."
+  (let ((wanted crs--buffer-collapsed-sections))
+    (when wanted
+      (save-excursion
+        (goto-char (point-min))
+        (let ((header (when (crs--section-header-line-p) (point))))
+          (while (and wanted
+                      (or header (setq header (crs--next-section-header))))
+            (let ((title (crs--line-text)))
+              (when (member title wanted)
+                (crs--fold-section header)
+                (setq wanted (remove title wanted))))
+            (setq header nil)))))))
+
+(defun crs-toggle-section ()
+  "Fold the section whose heading is at point, or unfold it.
+The buffer keeps it so when it is drawn again: after a sync, or hiding
+comments."
+  (interactive)
+  (if (not (crs--section-header-line-p))
+      (message "Not on a section header")
+    (let ((header (line-beginning-position))
+          (title (crs--line-text)))
+      (if (crs--section-folded-p header)
+          (progn
+            (crs--unfold-section header)
+            (setq crs--buffer-collapsed-sections
+                  (remove title crs--buffer-collapsed-sections)))
+        (crs--fold-section header)
+        (setq crs--buffer-collapsed-sections
+              (cons title (remove title crs--buffer-collapsed-sections)))))))
+
+(defun crs-collapse-all-sections ()
+  "Fold every section in the current buffer."
+  (interactive)
+  (save-excursion
+    (let ((titles nil))
+      (dolist (header (crs--section-headers))
+        (crs--fold-section header)
+        (goto-char header)
+        (push (crs--line-text) titles))
+      (setq crs--buffer-collapsed-sections (nreverse titles)))))
+
+(defun crs-expand-all-sections ()
+  "Unfold every section in the current buffer."
+  (interactive)
+  (remove-overlays (point-min) (point-max) 'codereview-hide t)
+  (setq crs--buffer-collapsed-sections nil))
 
 (defun crs-toggle-comments ()
   "Toggle visibility of all comments in the current review buffer.
@@ -151,9 +223,159 @@ uncollapses annotations."
     (error "No stored PR data. Please reload the review first"))
   (setq crs--buffer-show-comments (not crs--buffer-show-comments))
   (setq crs--buffer-show-annotations crs--buffer-show-comments)
-  (let ((current-line (line-number-at-pos)))
-    (crs--render-and-update (current-buffer) nil current-line))
+  (crs--rerender-keeping-view (current-buffer))
   (message "Comments %s" (if crs--buffer-show-comments "shown" "hidden")))
+
+;;; Keeping the view through a toggle
+;;
+;; Hiding or showing comments and annotations re-renders the whole buffer,
+;; which adds or drops their blocks, so every line below one moves: point
+;; put back by line number lands on another line, and the window, whose
+;; start the re-render resets, scrolls to wherever redisplay puts point.
+;; Every other line comes back, in the same order -- the preamble and the
+;; diff, a compact <C: ...> or <A: ...> indicator at most appended to one
+;; -- so the line at point is found again by counting those, and each
+;; window showing the buffer is scrolled to keep it on the row it was on.
+
+(defun crs--block-line-p ()
+  "Non-nil if the line at point may be part of a block.
+Comment blocks (`crs--render-comment-tree') and expanded annotations
+\(`crs--render-annotation-block') are drawn with \"│┌├└\", each line of a
+comment's body included; a diff line never starts with one.  An empty
+line counts too: a body that renders with a trailing newline leaves one
+in its block, unprefixed.  The empty lines a toggle keeps are found again
+by their text, like any block line."
+  (save-excursion
+    (forward-line 0)
+    (looking-at-p "[[:cntrl:][:space:]]*[│┌└├]\\|$")))
+
+(defun crs--line-text ()
+  "Return the text of the line at point, without properties."
+  (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+
+(defun crs--line-anchor (pos)
+  "Describe the line at POS so `crs--line-anchor-position' finds it again.
+Returns (N TEXT SKIP COLUMN).  N counts the lines up to POS's that are not
+part of a block (`crs--block-line-p'), so the Nth of them is POS's line
+or, on a block, the line the block hangs below.  On a block line, TEXT is
+its text and SKIP how many lines of that text come between the Nth line
+and it; off one, both are nil.  COLUMN is POS's column."
+  (save-excursion
+    (goto-char pos)
+    (let* ((column (current-column))
+           (target (line-beginning-position))
+           (text (when (crs--block-line-p) (crs--line-text)))
+           (n 0)
+           (skip 0))
+      (goto-char (point-min))
+      (while (< (point) target)
+        (if (crs--block-line-p)
+            (when (and text (string= text (crs--line-text)))
+              (setq skip (1+ skip)))
+          (setq n (1+ n)
+                skip 0))
+        (forward-line 1))
+      (if text
+          (list n text skip column)
+        (list (1+ n) nil nil column)))))
+
+(defun crs--line-anchor-position (anchor)
+  "Return (POS . EXACT): where the line ANCHOR describes is now.
+ANCHOR is a `crs--line-anchor'.  EXACT is nil when it was a block line
+that isn't drawn any more; POS is then the start of the line its block
+hung below."
+  (pcase-let ((`(,n ,text ,skip ,column) anchor))
+    (save-excursion
+      (goto-char (point-min))
+      ;; Stop on the Nth line that isn't part of a block.
+      (let ((seen 0))
+        (while (and (< seen n)
+                    (progn (unless (crs--block-line-p)
+                             (setq seen (1+ seen)))
+                           (< seen n))
+                    (zerop (forward-line 1)))))
+      (forward-line 0)
+      (let ((home (point))
+            (found (unless text (point))))
+        ;; A block line is one of those drawn below its home line.
+        (when (and text (or (zerop n) (zerop (forward-line 1))))
+          (while (and (not found) (not (eobp)) (crs--block-line-p))
+            (when (string= text (crs--line-text))
+              (if (zerop skip)
+                  (setq found (point))
+                (setq skip (1- skip))))
+            (forward-line 1)))
+        (if found
+            (progn (goto-char found)
+                   (move-to-column column)
+                   (cons (point) t))
+          (cons home nil))))))
+
+(defun crs--block-home (pos)
+  "Return the start of the line POS's block hangs below, or of POS's line.
+Off a block that is POS's own line."
+  (save-excursion
+    (goto-char pos)
+    (forward-line 0)
+    (while (and (crs--block-line-p) (zerop (forward-line -1))))
+    (point)))
+
+(defun crs--screen-lines (window from to)
+  "Count WINDOW's screen lines from the one holding FROM to the one holding TO.
+FROM is at or above TO."
+  (save-excursion
+    (goto-char to)
+    (vertical-motion 0 window)
+    (let ((end (point))
+          (rows 0))
+      (goto-char from)
+      (vertical-motion 0 window)
+      (while (and (< (point) end)
+                  (= (vertical-motion 1 window) 1))
+        (setq rows (1+ rows)))
+      rows)))
+
+(defun crs--window-row (window pos)
+  "Return the screen line of WINDOW that POS is on, counting from its top.
+Negative when POS is above the window's start."
+  (let ((start (window-start window)))
+    (if (>= pos start)
+        (crs--screen-lines window start pos)
+      (- (crs--screen-lines window pos start)))))
+
+(defun crs--rerender-keeping-view (buffer)
+  "Re-render the review BUFFER from its stored data, keeping the view.
+For a toggle, which only adds or drops comment and annotation blocks:
+point stays on its line, or, on a block that isn't drawn any more, goes
+to the line the block hung below; and each window showing BUFFER keeps
+that line on the screen line it was on, so the text around it stays put.
+A window whose point wasn't on screen is centered on it instead."
+  (with-current-buffer buffer
+    (let ((anchor (crs--line-anchor (point)))
+          (views
+           (mapcar
+            (lambda (window)
+              (let* ((pos (window-point window))
+                     (row (crs--window-row window pos))
+                     (on-screen (and (>= row 0)
+                                     (< row (window-body-height window)))))
+                (list window
+                      (crs--line-anchor pos)
+                      (when on-screen row)
+                      ;; Where the line a block hangs below sits, for when
+                      ;; the block goes; above the window, its top row.
+                      (when on-screen
+                        (max 0 (crs--window-row window (crs--block-home pos)))))))
+            (get-buffer-window-list buffer nil t))))
+      (crs--render-and-update buffer nil (line-number-at-pos))
+      (goto-char (car (crs--line-anchor-position anchor)))
+      (dolist (view views)
+        (pcase-let* ((`(,window ,window-anchor ,row ,home-row) view)
+                     (`(,pos . ,exact) (crs--line-anchor-position window-anchor)))
+          (when (window-live-p window)
+            (set-window-point window pos)
+            (with-selected-window window
+              (recenter (if exact row home-row)))))))))
 
 
 (defun crs--maybe-show-collapsed-comments ()
@@ -239,50 +461,111 @@ reports reactors it did not send names for as \"+N more\"."
           ((> hidden 0) (format "%s %s +%d more" label names hidden))
           (t (format "%s %s" label names)))))
 
+(defun crs--format-reaction-list (reactions)
+  "Format REACTIONS (a vector or list of reaction alists) as \"👍 alice  👀 bob\".
+Returns nil when nothing has been reacted to."
+  (let ((items (append (or reactions []) nil)))
+    (when items
+      (mapconcat #'crs--format-reaction items "  "))))
+
 (defun crs--format-reactions (reactions)
   "Format REACTIONS (a vector or list of reaction alists) as one line.
 Returns nil when nothing has been reacted to, so callers can skip the
 line entirely rather than printing an empty label."
-  (let ((items (append (or reactions []) nil)))
-    (when items
-      (concat "Reactions: "
-              (mapconcat #'crs--format-reaction items "  ")))))
+  (when-let ((reacted (crs--format-reaction-list reactions)))
+    (concat "Reactions: " reacted)))
+
+;;; Comment threads
+;;
+;; A thread is drawn as one block under the line it's about: a header line
+;; per comment, naming its author and when it was written, then its text.
+;;
+;;     ┌─ bob · 2 days ago
+;;     │ Should this back off?
+;;     │ 👍 alice
+;;     ├─ you · pending
+;;     │ Let's cap the total wait at a minute.
+;;     └─
+;;
+;; What the text leaves out rides on the header lines as text properties:
+;; the first carries the thread (`crs-thread'), which replying, editing and
+;; deleting read the comments' IDs and bodies from (crs-comments.el), and
+;; each carries its comment (`crs-comment'), for its faces.
+
+(defun crs--local-comment-p (comment)
+  "Non-nil if COMMENT is a local one, written here and not yet submitted."
+  (let ((author (cdr (assq 'author comment))))
+    (or (null author) (equal author "local"))))
+
+(defun crs--comment-id (comment)
+  "COMMENT's ID as a number, or nil if it has none."
+  (let ((id (cdr (assq 'id comment))))
+    (cond ((numberp id) id)
+          ((and (stringp id) (string-match-p "\\`[0-9]+\\'" id)) (string-to-number id)))))
+
+(defun crs--relative-time (timestamp &optional now)
+  "TIMESTAMP, such as GitHub's \"2026-11-23T15:04:05Z\", as how long before NOW.
+\"just now\", \"5 minutes ago\", \"3 hours ago\", \"yesterday\", \"4 days
+ago\", then the date.  NOW defaults to the current time.  Returns
+TIMESTAMP as it is when it can't be read, and nil when there is none."
+  (when (and (stringp timestamp) (not (string-empty-p timestamp)))
+    (let ((time (ignore-errors (parse-iso8601-time-string timestamp))))
+      (if (not time)
+          timestamp
+        (let* ((now (or now (current-time)))
+               (seconds (float-time (time-subtract now time)))
+               (ago (lambda (n unit)
+                      (let ((n (floor n)))
+                        (format "%d %s%s ago" n unit (if (= n 1) "" "s"))))))
+          (cond ((< seconds 60) "just now")
+                ((< seconds 3600) (funcall ago (/ seconds 60) "minute"))
+                ((< seconds 86400) (funcall ago (/ seconds 3600) "hour"))
+                ((< seconds (* 2 86400)) "yesterday")
+                ((< seconds (* 7 86400)) (funcall ago (/ seconds 86400) "day"))
+                ((equal (format-time-string "%Y" time) (format-time-string "%Y" now))
+                 (format-time-string "%b %-d" time))
+                (t (format-time-string "%b %-d, %Y" time))))))))
+
+(defun crs--comment-header (comment first &optional notes)
+  "The line opening COMMENT in its thread's block.
+FIRST non-nil for the thread's first comment.  The line names its author,
+\"you\" for a local one, and then, after \" · \", when it was written, or
+\"pending\" for a local one, and NOTES, a list of strings.  It carries
+COMMENT as its `crs-comment' property, and its date and ID as its tooltip."
+  (let* ((local (crs--local-comment-p comment))
+         (created (cdr (assq 'created_at comment)))
+         (id (cdr (assq 'id comment)))
+         (parts (delq nil (append (list (if local "you" (cdr (assq 'author comment)))
+                                        (if local "pending" (crs--relative-time created)))
+                                  notes))))
+    (propertize (concat "    " (if first "┌─ " "├─ ") (string-join parts " · "))
+                'crs-comment comment
+                'help-echo (string-join (delq nil (list (and (stringp created)
+                                                             (not (string-empty-p created))
+                                                             created)
+                                                        (and id (format "ID %s" id))))
+                                        " · "))))
 
 (defun crs--render-comment-tree (comments)
-  "Render a list of comments (presumably a thread) into a string."
+  "Render COMMENTS, a thread, as a block (see \"Comment threads\" above).
+The first is the thread's root, which an outdated or file-level note
+follows on its header; the rest its replies."
   (if (null comments)
       ""
     (let* ((root (car comments))
-           (replies (cdr comments))
-           (outdated (eq (cdr (assq 'outdated root)) t))
-           (file (cdr (assq 'path root)))
-           (id (cdr (assq 'id root)))
-           (created (cdr (assq 'created_at root)))
-           (author (cdr (assq 'author root)))
-           (header (cond (outdated "    ┌─ REVIEW COMMENT [OUTDATED] ──────")
-                         ((not (cdr (assq 'position root))) "    ┌─ FILE COMMENT ───────────────────")
-                         (t "    ┌─ REVIEW COMMENT ─────────────────")))
-           (lines (list "    │"
-                        (format "    │ %s : %s" (or created "") (or id "")) ;; Simplification: not merging authors
-                        (format "    │ File: %s" file)
-                        header)))
-      ;; Render root comment
-      (push (format "    │ [%s]:" (or author "local")) lines)
-      (push (crs--make-html-placeholder (cdr (assq 'body root)) "    │   ") lines)
-      (when-let ((reacted (crs--format-reactions (cdr (assq 'reactions root)))))
-        (push (format "    │   %s" reacted) lines))
-
-      ;; Render replies
-      (dolist (reply replies)
-        (push "    │" lines)
-        (let ((r-author (cdr (assq 'author reply)))
-              (r-id (cdr (assq 'id reply))))
-          (push (format "    │ Reply by [%s]:[%s]" (or r-author "local") (or r-id "")) lines)
-          (push (crs--make-html-placeholder (cdr (assq 'body reply)) "    │   ") lines)
-          (when-let ((reacted (crs--format-reactions (cdr (assq 'reactions reply)))))
-            (push (format "    │   %s" reacted) lines))))
-
-      (push "    └──────────────────────────────────" lines)
+           (notes (delq nil (list (when (not (cdr (assq 'position root))) "on the file")
+                                  (when (eq (cdr (assq 'outdated root)) t) "outdated"))))
+           (lines nil))
+      (dolist (comment comments)
+        (let ((header (crs--comment-header comment (eq comment root)
+                                           (when (eq comment root) notes))))
+          (when (eq comment root)
+            (setq header (propertize header 'crs-thread comments)))
+          (push header lines))
+        (push (crs--make-html-placeholder (cdr (assq 'body comment)) "    │ ") lines)
+        (when-let ((reacted (crs--format-reaction-list (cdr (assq 'reactions comment)))))
+          (push (propertize (concat "    │ " reacted) 'crs-block-part 'reactions) lines)))
+      (push "    └─" lines)
       (push "" lines)
       (mapconcat #'identity (nreverse lines) "\n"))))
 
@@ -345,24 +628,165 @@ Returns a string like <A: plugin1, plugin2>."
 
 (defun crs--render-annotation-block (annotations &optional show-line)
   "Render ANNOTATIONS (a list anchored to one spot) into a block string.
-When SHOW-LINE is non-nil each entry names the line it points at, for
-annotations that could not be anchored to a visible diff line."
-  (let ((lines (list "    ┌─ PLUGIN ANNOTATION ────────────")))
+Each opens with a header line, \"warning · plugin\", which carries it as
+its `crs-annotation' property.  When SHOW-LINE is non-nil each also names
+the line it points at, for annotations that could not be anchored to a
+visible diff line."
+  (let ((lines nil)
+        (first t))
     (dolist (annotation annotations)
       (let* ((severity (or (cdr (assq 'severity annotation)) ""))
              (plugin (or (cdr (assq 'plugin annotation)) "plugin"))
              (line (cdr (assq 'line annotation)))
              (content (or (cdr (assq 'content annotation)) "")))
-        (push (format "    │ %s%s%s"
-                      (if (string-empty-p severity) "" (format "[%s] " severity))
-                      plugin
-                      (if (and show-line line) (format " @ line %s" line) ""))
+        (push (propertize (concat "    " (if first "┌─ " "├─ ")
+                                  (string-join (delq nil (list (unless (string-empty-p severity) severity)
+                                                               plugin
+                                                               (when (and show-line line)
+                                                                 (format "line %s" line))))
+                                               " · "))
+                          'crs-annotation annotation)
               lines)
+        (setq first nil)
         (dolist (content-line (split-string content "\n"))
-          (push (concat "    │   " content-line) lines))))
-    (push "    └──────────────────────────────────" lines)
+          (push (concat "    │ " content-line) lines))))
+    (push "    └─" lines)
     (push "" lines)
     (mapconcat #'identity (nreverse lines) "\n")))
+
+;;; Block faces
+;;
+;; Comment threads and expanded annotations are boxed blocks of text drawn
+;; under the line they're about.  Their faces go on once the bodies are
+;; rendered, as `font-lock-face' properties: font-lock clears the `face'
+;; property of each region it fontifies, and a font-lock regexp can't
+;; tell which block a "│" line belongs to, nor whose comment it is part of.
+
+(defun crs--add-block-face (beg end face)
+  "Put FACE on BEG..END, in front of the block faces already there."
+  (let ((pos beg))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'font-lock-face nil end))
+            (old (get-text-property pos 'font-lock-face)))
+        (put-text-property pos next 'font-lock-face
+                           (cons face (if (listp old) old (list old))))
+        (setq pos next)))))
+
+(defun crs--block-face-match (group face)
+  "Put FACE on what GROUP of the last match matched, if anything."
+  (when (and (match-beginning group) (< (match-beginning group) (match-end group)))
+    (crs--add-block-face (match-beginning group) (match-end group) face)))
+
+(defun crs--block-tint (border)
+  "The background face of a block whose box is drawn in the face BORDER.
+The theme's background blended with `crs-block-tint' of BORDER's colour,
+as an anonymous face reaching the window's edge; nil when either colour
+is unknown, as on a terminal without them, or `crs-block-tint' is nil."
+  (let ((accent (face-foreground border nil t))
+        (background (face-background 'default nil t)))
+    (when (and (numberp crs-block-tint) accent background
+               (not (string-prefix-p "unspecified" accent))
+               (not (string-prefix-p "unspecified" background)))
+      (let ((a (color-name-to-rgb accent))
+            (b (color-name-to-rgb background))
+            (alpha (min 1.0 (max 0.0 crs-block-tint))))
+        (when (and a b)
+          (list :background
+                (apply #'color-rgb-to-hex
+                       (append (cl-mapcar (lambda (x y) (+ (* alpha x) (* (- 1 alpha) y))) a b)
+                               '(2)))
+                :extend t))))))
+
+(defun crs--annotation-severity-face (severity)
+  "The face for an annotation's SEVERITY, such as \"[warning]\"."
+  (pcase severity
+    ("[error]" 'crs-annotation-error)
+    ("[warning]" 'crs-annotation-warning)
+    (_ 'crs-annotation-info)))
+
+(defun crs--decorate-blocks ()
+  "Give each comment and annotation block in the current buffer its faces.
+Blocks are drawn by `crs--render-comment-tree' and
+`crs--render-annotation-block'; this runs once their bodies are rendered."
+  (let ((tints (mapcar (lambda (border) (cons border (crs--block-tint border)))
+                       '(crs-comment-border crs-pending-comment-border crs-annotation-border))))
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^    ┌─ " nil t)
+        (forward-line 0)
+        (crs--decorate-block tints)))))
+
+(defun crs--decorate-header (comment annotation border)
+  "Give the header line at point its faces.
+It opens COMMENT, or ANNOTATION, and its box is drawn in the face BORDER:
+\"├─ bob · 2 days ago\" or \"├─ warning · plugin · line 5\"."
+  (when (looking-at "    \\([┌├]─\\) \\([^·\n]*?\\)\\(?: · \\([^·\n]*?\\)\\)?\\( · .*\\)?$")
+    (crs--block-face-match 1 border)
+    (cond
+     (annotation
+      (if (string-empty-p (or (cdr (assq 'severity annotation)) ""))
+          (progn (crs--block-face-match 2 'crs-annotation-plugin)
+                 (crs--block-face-match 3 'crs-comment-metadata))
+        (crs--block-face-match 2 (crs--annotation-severity-face
+                                  (format "[%s]" (match-string 2))))
+        (crs--block-face-match 3 'crs-annotation-plugin)))
+     (t
+      (crs--block-face-match 2 (if (and comment (crs--local-comment-p comment))
+                                   'crs-pending-comment-author
+                                 'crs-comment-author))
+      (crs--block-face-match 3 'crs-comment-metadata)))
+    (crs--block-face-match 4 'crs-comment-metadata)
+    ;; "outdated" is worth seeing.
+    (let ((eol (line-end-position)))
+      (save-excursion
+        (when (re-search-forward " · \\(outdated\\)$" eol t)
+          (crs--block-face-match 1 'crs-comment-outdated))))))
+
+(defun crs--decorate-block (tints)
+  "Give the block whose header is at point its faces, and move past it.
+Each header line opens a comment, or an annotation, which its
+`crs-comment' or `crs-annotation' property holds; the lines under it take
+the faces of a comment, a local comment's pending ones, or an annotation.
+TINTS maps each border face to the background drawn beside it
+\(`crs--block-tint')."
+  (let ((comment nil)
+        (annotation nil)
+        (done nil))
+    (while (and (not done) (not (eobp)))
+      (let ((eol (line-end-position)))
+        (when (looking-at-p "    [┌├]─")
+          (setq comment (get-text-property (point) 'crs-comment)
+                annotation (get-text-property (point) 'crs-annotation)))
+        (let* ((pending (and comment (crs--local-comment-p comment)))
+               (block (cond (annotation 'crs-annotation-block)
+                            (pending 'crs-pending-comment-block)
+                            (t 'crs-comment-block)))
+               (border (cond (annotation 'crs-annotation-border)
+                             (pending 'crs-pending-comment-border)
+                             (t 'crs-comment-border))))
+          ;; From the box's left edge, newline and all: the tint behind
+          ;; the block's own face, which draws instead any background it has.
+          (let ((from (min (+ (point) 4) eol))
+                (to (min (1+ eol) (point-max)))
+                (tint (cdr (assq border tints))))
+            (when tint
+              (crs--add-block-face from to tint))
+            (crs--add-block-face from to block))
+          (cond
+           ((looking-at-p "    [┌├]─")
+            (crs--decorate-header comment annotation border))
+           ((looking-at "    \\(└─*\\)$")
+            (crs--block-face-match 1 border)
+            (setq done t))
+           ((looking-at "    \\(│\\)")
+            (crs--block-face-match 1 border)
+            (crs--add-block-face (min (+ (point) 5) eol) eol
+                                 (cond ((eq (get-text-property (point) 'crs-block-part) 'reactions)
+                                        'crs-comment-metadata)
+                                       (annotation 'crs-annotation-body)
+                                       (t 'crs-comment-body))))
+           (t (setq done t)))))
+      (forward-line 1))))
 
 (defun crs--insert-annotations-into-buffer (annotations show-full)
   "Insert plugin ANNOTATIONS into the current buffer's washed diff.
@@ -417,7 +841,7 @@ positions are final and the washer's painting is untouched."
                 (puthash current-file (cons line-start line-end) first-hunks)))
 
              ;; Skip interleaved comment/annotation blocks
-             ((string-match-p "^[[:cntrl:][:space:]]*[│┌└]" line)
+             ((string-match-p "^[[:cntrl:][:space:]]*[│┌└├]" line)
               nil)
 
              ;; Content line (raw or delta-washed).  Only added and context
@@ -539,8 +963,7 @@ ones render full blocks beneath the annotated lines."
   (unless crs--buffer-diff
     (error "No stored PR data. Please reload the review first"))
   (setq crs--buffer-show-annotations (not crs--buffer-show-annotations))
-  (let ((current-line (line-number-at-pos)))
-    (crs--render-and-update (current-buffer) nil current-line))
+  (crs--rerender-keeping-view (current-buffer))
   (message "Annotations %s" (if crs--buffer-show-annotations "shown" "hidden")))
 
 (defun crs--render-diff (diff-content comment-map &optional show-full-comments)
@@ -910,12 +1333,13 @@ SHOW-FULL-COMMENTS determines whether to show full content or indicators."
       (goto-char (car ins))
       (let ((content (cdr ins)))
         (if (and (listp content) (eq (car content) 'append))
-            ;; Handle append with alignment
+            ;; Append with alignment, at the line's end: rewriting the line
+            ;; would drop the washer's colours, overlays and all.
             (let* ((indicator (cadr content))
                    (current-line (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
                    (new-line (crs--append-right-aligned current-line indicator 120)))
-              (delete-region (line-beginning-position) (line-end-position))
-              (insert new-line))
+              (goto-char (line-end-position))
+              (insert (substring new-line (length current-line))))
           ;; Normal insert
           (insert content))))))
 
@@ -1127,7 +1551,7 @@ Returns the line number, or nil if not found."
                 (setq current-position (1+ current-position))))
 
              ;; Skip comment blocks
-             ((string-match-p "^[[:space:]]*[│┌└]" line)
+             ((string-match-p "^[[:space:]]*[│┌└├]" line)
               nil)
 
              ;; Skip context a hunk expansion spliced in: it has no position
@@ -1162,9 +1586,13 @@ for more robust position restoration."
           (new-preamble nil)
           (new-images nil)
           (new-annotations nil)
+          ;; A new buffer opens on the code: comments as indicators, the
+          ;; conversation folded (`crs-review-show-comments',
+          ;; `crs-review-collapsed-sections').  After that it keeps what the
+          ;; reviewer toggled.
           (new-show-comments (if (local-variable-p 'crs--buffer-show-comments)
                                  crs--buffer-show-comments
-                               t))
+                               crs-review-show-comments))
           ;; Annotations start collapsed; `crs-toggle-comments' and
           ;; `crs-toggle-annotations' flip this buffer-locally.
           (new-show-annotations (if (local-variable-p 'crs--buffer-show-annotations)
@@ -1172,6 +1600,10 @@ for more robust position restoration."
                                   nil))
           ;; Set when a fresh payload arrives under a filtered diff.
           (refresh-filter nil)
+          ;; Set once the buffer is in the review mode, whose hooks then
+          ;; run on the finished buffer -- or, should rendering fail, on
+          ;; what it got to, as they did before they were delayed.
+          (mode-set nil)
           ;; Preserve existing data for re-render case
           (existing-diff crs--buffer-diff)
           (existing-comments crs--buffer-comments)
@@ -1242,139 +1674,172 @@ for more robust position restoration."
       (setq crs--buffer-show-annotations new-show-annotations)
       (setq crs--buffer-review-feedback existing-review-feedback)
 
-      (erase-buffer)
+      (unless (local-variable-p 'crs--buffer-collapsed-sections)
+        (setq crs--buffer-collapsed-sections
+              (copy-sequence crs-review-collapsed-sections)))
 
-      (cond
-       ;; String content: insert directly
-       ((stringp content)
-        (insert content)
-        (delta-wash)
-        (crs--simplify-diff-headers)
-        (my-code-review-mode))
+      (unwind-protect
+          (progn
+            ;; The folds go with the text they hid; they're put back below.
+            (remove-overlays (point-min) (point-max) 'codereview-hide t)
+            (erase-buffer)
 
-       ;; nil or alist: render from stored data
-       (t
-        ;; 1. Insert Diff
-        (insert (or crs--buffer-diff ""))
+            (cond
+             ;; String content: insert directly
+             ((stringp content)
+              (insert content)
+              (delta-wash)
+              (crs--simplify-diff-headers)
+              ;; The mode hooks wait for the finished buffer (`run-mode-hooks'
+              ;; below).
+              (delay-mode-hooks (my-code-review-mode))
+              (setq mode-set t))
 
-        ;; 2. Delta Wash
-        (delta-wash)
+             ;; nil or alist: render from stored data
+             (t
+              ;; 1. Insert Diff
+              (insert (or crs--buffer-diff ""))
 
-        ;; 3. Simplify Headers
-        (crs--simplify-diff-headers)
+              ;; 2. Delta Wash
+              (delta-wash)
 
-        ;; 3.5. Mark the context hunk expansions spliced in, which the
-        ;; position counting below skips, and draw the hunks they left
-        ;; touching as one.
-        (crs--show-hunk-expansions (crs--expanded-diff-lines crs--buffer-diff))
+              ;; 3. Simplify Headers
+              (crs--simplify-diff-headers)
 
-        ;; 4. Insert Comments (only regular comments in-line with diff).
-        ;; Their positions count rows of the PR's full diff; on a filtered
-        ;; diff, those it shows are moved to their rows there.
-        (crs--insert-comments-into-buffer (crs--displayed-comments) crs--buffer-show-comments)
+              ;; 3.5. Mark the context hunk expansions spliced in, which the
+              ;; position counting below skips, and draw the hunks they left
+              ;; touching as one.
+              (crs--show-hunk-expansions (crs--expanded-diff-lines crs--buffer-diff))
 
-        ;; 4.5. Insert plugin annotations (after comments so their line
-        ;; positions account for the interleaved comment blocks)
-        (crs--insert-annotations-into-buffer crs--buffer-annotations crs--buffer-show-annotations)
+              ;; 4. Insert Comments (only regular comments in-line with diff).
+              ;; Their positions count rows of the PR's full diff; on a filtered
+              ;; diff, those it shows are moved to their rows there.
+              (crs--insert-comments-into-buffer (crs--displayed-comments) crs--buffer-show-comments)
 
-        ;; 5. Insert Preamble & Feedback at TOP
-        (let* ((header (crs--render-header-from-metadata crs--buffer-metadata))
-               (conversation (crs--render-conversation-from-data
-                              crs--buffer-comments
-                              crs--buffer-reviews
-                              crs--buffer-outdated-comments
-                              crs--buffer-commits))
-               (changes-header
-                (let* ((meta crs--buffer-metadata)
-                       (nfiles (or (cdr (assq 'changed_files meta)) 0))
-                       (adds (or (cdr (assq 'additions meta)) 0))
-                       (dels (or (cdr (assq 'deletions meta)) 0)))
-                  (concat "\nChanges\n"
-                          (format "%d file%s changed, +%d addition%s, -%d deletion%s\n"
-                                  nfiles (if (= nfiles 1) "" "s")
-                                  adds (if (= adds 1) "" "s")
-                                  dels (if (= dels 1) "" "s"))
-                          (if (and crs--buffer-diff-filter crs--buffer-filtered-diff)
-                              (concat (crs--filtered-diff-summary
-                                       crs--buffer-filtered-diff
-                                       (crs--diff-filter-name crs--buffer-diff-filter))
-                                      "\n")
-                            ""))))
-               (preamble (concat header "\n" conversation changes-header "\n"))
-               (feedback existing-review-feedback))
+              ;; 4.5. Insert plugin annotations (after comments so their line
+              ;; positions account for the interleaved comment blocks)
+              (crs--insert-annotations-into-buffer crs--buffer-annotations crs--buffer-show-annotations)
 
-          ;; Inject feedback into preamble (logic from crs--render-from-stored-data)
-          (if (and feedback (not (string-empty-p feedback)))
-              (if (string-match "^Your Review Feedback\n" preamble)
-                  (let* ((start (match-end 0))
-                         (rest (substring preamble start))
-                         (next-section (string-match crs--section-header-regexp rest))
-                         (content-str (concat "──────────────────────────────────\n" feedback "\n\n")))
-                    (if next-section
-                        (setq preamble (concat (substring preamble 0 start) content-str (substring rest next-section)))
-                      (setq preamble (concat (substring preamble 0 start) content-str))))
-                (setq preamble (concat preamble "\nYour Review Feedback\n──────────────────────────────────\n" feedback "\n\n"))))
+              ;; 5. Insert Preamble & Feedback at TOP
+              (let* ((header (crs--render-header-from-metadata crs--buffer-metadata))
+                     (conversation (crs--render-conversation-from-data
+                                    crs--buffer-comments
+                                    crs--buffer-reviews
+                                    crs--buffer-outdated-comments
+                                    crs--buffer-commits))
+                     (changes-header
+                      (let* ((meta crs--buffer-metadata)
+                             (nfiles (or (cdr (assq 'changed_files meta)) 0))
+                             (adds (or (cdr (assq 'additions meta)) 0))
+                             (dels (or (cdr (assq 'deletions meta)) 0)))
+                        (concat "\nChanges\n"
+                                (format "%d file%s changed, +%d addition%s, -%d deletion%s\n"
+                                        nfiles (if (= nfiles 1) "" "s")
+                                        adds (if (= adds 1) "" "s")
+                                        dels (if (= dels 1) "" "s"))
+                                (if (and crs--buffer-diff-filter crs--buffer-filtered-diff)
+                                    (concat (crs--filtered-diff-summary
+                                             crs--buffer-filtered-diff
+                                             (crs--diff-filter-name crs--buffer-diff-filter))
+                                            "\n")
+                                  ""))))
+                     (preamble (concat header "\n" conversation changes-header "\n"))
+                     (feedback existing-review-feedback))
 
-          (goto-char (point-min))
-          (insert preamble))
+                ;; Inject feedback into preamble (logic from crs--render-from-stored-data)
+                (if (and feedback (not (string-empty-p feedback)))
+                    (if (string-match "^Your Review Feedback\n" preamble)
+                        (let* ((start (match-end 0))
+                               (rest (substring preamble start))
+                               (next-section (string-match crs--section-header-regexp rest))
+                               (content-str (concat "──────────────────────────────────\n" feedback "\n\n")))
+                          (if next-section
+                              (setq preamble (concat (substring preamble 0 start) content-str (substring rest next-section)))
+                            (setq preamble (concat (substring preamble 0 start) content-str))))
+                      (setq preamble (concat preamble "\nYour Review Feedback\n──────────────────────────────────\n" feedback "\n\n"))))
 
-        (my-code-review-mode)))
+                (goto-char (point-min))
+                (insert preamble))
 
-      ;; The major-mode change above wiped the buffer-locals, and rendering a
-      ;; body needs the cached image paths, so put those back first.
-      (setq crs--buffer-images (or new-images existing-images))
-      (crs--process-html-placeholders)
+              (delay-mode-hooks (my-code-review-mode))
+              (setq mode-set t)))
 
-      ;; Re-set the buffer-local variables AFTER mode change
-      (setq crs--buffer-diff (or new-diff existing-diff))
-      (setq crs--buffer-comments (or new-comments existing-comments))
-      (setq crs--buffer-outdated-comments (or new-outdated-comments existing-outdated-comments))
-      (setq crs--buffer-metadata (or new-metadata existing-metadata))
-      (setq crs--buffer-reviews (or new-reviews existing-reviews))
-      (setq crs--buffer-commits (or new-commits existing-commits))
-      (setq crs--buffer-images (or new-images existing-images))
-      (setq crs--buffer-preamble (or new-preamble existing-preamble))
-      (setq crs--buffer-show-comments new-show-comments)
-      (setq crs--buffer-annotations (or new-annotations existing-annotations))
-      (setq crs--buffer-show-annotations new-show-annotations)
-      (setq crs--buffer-review-feedback existing-review-feedback)
+            ;; The major-mode change above wiped the buffer-locals, and rendering a
+            ;; body needs the cached image paths, so put those back first.
+            (setq crs--buffer-images (or new-images existing-images))
+            (crs--process-html-placeholders)
+            (crs--decorate-blocks)
+            ;; Once the bodies are in, whose lines can read like headings.
+            (crs--apply-collapsed-sections)
 
-      (let ((final-pos
-             (cond
-              ;; First try using context (filename + position) for accurate restoration
-              ((and target-context (nth 0 target-context) (nth 1 target-context))
-               (let* ((ctx-filename (nth 0 target-context))
-                      (ctx-position (nth 1 target-context))
-                      (found-line (crs--find-position-in-diff ctx-filename ctx-position)))
-                 (if found-line
+            ;; Re-set the buffer-local variables AFTER mode change
+            (setq crs--buffer-diff (or new-diff existing-diff))
+            (setq crs--buffer-comments (or new-comments existing-comments))
+            (setq crs--buffer-outdated-comments (or new-outdated-comments existing-outdated-comments))
+            (setq crs--buffer-metadata (or new-metadata existing-metadata))
+            (setq crs--buffer-reviews (or new-reviews existing-reviews))
+            (setq crs--buffer-commits (or new-commits existing-commits))
+            (setq crs--buffer-images (or new-images existing-images))
+            (setq crs--buffer-preamble (or new-preamble existing-preamble))
+            (setq crs--buffer-show-comments new-show-comments)
+            (setq crs--buffer-annotations (or new-annotations existing-annotations))
+            (setq crs--buffer-show-annotations new-show-annotations)
+            (setq crs--buffer-review-feedback existing-review-feedback)
+
+            (let ((final-pos
+                   (cond
+                    ;; First try using context (filename + position) for accurate restoration
+                    ((and target-context (nth 0 target-context) (nth 1 target-context))
+                     (let* ((ctx-filename (nth 0 target-context))
+                            (ctx-position (nth 1 target-context))
+                            (found-line (crs--find-position-in-diff ctx-filename ctx-position)))
+                       (if found-line
+                           (progn
+                             (goto-char (point-min))
+                             (forward-line (1- found-line))
+                             (point))
+                         ;; Fallback to target-line if context-based search fails
+                         (when target-line
+                           (goto-char (point-min))
+                           (forward-line (1- target-line))
+                           (if (> (point) (point-max))
+                               (point-max)
+                             (point))))))
+                    ;; Fallback to absolute line number
+                    (target-line
                      (progn
                        (goto-char (point-min))
-                       (forward-line (1- found-line))
-                       (point))
-                   ;; Fallback to target-line if context-based search fails
-                   (when target-line
-                     (goto-char (point-min))
-                     (forward-line (1- target-line))
-                     (if (> (point) (point-max))
-                         (point-max)
-                       (point))))))
-              ;; Fallback to absolute line number
-              (target-line
-               (progn
-                 (goto-char (point-min))
-                 (forward-line (1- target-line))
-                 (if (> (point) (point-max))
-                     (point-max)
-                   (point))))
-              ;; Default: restore old position
-              (t (min old-pos (point-max))))))
-        (goto-char final-pos)
-        ;; Also update point in any windows showing this buffer
-        (dolist (win (get-buffer-window-list buffer nil t))
-          (set-window-point win final-pos)))
-      (setq buffer-read-only t)
+                       (forward-line (1- target-line))
+                       (if (> (point) (point-max))
+                           (point-max)
+                         (point))))
+                    ;; Default: restore old position
+                    (t (min old-pos (point-max))))))
+              (goto-char final-pos)
+              ;; Also update point in any windows showing this buffer
+              (dolist (win (get-buffer-window-list buffer nil t))
+                (set-window-point win final-pos)))
+            (setq buffer-read-only t))
+        ;; Only now is the buffer the one the reviewer sees: the HTML
+        ;; bodies are rendered (one placeholder line becomes as many lines
+        ;; as the description or comment has), the buffer-locals are back,
+        ;; point is restored and the buffer is read-only. A hook that reads
+        ;; the buffer needs that -- diff-lsp.el's `lsp' snapshots it to the
+        ;; tempfile diff-lsp maps lines with, and the snapshot taken before
+        ;; the HTML was rendered put every diff line off by the extra lines
+        ;; the description renders to. Run from the cleanup, so a render
+        ;; that fails past the mode switch still runs them, and outside
+        ;; the `inhibit-read-only' the rendering binds.
+        (when mode-set
+          (let ((inhibit-read-only nil))
+            (run-mode-hooks))))
       (when refresh-filter
-        (crs--refresh-diff-filter buffer)))))
+        (crs--refresh-diff-filter buffer))
+      ;; A fresh payload can bring new comments, reviews or a new
+      ;; description: an open discussion buffer shows them too.  A toggle
+      ;; (CONTENT nil) changes nothing it shows.
+      (when (and content (listp content))
+        (crs--refresh-discussion buffer)))))
 
 (provide 'crs-render)
 ;;; crs-render.el ends here

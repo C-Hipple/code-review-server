@@ -27,6 +27,8 @@
 (require 'crs-ai)
 (require 'crs-diagram)
 (require 'crs-filtered-diff)
+(require 'crs-chat)
+(require 'crs-discussion)
 
 
 ;;; Keybindings
@@ -73,7 +75,9 @@
   "R" #'crs-rerun-plugin
   "C" #'crs-get-ai-output
   "M" #'crs-show-change-diagram
+  "t" #'crs-chat
   "H" #'crs-toggle-comments
+  "s" #'crs-show-discussion
   "L" #'crs-copy-github-line-link
   "A" #'crs-toggle-annotations
   "F" #'crs-show-filtered-diff
@@ -90,6 +94,18 @@
 
 (define-keymap :keymap crs-outdated-comments-mode-map
   "q" #'crs-quit-outdated-comments)
+
+;; The discussion buffer is a special-mode buffer, so q quits it as usual.
+(define-keymap :keymap crs-discussion-mode-map
+  "RET" #'crs-discussion-visit-thread
+  "<return>" #'crs-discussion-visit-thread
+  "n" #'crs-discussion-next-thread
+  "p" #'crs-discussion-previous-thread
+  "]" #'crs-discussion-next-thread
+  "[" #'crs-discussion-previous-thread
+  "TAB" #'crs-toggle-section
+  "<tab>" #'crs-toggle-section
+  "g" #'crs-discussion-sync)
 
 (define-keymap :keymap comment-edit-mode-map
   "C-c C-c" #'crs-submit-comment
@@ -111,6 +127,45 @@
   "r" #'crs-ai-refresh
   "R" #'crs-ai-rerun
   "q" #'crs-quit-ai-output)
+
+;; The chat buffer is editable below its line, so its keys are all C-c
+;; ones, chosen to leave markdown-mode's useful ones alone: C-c C-f / C-c
+;; C-b still step between turns, C-c C-o follows a link.  The session keys:
+;; C-c C-v views the PR's sessions, C-c C-y forks this one (a Y is a fork),
+;; C-c C-t retitles it, and C-c { / C-c } step to the previous / next.
+;; C-c C-a picks the agent and C-c C-e the model.  Images: C-c C-i
+;; attaches a file (markdown's "insert image"), C-c C-p pastes the
+;; clipboard's (markdown's previous heading is C-c C-b here too, every turn
+;; being a top-level one), C-c DEL takes one off, and `yank' pastes an
+;; image when the clipboard holds one and no text.
+(define-keymap :keymap crs-chat-mode-map
+  "C-c C-c" #'crs-chat-send
+  "C-c RET" #'crs-chat-send
+  "C-c C-k" #'crs-chat-stop
+  "C-c C-n" #'crs-chat-new
+  "C-c C-y" #'crs-chat-fork
+  "C-c C-t" #'crs-chat-rename
+  "C-c C-w" #'crs-chat-switch
+  "C-c C-v" #'crs-chat-sessions
+  "C-c {" #'crs-chat-previous-session
+  "C-c }" #'crs-chat-next-session
+  "C-c C-a" #'crs-chat-select-agent
+  "C-c C-e" #'crs-chat-select-model
+  "C-c C-r" #'crs-chat-refresh
+  "C-c C-d" #'crs-chat-delete
+  "C-c C-i" #'crs-chat-attach-image
+  "C-c C-p" #'crs-chat-paste-image
+  "C-c DEL" #'crs-chat-remove-image
+  "<remap> <yank>" #'crs-chat-yank
+  "C-c C-q" #'crs-chat-quit)
+
+(define-keymap :keymap crs-chat-sessions-mode-map
+  "RET" #'crs-chat-sessions-open
+  "n" #'crs-chat-sessions-new
+  "f" #'crs-chat-sessions-fork
+  "R" #'crs-chat-sessions-rename
+  "d" #'crs-chat-sessions-delete
+  "D" #'crs-chat-sessions-delete)
 
 (with-eval-after-load 'evil
   ;; Global normal-state leader bindings: available in any buffer/mode,
@@ -153,7 +208,9 @@
     "R" #'crs-rerun-plugin
     "C" #'crs-get-ai-output
     "M" #'crs-show-change-diagram
+    "t" #'crs-chat
     "H" #'crs-toggle-comments
+    "s" #'crs-show-discussion
     "L" #'crs-copy-github-line-link
     "A" #'crs-toggle-annotations
     "F" #'crs-show-filtered-diff
@@ -185,7 +242,9 @@
     "R" #'crs-rerun-plugin
     "C" #'crs-get-ai-output
     "M" #'crs-show-change-diagram
+    "t" #'crs-chat
     "H" #'crs-toggle-comments
+    "s" #'crs-show-discussion
     "L" #'crs-copy-github-line-link
     "A" #'crs-toggle-annotations
     "F" #'crs-show-filtered-diff
@@ -203,18 +262,29 @@
   ;; crs-outdated-comments-mode
   (evil-define-key 'normal crs-outdated-comments-mode-map
     "q" #'crs-quit-outdated-comments)
+  ;; crs-discussion-mode: a special-mode buffer, which evil may open in
+  ;; motion state rather than normal.  ] / [ step between threads, as they
+  ;; step between PRs in a review buffer.
+  (evil-define-key '(normal motion) crs-discussion-mode-map
+    (kbd "RET") #'crs-discussion-visit-thread
+    (kbd "TAB") #'crs-toggle-section
+    (kbd "<tab>") #'crs-toggle-section
+    "]" #'crs-discussion-next-thread
+    "[" #'crs-discussion-previous-thread
+    "gr" #'crs-discussion-sync
+    "q" #'quit-window)
   ;; comment-edit-mode
   (evil-define-key 'normal comment-edit-mode-map
-    "C-c C-c" #'crs-submit-comment
-    "C-c C-k" #'crs-abort-comment
-    ", c" #'crs-submit-comment
-    ", k" #'crs-abort-comment)
+    (kbd "C-c C-c") #'crs-submit-comment
+    (kbd "C-c C-k") #'crs-abort-comment
+    (kbd ", c") #'crs-submit-comment
+    (kbd ", k") #'crs-abort-comment)
   (evil-define-key 'insert comment-edit-mode-map
-    "C-c C-c" #'crs-submit-comment
-    "C-c C-k" #'crs-abort-comment)
+    (kbd "C-c C-c") #'crs-submit-comment
+    (kbd "C-c C-k") #'crs-abort-comment)
   (evil-define-key 'visual comment-edit-mode-map
-    "C-c C-c" #'crs-submit-comment
-    "C-c C-k" #'crs-abort-comment)
+    (kbd "C-c C-c") #'crs-submit-comment
+    (kbd "C-c C-k") #'crs-abort-comment)
   ;; crs-plugin-output-mode
   (evil-define-key 'normal crs-plugin-output-mode-map
     "r" #'crs-refresh-plugin-output
@@ -232,7 +302,42 @@
   (evil-define-minor-mode-key 'normal 'crs-diagram-view-mode
     "r" #'crs-ai-refresh
     "R" #'crs-ai-rerun
-    "q" #'crs-quit-ai-output))
+    "q" #'crs-quit-ai-output)
+  ;; crs-chat-mode: write in insert state, as in a comment buffer; the
+  ;; normal-state leader keys mirror the C-c ones.
+  (evil-define-key 'normal crs-chat-mode-map
+    (kbd "C-c C-c") #'crs-chat-send
+    (kbd "C-c C-k") #'crs-chat-stop
+    (kbd ", c") #'crs-chat-send
+    (kbd ", k") #'crs-chat-stop
+    (kbd ", n") #'crs-chat-new
+    (kbd ", f") #'crs-chat-fork
+    (kbd ", t") #'crs-chat-rename
+    (kbd ", w") #'crs-chat-switch
+    (kbd ", s") #'crs-chat-sessions
+    (kbd ", [") #'crs-chat-previous-session
+    (kbd ", ]") #'crs-chat-next-session
+    (kbd ", a") #'crs-chat-select-agent
+    (kbd ", e") #'crs-chat-select-model
+    (kbd ", r") #'crs-chat-refresh
+    (kbd ", d") #'crs-chat-delete
+    (kbd ", i") #'crs-chat-attach-image
+    (kbd ", p") #'crs-chat-paste-image
+    (kbd ", x") #'crs-chat-remove-image
+    "q" #'crs-chat-quit)
+  (evil-define-key 'insert crs-chat-mode-map
+    (kbd "C-c C-c") #'crs-chat-send
+    (kbd "C-c C-k") #'crs-chat-stop)
+  ;; The session list: a tabulated list, read in normal state.
+  (evil-define-key 'normal crs-chat-sessions-mode-map
+    (kbd "RET") #'crs-chat-sessions-open
+    "n" #'crs-chat-sessions-new
+    "f" #'crs-chat-sessions-fork
+    "R" #'crs-chat-sessions-rename
+    "d" #'crs-chat-sessions-delete
+    "D" #'crs-chat-sessions-delete
+    "gr" #'revert-buffer
+    "q" #'quit-window))
 
 (provide 'crs-client)
 

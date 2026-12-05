@@ -1,11 +1,23 @@
-// The review chat: a conversation with a local agent (Claude Code, to start)
-// about the PR under review, held by the server. See docs/protocol.md#review-chat
-// for the RPCs these types mirror.
+// The review chat: a conversation with a local agent about the PR under
+// review, held by the server. The server config defines the agents and names
+// the default ([Chat] Agent), which a new session starts with; the reviewer
+// can pick another, or carry a session over to one by forking it. A message
+// can attach images — pasted, dropped or picked — which the agent sees with
+// it. See docs/protocol.md#review-chat for the RPCs these types mirror.
+
+import { API_BASE } from './api';
 
 /** A model a backend offers; `id` empty means "whatever the agent defaults to". */
 export interface ChatModel {
     id: string;
     name: string;
+}
+
+/** What ListChatBackends says: every agent, and the default. */
+export interface ChatAgents {
+    backends: ChatBackendInfo[];
+    /** The ID of the default agent; empty from a server that doesn't say. */
+    agent: string;
 }
 
 /** An agent the server can chat through. */
@@ -22,7 +34,11 @@ export interface ChatBackendInfo {
 
 export type ChatStatus = 'idle' | 'running';
 
-/** A chat as the list of a PR's chats shows it. */
+/**
+ * A chat as the list of a PR's chats shows it. Each chat is a session: a
+ * conversation with the agent of its own, so starting another clears the
+ * context, and going back to an older one picks it up again.
+ */
 export interface ChatSummary {
     id: string;
     owner: string;
@@ -38,6 +54,12 @@ export interface ChatSummary {
     status: ChatStatus;
     created_at: string;
     updated_at: string;
+    /** The session this one was forked from; absent for one started afresh. */
+    forked_from?: string;
+    /** How many messages the reviewer sent. */
+    turns?: number;
+    /** The start of the agent's last reply (else the reviewer's last message), on one line. */
+    preview?: string;
 }
 
 export type ChatRole = 'user' | 'assistant' | 'tool' | 'error' | 'notice';
@@ -54,6 +76,24 @@ export interface ChatMessage {
     attached?: string[];
     diff_truncated?: boolean;
     head_sha?: string;
+    /** The images a reviewer's message attached. */
+    images?: ChatImage[];
+}
+
+/** An image a reviewer's message attached, as the server keeps it. */
+export interface ChatImage {
+    /** Where it is in the chat's working directory: `images/<hash>.png`. */
+    file: string;
+    /** What the reviewer called it; absent for one pasted. */
+    name?: string;
+    mime_type: string;
+    size: number;
+}
+
+/** An image as StartChat and SendChatMessage take one: its name and its bytes in base64. */
+export interface ChatImageArg {
+    Name: string;
+    Data: string;
 }
 
 export interface Chat extends ChatSummary {
@@ -100,15 +140,64 @@ export function parseChatChanged(data: unknown): ChatChanged | null {
 }
 
 /**
- * The backend to preselect: the remembered one while it is still available,
- * else the first available, else the first listed (whose reason then shows).
+ * The default agent, which a new session starts with: the one the server
+ * names. One it names but doesn't list stands in as unavailable, so the panel
+ * says why; a server that names none (an older one) talks to its first
+ * available agent.
  */
-export function pickBackend(
-    backends: ChatBackendInfo[],
-    remembered: string | null
+export function agentBackend(agents: ChatAgents): ChatBackendInfo | null {
+    const { backends, agent } = agents;
+    if (!agent) return backends.find(b => b.available) ?? backends[0] ?? null;
+    return (
+        backends.find(b => b.id === agent) ?? {
+            id: agent,
+            name: agent,
+            available: false,
+            reason: "the server's config names it as the chat agent, but doesn't define it.",
+            models: [],
+            default_model: '',
+        }
+    );
+}
+
+/** The agent called `id` among `backends`, else the default (`agentBackend`). */
+export function findAgent(
+    agents: ChatAgents,
+    id: string | null | undefined
 ): ChatBackendInfo | null {
-    const known = backends.find(b => b.id === remembered && b.available);
-    return known ?? backends.find(b => b.available) ?? backends[0] ?? null;
+    return (id ? agents.backends.find(b => b.id === id) : undefined) ?? agentBackend(agents);
+}
+
+/** An agent as a picker offers it. */
+export interface AgentOption {
+    id: string;
+    /** Its name, marked "(default)" for the default and "(unavailable)" for one that can't run. */
+    label: string;
+    available: boolean;
+}
+
+/**
+ * The agents to pick from for a new session, in the server's order: every
+ * one it lists, the ones that can't run marked (picking one says why).
+ */
+export function agentOptions(agents: ChatAgents): AgentOption[] {
+    const defaultId = agentBackend(agents)?.id;
+    return agents.backends.map(b => ({
+        id: b.id,
+        label:
+            b.name +
+            (b.id === defaultId && agents.backends.length > 1 ? ' (default)' : '') +
+            (b.available ? '' : ' (unavailable)'),
+        available: b.available,
+    }));
+}
+
+/** The agents a session talking to `current` can be carried over to: the others that can run. */
+export function otherAgents(
+    backends: ChatBackendInfo[] | null,
+    current: string
+): ChatBackendInfo[] {
+    return (backends ?? []).filter(b => b.available && b.id !== current);
 }
 
 /** The model to preselect for `backend`: the remembered one if it offers it, else its default. */
@@ -128,6 +217,55 @@ export function modelLabel(backend: ChatBackendInfo | undefined, model: string):
 /** The PR has moved on since the chat attached its diff. */
 export function chatIsStale(chat: Pick<Chat, 'head_sha' | 'current_sha'>): boolean {
     return !!chat.head_sha && !!chat.current_sha && chat.head_sha !== chat.current_sha;
+}
+
+/** "just now", "5m ago", "3h ago", "2d ago", else the date: when a session was last active. */
+export function relativeTime(iso: string | undefined, now: number): string {
+    if (!iso) return '';
+    const then = Date.parse(iso);
+    if (Number.isNaN(then)) return '';
+    const seconds = Math.max(0, Math.floor((now - then) / 1000));
+    if (seconds < 45) return 'just now';
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.round(hours / 24);
+    if (days < 7) return `${days}d ago`;
+    return iso.slice(0, 10);
+}
+
+/** What a chat's agent is called: its name as the server lists it, else its ID. */
+export function agentLabel(backends: ChatBackendInfo[] | null, id: string): string {
+    return backends?.find(b => b.id === id)?.name ?? id;
+}
+
+/**
+ * What a session list says about a session besides its title:
+ * "2 turns · 5m ago · Claude Code · Sonnet · $0.04".
+ */
+export function sessionDetail(
+    session: ChatSummary,
+    backends: ChatBackendInfo[] | null,
+    now: number
+): string {
+    const turns = session.turns ?? 0;
+    const parts = [
+        turns === 1 ? '1 turn' : `${turns} turns`,
+        relativeTime(session.updated_at, now),
+        session.backend ? agentLabel(backends, session.backend) : null,
+        modelLabel(
+            backends?.find(b => b.id === session.backend),
+            session.model
+        ),
+        formatCost(session.cost_usd),
+    ];
+    return parts.filter(Boolean).join(' · ');
+}
+
+/** Whether any of the PR's sessions has its agent answering, the open one included. */
+export function anySessionRunning(chats: ChatSummary[], open: Chat | null): boolean {
+    return open?.status === 'running' || chats.some(c => c.status === 'running');
 }
 
 /** A cost worth showing, or null: nothing for a chat that cost nothing yet. */
@@ -162,14 +300,16 @@ export function attachedLabel(message: ChatMessage): string | null {
 /**
  * Whether the hover-opened panel should close now the pointer has left it.
  * It stays while the reviewer is working in it: pinned open, focus inside it,
- * or a message half written.
+ * or a message half written (words or images).
  */
 export function shouldCloseOnLeave(state: {
     pinned: boolean;
     focusInside: boolean;
     draft: string;
+    /** How many images the message being written attaches. */
+    images?: number;
 }): boolean {
-    return !state.pinned && !state.focusInside && state.draft.trim() === '';
+    return !state.pinned && !state.focusInside && state.draft.trim() === '' && !state.images;
 }
 
 /** The send keystroke: Enter alone sends; Shift+Enter (or an IME composing) is a newline. */
@@ -182,25 +322,192 @@ export function isSendKey(e: {
     return e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing;
 }
 
-const BACKEND_KEY = 'crs.chat.backend';
-const MODEL_KEY = 'crs.chat.model';
+/** The kinds of image a message can attach: the ones the models read. */
+export const CHAT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+/** The most a message can attach, as the server has it. */
+export const MAX_CHAT_IMAGES = 10;
+export const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_CHAT_IMAGES_BYTES = 40 * 1024 * 1024;
 
-/** The backend and model last chosen, remembered per browser. */
-export function loadChatPrefs(): { backend: string | null; model: string | null } {
+/** An image attached to the message being written, not sent yet. */
+export interface PendingImage {
+    id: string;
+    /** The file's name; empty for an image pasted from the clipboard. */
+    name: string;
+    file: Blob;
+    /** An object URL for its thumbnail, revoked once it is sent or removed. */
+    url: string;
+}
+
+/** A file, as a paste, a drop or a file picker hands one over. */
+interface ImageFile {
+    name: string;
+    type: string;
+    size: number;
+}
+
+/**
+ * "12 MB", "20.1 MB", "340 KB", "800 bytes". Rounded up to a tenth, so a size
+ * just over a limit never reads as the limit itself.
+ */
+export function byteSize(n: number): string {
+    if (n < 1024) return `${n} bytes`;
+    const [unit, name] = n >= 1024 * 1024 ? [1024 * 1024, 'MB'] : [1024, 'KB'];
+    const tenths = Math.ceil((n * 10) / unit);
+    return tenths % 10 === 0
+        ? `${tenths / 10} ${name}`
+        : `${Math.floor(tenths / 10)}.${tenths % 10} ${name}`;
+}
+
+/**
+ * The kind of image `head`, a file's first bytes, says it is, of those a
+ * message can attach (`CHAT_IMAGE_TYPES`); '' for none. The signatures the
+ * server tells them by.
+ */
+export function sniffImageType(head: Uint8Array): string {
+    const at = (offset: number, text: string) =>
+        [...text].every((c, i) => head[offset + i] === c.charCodeAt(0));
+    if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+    if (at(0, '\xff\xd8\xff')) return 'image/jpeg';
+    if (at(0, 'GIF87a') || at(0, 'GIF89a')) return 'image/gif';
+    if (at(0, 'RIFF') && at(8, 'WEBPVP')) return 'image/webp';
+    return '';
+}
+
+/**
+ * The kind of image `file` is, of those a message can attach: the browser's
+ * word for it when that is one, else what its first bytes say, as the server
+ * tells (a screenshot saved without an extension comes with no type); '' for
+ * none.
+ */
+export async function imageTypeOf(file: Blob): Promise<string> {
+    if (CHAT_IMAGE_TYPES.includes(file.type)) return file.type;
     try {
-        return {
-            backend: localStorage.getItem(BACKEND_KEY),
-            model: localStorage.getItem(MODEL_KEY),
-        };
+        return sniffImageType(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
     } catch {
-        return { backend: null, model: null };
+        return '';
     }
 }
 
-export function saveChatPrefs(backend: string, model: string): void {
+/**
+ * Which of `files` the message being written can attach, beside the images it
+ * has (`pending`): those the server will take, while they fit. `error` says
+ * why the others can't. Each file's `type` is the kind of image it is
+ * (`imageTypeOf`), which a browser doesn't always say.
+ */
+export function acceptImages<F extends ImageFile>(
+    pending: { file: { size: number } }[],
+    files: F[]
+): { accepted: F[]; error: string | null } {
+    const accepted: F[] = [];
+    let error: string | null = null;
+    let count = pending.length;
+    let total = pending.reduce((sum, p) => sum + p.file.size, 0);
+    for (const f of files) {
+        const label = f.name || 'The image';
+        if (!CHAT_IMAGE_TYPES.includes(f.type)) {
+            error = `${label} isn't a PNG, JPEG, GIF or WebP image.`;
+        } else if (f.size === 0) {
+            error = `${label} is empty.`;
+        } else if (f.size > MAX_CHAT_IMAGE_BYTES) {
+            error = `${label} is ${byteSize(f.size)}; an image can be at most ${byteSize(MAX_CHAT_IMAGE_BYTES)}.`;
+        } else if (count >= MAX_CHAT_IMAGES) {
+            error = `A message can attach at most ${MAX_CHAT_IMAGES} images.`;
+        } else if (total + f.size > MAX_CHAT_IMAGES_BYTES) {
+            error = `A message's images can come to at most ${byteSize(MAX_CHAT_IMAGES_BYTES)}.`;
+        } else {
+            accepted.push(f);
+            count++;
+            total += f.size;
+        }
+    }
+    return { accepted, error };
+}
+
+/** What a paste or a drop carries, as much of a DataTransfer as is read here. */
+interface Transfer {
+    types: readonly string[];
+    files?: ArrayLike<File> | null;
+    items?: ArrayLike<{ kind: string; type: string; getAsFile(): File | null }> | null;
+}
+
+/** The images a paste or a drop carries: its files that are images. */
+export function transferImages(data: Transfer | null | undefined): File[] {
+    if (!data) return [];
+    const out: File[] = [];
+    const files = Array.from(data.files ?? []);
+    if (files.length > 0) {
+        for (const f of files) if (f.type.startsWith('image/')) out.push(f);
+        return out;
+    }
+    // Some browsers hand a pasted screenshot over only as an item.
+    for (const item of Array.from(data.items ?? [])) {
+        if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+        const f = item.getAsFile();
+        if (f) out.push(f);
+    }
+    return out;
+}
+
+/** Whether a paste carries text too, which then pastes into the message as usual. */
+export function transferHasText(data: Transfer | null | undefined): boolean {
+    return !!data && data.types.includes('text/plain');
+}
+
+/** Whether a drag carries files, which the panel takes when they are images. */
+export function transferHasFiles(data: Transfer | null | undefined): boolean {
+    return !!data && data.types.includes('Files');
+}
+
+/** How an attached image is labelled: its name, else "Image 2". */
+export function imageLabel(image: { name?: string }, index: number): string {
+    return image.name || `Image ${index + 1}`;
+}
+
+/** Where the page loads one of a chat's images: the bridge, which asks the server. */
+export function chatImageUrl(chatId: string, file: string): string {
+    const params = new URLSearchParams({ chat: chatId, file });
+    return `${API_BASE}/api/chat-image?${params}`;
+}
+
+/** Bytes in base64, as StartChat and SendChatMessage take an image's. */
+export function toBase64(bytes: Uint8Array): string {
+    let binary = '';
+    // In pieces: String.fromCharCode takes only so many arguments.
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+}
+
+/** The images of the message being written, as the RPCs take them. */
+export async function encodeImages(images: PendingImage[]): Promise<ChatImageArg[]> {
+    return Promise.all(
+        images.map(async img => ({
+            Name: img.name,
+            Data: toBase64(new Uint8Array(await img.file.arrayBuffer())),
+        }))
+    );
+}
+
+const MODEL_KEY = 'crs.chat.model';
+
+/**
+ * The model last chosen for `agent`, remembered per browser; before any was
+ * for it, the one last chosen for any agent (which `pickModel` keeps only if
+ * the agent offers it).
+ */
+export function loadChatModel(agent: string): string | null {
     try {
-        localStorage.setItem(BACKEND_KEY, backend);
-        localStorage.setItem(MODEL_KEY, model);
+        return localStorage.getItem(`${MODEL_KEY}.${agent}`) ?? localStorage.getItem(MODEL_KEY);
+    } catch {
+        return null;
+    }
+}
+
+export function saveChatModel(agent: string, model: string): void {
+    try {
+        localStorage.setItem(`${MODEL_KEY}.${agent}`, model);
     } catch {
         // Private mode or storage off: the picker just starts at the default.
     }

@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"crs/ai"
+	"crs/chat"
 	"crs/config"
 	"crs/database"
+	"crs/forge"
 	"crs/git_tools"
 	"crs/workflows"
 	"encoding/json"
@@ -39,7 +41,11 @@ func RunServer() {
 	aiRunner.OnChange = notifyAIOutputChanged
 	// And each step of a review chat.
 	chatManager.OnChange = notifyChatChanged
+	stopChatAgentsOnSignal()
 	server.ServeCodec(jsonrpc.NewServerCodec(&Stdio{out: out}))
+	// Stdin closed: the client has gone, and the server goes with it, taking
+	// the chats' agents along.
+	chat.StopAgents()
 }
 
 type Stdio struct {
@@ -710,11 +716,11 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 	// or that this connection may not submit at all — before any draft is
 	// touched: a refused submit leaves every one of them in place.
 	viewer := h.viewer()
-	identity, err := h.writeClientFor(viewer, writeSubmitReview)
+	identity, err := h.writeClientFor(viewer, writeSubmitReview, args.Owner, args.Repo)
 	if err != nil {
 		return err
 	}
-	client := identity.client
+	f := identity.writer
 
 	// Held until the drafts GitHub took are deleted (step 4), not through
 	// the refetch: what a second submit must not do is read them first.
@@ -764,7 +770,7 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 			continue
 		}
 		if anchor, ok := resolveReplyAnchor(c, pending); ok {
-			if err := git_tools.SubmitReply(client, args.Owner, args.Repo, args.Number, *c.Body, anchor); err != nil {
+			if err := f.SubmitReply(args.Owner, args.Repo, args.Number, *c.Body, anchor); err != nil {
 				// A linked token GitHub no longer accepts fails every call
 				// after this one too: stop here, drafts kept, and have the
 				// user link again.
@@ -831,7 +837,7 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 			reviewRequest.Body = &args.Body
 		}
 
-		if err := git_tools.SubmitReview(client, args.Owner, args.Repo, args.Number, reviewRequest); err != nil {
+		if err := f.SubmitReview(args.Owner, args.Repo, args.Number, reviewRequest); err != nil {
 			// The comments that would have ridden along are still in the
 			// database, so a retry sends exactly what did not make it.
 			if refusal := identity.refused(err); refusal != nil {
@@ -895,7 +901,7 @@ type MergePRReply struct {
 // not specify one. We deliberately do not second-guess merge state here:
 // clients should rely on `merged` and `message` from the response.
 func (h *RPCHandler) MergePR(args *MergePRArgs, reply *MergePRReply) error {
-	identity, err := h.writeClientFor(h.viewer(), writeMerge)
+	identity, err := h.writeClientFor(h.viewer(), writeMerge, args.Owner, args.Repo)
 	if err != nil {
 		return err
 	}
@@ -904,7 +910,7 @@ func (h *RPCHandler) MergePR(args *MergePRArgs, reply *MergePRReply) error {
 		method = "squash"
 	}
 
-	result, err := git_tools.MergePR(identity.client, args.Owner, args.Repo, args.Number, method)
+	result, err := identity.writer.MergePR(args.Owner, args.Repo, args.Number, method)
 	if err != nil {
 		if refusal := identity.refused(err); refusal != nil {
 			return refusal
@@ -1493,6 +1499,7 @@ func (h *RPCHandler) UpdateConfig(args *UpdateConfigArgs, reply *UpdateConfigRep
 func validateConfig(cfg *config.Config) []config.ValidationError {
 	problems := config.Validate(cfg)
 	problems = append(problems, workflows.ValidateWorkflows(cfg.RawWorkflows, cfg.Repos)...)
+	problems = append(problems, workflows.ValidateRepoForges(cfg)...)
 	return append(problems, aiRunner.Registry().Validate(cfg.AIFeatures)...)
 }
 
@@ -1886,10 +1893,10 @@ func (h *RPCHandler) GetHunkContext(args *GetHunkContextArgs, reply *GetHunkCont
 	} else {
 		ref = baseSHA
 	}
-	// Fall back to GitHub API only if the cached SHA is missing.
+	// Fall back to the forge's API only if the cached SHA is missing.
+	f := forge.ForRepo(args.Owner, args.Repo)
 	if ref == "" {
-		client := git_tools.GetGithubClient()
-		pr, _, err := client.PullRequests.Get(context.Background(), args.Owner, args.Repo, args.Number)
+		pr, err := f.GetPR(context.Background(), args.Owner, args.Repo, args.Number)
 		if err != nil {
 			return fmt.Errorf("error fetching PR: %w", err)
 		}
@@ -1901,12 +1908,11 @@ func (h *RPCHandler) GetHunkContext(args *GetHunkContextArgs, reply *GetHunkCont
 	}
 
 	// Try reading from the local repo first via "git show <ref>:<path>".
-	// Falls back to the GitHub API only if the local repo isn't available.
+	// Falls back to the forge's API only if the local repo isn't available.
 	content, err := getFileContentLocal(args.Repo, ref, args.Filename)
 	if err != nil {
-		slog.Info("Local git show failed, falling back to GitHub API", "file", args.Filename, "error", err)
-		client := git_tools.GetGithubClient()
-		content, err = git_tools.GetFileContent(client, args.Owner, args.Repo, args.Filename, ref)
+		slog.Info("Local git show failed, falling back to the forge's API", "file", args.Filename, "forge", f.ID(), "error", err)
+		content, err = f.FileContent(args.Owner, args.Repo, args.Filename, ref)
 		if err != nil {
 			slog.Error("Error fetching file content for hunk context", "file", args.Filename, "ref", ref, "error", err)
 			return err

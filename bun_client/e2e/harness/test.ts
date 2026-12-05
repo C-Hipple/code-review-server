@@ -125,6 +125,11 @@ class Backend {
         return this.rpc('E2E.SetChatAvailable', { available });
     }
 
+    /** Offer these chat agents ("claude", the default, and "hermes"). */
+    setChatAgents(ids: string[]) {
+        return this.rpc('E2E.SetChatAgents', { ids });
+    }
+
     /** Stop or resume the backend's heartbeats. */
     setHeartbeat(beating: boolean) {
         return this.rpc('E2E.SetHeartbeat', { beating });
@@ -226,9 +231,11 @@ export interface PRUpdateFields {
 
 export interface LspMessage {
     jsonrpc: string;
-    id?: number;
+    id?: number | string;
     method?: string;
     params?: any;
+    result?: any;
+    error?: any;
 }
 
 export interface LspLogEntry {
@@ -265,6 +272,13 @@ export class LspLog {
 
     spawns(role: Role) {
         return this.entries(role).filter(e => e.event === 'spawn');
+    }
+
+    /** Answers the server got to requests it made, oldest first. */
+    responses(role: Role): LspMessage[] {
+        return this.entries(role)
+            .filter(e => e.event === 'recv' && e.msg && e.msg.method === undefined)
+            .map(e => e.msg!);
     }
 
     /** Messages with `method` received by the server, oldest first. */
@@ -335,6 +349,16 @@ export function diffRow(page: Page, text: string) {
     return page.locator('.hover-line').filter({ hasText: text });
 }
 
+/** The comment tray down the review's right edge. */
+export function tray(page: Page) {
+    return page.getByRole('complementary', { name: 'Comments' });
+}
+
+/** A thread's card in the comment tray, by text it holds. */
+export function trayThread(page: Page, text: string) {
+    return tray(page).locator('article').filter({ hasText: text });
+}
+
 /**
  * The design system's Modal by its title. It renders no dialog role, so this
  * walks up from the title heading: <modal><header><h2>.
@@ -348,7 +372,12 @@ export function modal(page: Page, title: string) {
  * wherever syntax highlighting happened to split it into spans. This is how
  * a reviewer asks for LSP info: the click position becomes the column.
  */
-export async function clickWord(container: Locator, word: string, nth = 0) {
+export async function clickWord(
+    container: Locator,
+    word: string,
+    nth = 0,
+    modifiers: ('Control' | 'Meta' | 'Alt' | 'Shift')[] = []
+) {
     await container.scrollIntoViewIfNeeded();
     const point = await container.evaluate(
         (el, { word, nth }) => {
@@ -380,5 +409,8 @@ export async function clickWord(container: Locator, word: string, nth = 0) {
         { word, nth }
     );
     if (!point) throw new Error(`"${word}" not found in ${container}`);
-    await container.page().mouse.click(point.x, point.y);
+    const { keyboard, mouse } = container.page();
+    for (const key of modifiers) await keyboard.down(key);
+    await mouse.click(point.x, point.y);
+    for (const key of modifiers) await keyboard.up(key);
 }

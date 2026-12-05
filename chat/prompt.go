@@ -99,6 +99,9 @@ func header(pr PRContext) string {
 type historyEntry struct {
 	reviewer bool
 	text     string
+	// images are the images a reviewer's message attached, which the chat's
+	// working directory holds (a fork's, copies).
+	images []StoredImage
 }
 
 // openingPrompt is the first message of a conversation with the agent: that
@@ -119,7 +122,11 @@ func openingPrompt(pr PRContext, history []historyEntry, message string) (string
 			if h.reviewer {
 				who = "**Reviewer:**"
 			}
-			b.WriteString(who + " " + strings.TrimSpace(h.text) + "\n\n")
+			text := strings.TrimSpace(h.text)
+			if len(h.images) > 0 {
+				text = strings.TrimSpace(text + " (attached " + imageFiles(h.images) + ", in your working directory)")
+			}
+			b.WriteString(who + " " + text + "\n\n")
 		}
 		b.WriteString("The reviewer now says:\n\n")
 	}
@@ -230,4 +237,12 @@ func titleFor(message string) string {
 	}
 	runes := []rune(t)
 	return strings.TrimSpace(string(runes[:maxTitle-1])) + "…"
+}
+
+// forkTitle is the title of a fork of a chat titled title.
+func forkTitle(title string) string {
+	if strings.TrimSpace(title) == "" {
+		return "Fork"
+	}
+	return titleFor("Fork: " + title)
 }

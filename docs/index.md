@@ -1,19 +1,21 @@
 # code-review-server
 
-![Bun Client](img/bun-client-list.png)
+![Web client pull request list](img/bun-client-list.png)
 
-![Emacs Client](img/emacs-client.png)
+![Web client review](img/bun-review.png)
+
+![Emacs client review](img/emacs-review.png)
 
 code-review-server is a service which runs highly configurable workflows to load code reviews which you are interested into easily managed customizable interfaces.
 
 ## Documentation Sections
 
-- [Clients](clients.md): Information on using the bundled Web, TUI, and Emacs clients and the Chrome extension.
+- [Clients](clients.md): Information on using the bundled Web, Emacs and TUI clients and the Chrome extension, and the other clients built on the protocol.
 - [Command-Line Interface](cli.md): Query the database directly without starting the RPC server using CLI flags.
 - [Configuration](configuration.md): Detailed guide on `codereviewserver.toml` configuration, including workflows and general settings.
 - [Filters](filters.md): Learn how to filter PRs in your workflows with powerful query options.
 - [Plugins](plugins.md): Extend the server's functionality with custom plugins or use the included AI-powered ones.
-- [Reviewing Code](reviewing.md): Learn about the fast, cached, and LSP-integrated review process.
+- [Reviewing Code](reviewing.md): Learn about the fast, cached, and LSP-integrated review process, including how to set up [diff-lsp](reviewing.md#setting-up-diff-lsp) and diff-lsp.el.
 - [JSON-RPC Protocol](protocol.md): The full specification of the JSON-RPC API used by clients.
 - [Building Clients](building_clients.md): Guide for developers wishing to create new clients for Code Review Server.
 
@@ -80,11 +82,11 @@ code-review-server is a service which runs highly configurable workflows to load
     bun start
     ```
 
+    **Emacs Client (Brief):**
+    Evaluate `client.el/crs-client.el` and run `(crs-start-server)`.
+
     **TUI Client (Brief):**
     ```bash
     cargo install --path tui_client
     crs-tui
     ```
-
-    **Emacs Client (Brief):**
-    Evaluate `client.el/crs-client.el` and run `(crs-start-server)`.

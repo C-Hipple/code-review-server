@@ -29,7 +29,7 @@ interface AnnotationCardProps {
 }
 
 // The expanded form of a line's (or file's) plugin annotations, rendered
-// beneath the row it belongs to — the annotation counterpart of CommentThread.
+// beneath the row it belongs to.
 export default function AnnotationCard({
     annotations,
     showLines,
@@ -49,7 +49,7 @@ export default function AnnotationCard({
                     ? {
                           position: 'sticky',
                           left: 0,
-                          maxWidth: 'calc(100vw - 48px)',
+                          maxWidth: 'calc(100cqw - 48px)',
                       }
                     : {}),
                 border: '1px solid var(--border)',

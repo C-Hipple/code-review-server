@@ -49,6 +49,7 @@ RepoLocation: str [optional, default="~/"]
 DesktopNotifications: bool [optional, default=false]
 SectionPriority: map[string]int [optional]
 SectionSorting: map[string]string [optional]
+DefaultForge: str [optional, default="github"]
 UserActiveHours: int [optional, default=24]
 UserRetentionDays: int [optional, default=7]
 AllowServerIdentityActions: bool [optional, default=false]
@@ -62,6 +63,7 @@ GitHubOAuthScopes: str [optional, default="repo"]
 - **GithubUsername**: Your GitHub login. Required by every filter that compares PRs against you (`FilterMyPRs`, `FilterNotMyPRs`, `FilterMyReviewRequested`, `FilterWaitingOnMe`, `FilterWaitingOnAuthor`) and by `ListMyPRsWorkflow`. A workflow may set its own `GithubUsername` to override this; if neither is set, workflows using those filters are skipped at startup with an error in the log rather than running with no identity and matching nothing.
 - **RepoLocation**: The directory where you keep your git repositories. It defaults to "~/" if not defined. This is used for LSP integration or other lookup tools which need to read the code of the repo you're reviewing.
 - **DesktopNotifications**: When `true`, sends a desktop notification each time a PR is newly added to a section. Defaults to `false`. Currently only macOS is supported (via `osascript`); enabling this on other operating systems will log an error.
+- **DefaultForge**: The forge — the service PRs live on — that workflows naming none talk to. Leave it out for GitHub. See [Forges](#forges).
 
 `UserActiveHours`, `UserRetentionDays`, `AllowServerIdentityActions`, `GitHubOAuthClientID` and `GitHubOAuthScopes` only matter to a [hosted server](hosted_server.md), which keeps dashboards for registered users as well as its own; a server only you use has no users and ignores them. The config file's workflows are the server's own and fill the dashboard a local client sees. Each user's workflows fill a dashboard of their own, their drafts and feedback are theirs alone, and their workflows never send desktop notifications, which would pop up on the server's machine rather than theirs.
 
@@ -95,6 +97,7 @@ Root level:
 - `UserActiveHours` or `UserRetentionDays` is negative.
 - `GitHubOAuthClientID` contains a space, or a `GitHubOAuthScopes` entry is not a scope name (lower-case letters, digits, `_` and `:`, e.g. `repo`, `read:org`).
 - A `[GitHubAPI]` key names something other than `rest` or `graphql` (see [GitHub API](#github-api)).
+- `DefaultForge` names a forge the config doesn't define, or a `[Forges.<id>]` table's `Kind` is one this server has no driver for (see [Forges](#forges)).
 - `[Webhooks]` sets a `ListenAddress` that isn't `host:port`, or sets one with no secret — neither `Secret` nor `CRS_WEBHOOK_SECRET` — to verify deliveries with; its `Path` doesn't start with `/`; a `Repos` entry is neither `owner/repo` nor `owner/*`; or `FullRefreshInterval` is negative (see [GitHub Webhooks](webhooks.md)).
 - `[Webhooks.PubSub]` sets other keys but no `Subscription`; its `Subscription` isn't `projects/<project>/subscriptions/<subscription>`; its `CredentialsFile` is a relative path; or `[Webhooks]` sets a `ListenAddress` as well — deliveries come from one or the other (see [Receiving Deliveries from Pub/Sub](webhooks.md#receiving-deliveries-from-pubsub)).
 
@@ -108,6 +111,7 @@ Per workflow:
 - `PRState` is set to something other than `open`, `closed`, or `all`.
 - The workflow has no repositories to work with: neither its own `Repos` nor a root-level `Repos` list. (The search-driven types — `WaitingOnMeWorkflow` and `MyReviewRequestsWorkflow` — need no repositories and are exempt.)
 - `ProjectListWorkflow` is missing `JiraEpic`, or `SingleRepoSyncReviewRequestsWorkflow` is missing a valid `Repo`.
+- `Forge` names a forge the config doesn't define, or the workflow lists a repository that another workflow lists on a different forge (see [Forges](#forges)).
 
 Plugins and AI features:
 
@@ -130,11 +134,14 @@ IncludeDiff: bool
 Teams: list[str]
 DesktopNotifications: bool [optional]
 AlwaysRunPlugins: list[str] [optional]
+Forge: str [optional]
 ```
 
 The `GithubUsername` can be set at the top level of the config file. If a workflow does not have a `GithubUsername` set, it will inherit the top-level setting. This is useful for setting a default user for all workflows.
 
 `DesktopNotifications` on a workflow overrides the top-level `DesktopNotifications` setting for that workflow only. Omit it to inherit the global value; set it to `true` or `false` to force notifications on or off for this workflow. This lets you keep notifications globally off but opt in on a specific workflow (e.g. review requests) — or vice versa.
+
+`Forge` names the forge the workflow's PRs come from; leave it out for the config's `DefaultForge` — see [Forges](#forges).
 
 `AlwaysRunPlugins` names plugins to run on every PR in the workflow's section as though you had clicked Run on each (`--call-type explicit`): a deferred plugin (`OnlyOnDemand = true`) runs there anyway, and one that runs on its own gets an explicit run there instead of an automatic one — see [Always running a plugin in a section](plugins.md#always-running-a-plugin-in-a-section).
 
@@ -377,6 +384,40 @@ the flag always ran — or on the one `ExperimentalLLMProvider` names (`gemini` 
 feature wins over its flag. With either flag on, `ExperimentalLLMProvider =
 "openrouter"` without a model is logged at startup and rejected by `UpdateConfig`.
 
+## Forges
+
+A *forge* is the service a workflow's pull requests live on. The server only talks to one kind today — GitHub — but it reaches it through a driver, so other kinds (GitLab, a self-hosted instance) can be added without touching the workflows or the RPCs, and a config can already say which forge each workflow uses. Nothing needs configuring: with none of the keys below, every workflow talks to GitHub, as before.
+
+```toml
+DefaultForge = "github"       # the forge workflows that name none talk to; default: github
+
+[Forges.github]               # the built-in GitHub forge; needs no table
+Kind = "github"               # the driver; default: the table's ID
+
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Team PRs"
+SectionTitle = "Team PRs"
+Repos = ["acme/widgets"]
+Forge = "github"              # default: DefaultForge
+```
+
+| Key | Meaning |
+| --- | --- |
+| `DefaultForge` | The ID of the forge workflows that name none talk to. `github`, the built-in forge, when left out. |
+| `[Forges.<id>]` | A forge the config can name by `<id>`. `github` is defined whether or not it has a table. |
+| `Kind` (in `[Forges.<id>]`) | Which driver talks to it: `github` (github.com, with `CRS_GITHUB_TOKEN`) is the only one so far. Defaults to the table's ID. What other kinds need to reach their forge — a base URL, the variable their token is in — will go in this table as they arrive. |
+| `Forge` (in `[[Workflows]]`) | The ID of the forge the workflow lists, searches and fetches its PRs from. Defaults to `DefaultForge`. |
+
+Clients don't see forges: a PR from any of them appears in its section the same way, links to its own page, and opens, comments and submits as any other — the server sends what a client asks about a PR to the forge its repository was listed on. A few things follow from that:
+
+- **A repository comes from one forge.** PRs are known by their repository and number everywhere after the fetch, so a config listing the same `owner/repo` on two forges is rejected. The search-driven workflows list no repositories; the ones their searches turn up are sent to the workflow's forge, unless a workflow lists the repository, whose forge wins. A PR whose repository no workflow lists and no search has found goes to `DefaultForge`.
+- **Two IDs with the same settings are one forge.** Every forge of kind `github` is github.com, so `DefaultForge = "work"` with `[Forges.work] Kind = "github"` and a workflow on `github` are two names for one GitHub: a search on either keeps the PRs it finds, whichever of the two lists their repository.
+- **A workflow on a forge the server can't open is skipped** rather than talking to GitHub instead: the configuration problems logged as errors at startup name it, and each cycle that skips it logs a warning. Anything else that needs a forge that can't be opened — a client opening a PR, say — falls back to the built-in GitHub forge, even when a broken `[Forges.github]` table is what can't be opened.
+- **GitHub's own settings stay GitHub's.** `[GitHubAPI]`, `[Webhooks]` and the rate-limit statistics are about GitHub, and `GithubUsername` is the identity every workflow's filters use.
+
+`UpdateConfig` doesn't model `DefaultForge` or the `[Forges]` tables; a save carries them over untouched, and a workflow's `Forge` travels with the workflow.
+
 ## GitHub API
 
 The server talks to GitHub through two APIs, each metered against its own hourly budget — a personal token gets 5,000 REST requests and 5,000 GraphQL points. REST is the default. Each REST request goes out carrying the ETag of the reply the server last got for it; when nothing has changed, GitHub answers `304 Not Modified`, which doesn't count against the rate limit, and the server reuses its copy. A GraphQL query has no such shortcut: it is charged every time, changed or not.
@@ -425,17 +466,82 @@ See [Receiving Deliveries from Pub/Sub](webhooks.md#receiving-deliveries-from-pu
 
 ## Review Chat
 
-The web client's review chat lets a reviewer talk to a coding agent on this machine about the PR they're reviewing; the server runs the agent and keeps the conversations (see [Review chat](protocol.md#review-chat)). Claude Code is the one backend so far. Nothing needs configuring: it is offered whenever `claude` is on the server's `PATH`, and costs nothing until someone starts a chat. The optional `[Chat.Claude]` table changes that:
+The review chat (in the web client, and the Emacs client's `crs-chat`) lets a reviewer talk to a coding agent on this machine about the PR they're reviewing; the server runs the agent and keeps the conversations (see [Review chat](protocol.md#review-chat)). **The agents are the config's**, and `[Chat] Agent` names the default: the clients preselect it for a new chat, and a reviewer can pick any other the config defines for a session (or carry a session over to one by forking it). Nothing needs configuring: without a `[Chat]` table the default is Claude Code, offered whenever `claude` is on the server's `PATH`, and it costs nothing until someone starts a chat.
+
+The agent can be Claude Code's own CLI, Google's **Antigravity** CLI (`agy`, [below](#antigravity)), or **any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP)**: Gemini CLI, `claude-code-acp`, opencode, goose, Hermes and the rest. Each agent has a table of its own — the built-in ones are `[Chat.Claude]` and `[Chat.Antigravity]`, any other is `[Chat.Agents.<id>]` — so adding one is adding a table:
 
 ```toml
-[Chat.Claude]
-Command = "/opt/homebrew/bin/claude"   # the program, when it isn't on the server's PATH (words split like a shell would)
-Models = ["opus", "sonnet"]            # the models to offer, as `claude --model` takes them; default opus, sonnet, haiku
-DefaultModel = "sonnet"                # preselected for a new chat; default: Claude's own default
+[Chat]
+Agent = "gemini"                       # the default agent for new chats: "claude" (the default) or an [Chat.Agents] ID
+
+[Chat.Agents.gemini]
+Name = "Gemini CLI"                    # what the clients call it; default: its ID
+Command = "gemini --experimental-acp"  # starts the agent speaking ACP on stdio (words split like a shell would)
+Env = { GEMINI_API_KEY = "..." }       # added to the server's environment for the agent
+Models = ["gemini-2.5-pro", "gemini-2.5-flash"]  # the models to offer, as the agent names them; default: those it offered its last session
+DefaultModel = "gemini-2.5-flash"      # preselected for a new chat; default: the agent's own default
+# Mode = "plan"                        # a session mode to switch each conversation to; default: the agent's
+# AuthMethod = "gemini-api-key"        # sign in with this method when the agent says it needs signing in
 # Disabled = true                      # don't offer it
 ```
 
-Claude runs with your own Claude Code login, settings and MCP servers, in a working directory per chat under `$CRS_HOME/chats/`, and may only read and search files there and in the PR's checkout. Its sessions are stored by Claude Code itself, under that directory's project in `~/.claude`. `UpdateConfig` doesn't model the table; a save carries it over untouched.
+| Key | Meaning |
+|-----|---------|
+| `Agent` (in `[Chat]`) | The ID of the default agent, the one new chats talk to unless the reviewer picks another: `claude`, `antigravity`, or a key of `[Chat.Agents]`. Every agent defined (and not `Disabled`) is offered beside it. Chats started with another agent carry on with it while it is still defined. |
+| `Protocol` | How the server talks to the agent: `acp` (the default for `[Chat.Agents]`), `antigravity` (the Antigravity CLI, a second account's say) or `claude-code` (the Claude Code CLI, say a wrapper around it). `[Chat.Claude]` is always `claude-code`, `[Chat.Antigravity]` always `antigravity`. |
+| `Command` | The program and its arguments. Required for a plain ACP agent; for Claude Code it defaults to `claude`, for Antigravity to `agy acp`. |
+| `Name`, `Env`, `Models`, `DefaultModel`, `Disabled` | As in the example. For Claude Code, `Models` defaults to its aliases `opus`, `sonnet` and `haiku`; for an ACP agent (Antigravity too), to the models it offered when a session of the server's last opened — until one has, only its own default. |
+| `Mode`, `AuthMethod` | ACP and Antigravity: a session mode the agent lists, and an authentication method it lists, both by ID. |
+
+Some ACP agents:
+
+```toml
+[Chat.Agents.claude-acp]               # Claude Code through Zed's ACP adapter
+Name = "Claude Code (ACP)"
+Command = "claude-code-acp"
+Models = ["sonnet", "haiku"]
+
+[Chat.Agents.opencode]
+Command = "opencode acp"
+# opencode runs commands and edits without asking unless told not to; see Read-only below.
+Env = { OPENCODE_CONFIG_CONTENT = '{"permission":{"edit":"deny","bash":"deny","webfetch":"deny"}}' }
+
+[Chat.Agents.hermes]
+Command = "hermes acp"
+
+[Chat.Agents.goose]
+Command = "goose acp"
+```
+
+**How an ACP agent runs.** Each chat gets an agent process of its own, started in the chat's working directory (under `$CRS_HOME/chats/`) on its first turn and kept for 10 minutes for the next (a change to its `Command`, `Env` or `Mode` starts a new one; the server stops them all as it exits). The agent names the conversation; a process started later picks it up again with `session/resume` or `session/load`, whichever the agent offers, and an agent that offers neither starts a new conversation that carries what was said. The agent's own login, settings and MCP servers apply, as they do for Claude Code; one that needs signing in first says how, and `AuthMethod` signs it in on the server's side when its method needs no browser (an API key in `Env`, say).
+
+**Read-only.** Claude Code runs with only its read and search tools. An ACP agent is held to the same as far as the protocol lets a client: the server offers it file reads (of the chat's working directory and the PR's checkout only) but no writing and no terminals, and answers its permission requests itself — yes to reading, searching and thinking, no to anything else. A client can only refuse what an agent asks about, though, so **an agent that makes any other call — edits a file, runs a command, fetches a URL, or uses a tool whose kind it reports as `other` or not at all — without asking, or after it was refused, has its turn stopped** with a message saying so. Configure such an agent to ask first, or to deny those tools: opencode, for one, runs commands without asking by default, which the `OPENCODE_CONFIG_CONTENT` above turns off. Don't give an agent a mode that skips its permission requests.
+
+`UpdateConfig` doesn't model the `[Chat]` table; a save carries it over untouched.
+
+### Antigravity
+
+Google's [Antigravity CLI](https://antigravity.google/docs/cli/acp) speaks ACP as `agy acp`, and is built in: with `agy` installed and signed in, the clients offer it beside Claude Code, and one line makes it the default.
+
+```toml
+[Chat]
+Agent = "antigravity"
+
+[Chat.Antigravity]                       # all optional
+# Command = "/home/me/.local/bin/agy acp"  # when agy isn't on the server's PATH; default "agy acp"
+# Models = ["<model ID>", ...]            # the models to offer; default: those it offered its last session
+# DefaultModel = "<model ID>"
+# Env = { GEMINI_API_KEY = "..." }       # with AuthMethod = "gemini-api-key", to use an API key instead of your Google sign-in
+# AuthMethod = "gemini-api-key"
+```
+
+- **Sign in once by running `agy` in a terminal** (Google sign-in); `agy acp` uses the credentials it keeps. If it isn't signed in, a chat says so rather than waiting on a browser. `AuthMethod` signs it in from the server instead: `oauth-personal` opens a browser on the server's machine, `gemini-api-key` uses the `GEMINI_API_KEY` in `Env`.
+- **It uses its own sign-in, not the server's keys**: the server's `GEMINI_API_KEY` (which the [AI features](#ai-features) read), `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS` (Pub/Sub's) and the other Google Cloud variables aren't passed to it, so they don't decide which account it bills. Set one in `Env` to give it one.
+- **Models** are your account's, Claude and GPT ones included where your plan has them (with `agy` 1.5.1 or newer; older releases offer models other than Gemini only to the editors they know). Once a chat has started, the clients offer the models Antigravity listed for it; `Models` names the IDs to offer instead.
+- **Read-only**: each conversation is switched to Antigravity's `default` mode, where it asks before it edits a file, runs a command or calls an MCP tool — which the server refuses — unless `Mode` names another. Its own tools that only read, plan or hand a task to a subagent (`list_dir`, `update_steps`, `invoke_subagent`, ...) run; one that acts without asking (`schedule`, say) has its turn stopped, as for any ACP agent.
+- **Questions**: when Antigravity asks you to pick an answer, the question and its choices end its reply; answer in your next message.
+- When its quota is used up, the chat says so: try again once it resets, or start a session with another model.
+- It unpacks itself (about 1 GB) into a temporary directory each time it starts; the server gives each of its processes one of its own and removes it once the process has exited, however it ended.
 
 ## Example Config
 

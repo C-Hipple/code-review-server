@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"crs/config"
+	"crs/forge"
 	"crs/git_tools"
 	"strings"
 	"sync"
@@ -144,10 +145,10 @@ func TestSearchWorkflowsSearchTheTokensTeamsForTheServerOnly(t *testing.T) {
 	if !server.searchesTokenTeams() || user.searchesTokenTeams() {
 		t.Fatalf("searchesTokenTeams: server %v, user %v", server.searchesTokenTeams(), user.searchesTokenTeams())
 	}
-	if refs, err := server.candidateRefs(login); err != nil || len(refs) != 2 {
+	if refs, err := server.candidateRefs(forge.Default(), login); err != nil || len(refs) != 2 {
 		t.Errorf("the server's workflow found %v, %v; want the search with the token's teams", refs, err)
 	}
-	if refs, err := user.candidateRefs(login); err != nil || len(refs) != 1 {
+	if refs, err := user.candidateRefs(forge.Default(), login); err != nil || len(refs) != 1 {
 		t.Errorf("a user's workflow found %v, %v; want the by-name search", refs, err)
 	}
 

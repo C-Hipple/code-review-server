@@ -4,11 +4,12 @@ Playwright drives the built web UI through the real Bun bridge (`server.ts`).
 Every process the bridge spawns is replaced with a fake, so the suite needs
 no GitHub token, network, or SQLite database:
 
-| Bridge spawns                              | E2E stand-in          | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------------------------------ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crs --server` (Go backend)                | `harness/fake_crs.ts` | Newline-delimited JSON-RPC over stdio, serving the PRs in `fixtures/prs.ts`, with in-memory comments, reviews and feedback. Enables the comments-addressed AI feature, whose runs read `pending` for a moment; change-diagram is off unless a spec calls `backend.setDiagram`. Review-ease is on, rating three of the four PRs, unless a spec calls `backend.setReviewEase(false)`. Offers one chat backend (a stand-in for Claude Code) unless a spec calls `backend.setChatAvailable(false)`. |
-| `diff-lsp`                                 | `harness/fake_lsp.ts` | Reads the bridge's tempfile like the real diff-lsp and resolves positions the same way (1-indexed tempfile line, raw diff column).                                                                                                                                                                                                                                                                                                                                                              |
-| `typescript-language-server` (code viewer) | `harness/fake_lsp.ts` | Plain 0-indexed positions into the document from `didOpen`.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Bridge spawns                              | E2E stand-in          | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------ | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crs --server` (Go backend)                | `harness/fake_crs.ts` | Newline-delimited JSON-RPC over stdio, serving the PRs in `fixtures/prs.ts`, with in-memory comments, reviews and feedback. Enables the comments-addressed AI feature, whose runs read `pending` for a moment; change-diagram is off unless a spec calls `backend.setDiagram`. Review-ease is on, rating three of the four PRs, unless a spec calls `backend.setReviewEase(false)`. Offers one chat agent (a stand-in for Claude Code), named as the config's default, unless a spec calls `backend.setChatAvailable(false)`; `backend.setChatAgents(['claude', 'hermes'])` offers a Hermes stand-in beside it. |
+| `diff-lsp`                                 | `harness/fake_lsp.ts` | Reads the bridge's tempfile like the real diff-lsp and resolves positions the same way (1-indexed tempfile line, raw diff column).                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `typescript-language-server` (code viewer) | `harness/fake_lsp.ts` | Plain 0-indexed positions into the document from `didOpen`. Also answers implementation, documentSymbol and workspace/symbol; asks for `workspace/configuration` once initialized, as pyright does; and on an `e2e/progress` request reports work in progress (`window/workDoneProgress/create`, then `$/progress`).                                                                                                                                                                                                                                                                                            |
+| `gopls` (code viewer)                      | `harness/fake_lsp.ts` | The same fake, so specs can check the bridge picks a server per language. No `rust-analyzer` or `pyright-langserver`, which read as missing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 The fake `crs` also answers `Subscribe`: it sends a `Server.Heartbeat` every
 second (the launcher sets `CRS_HEARTBEAT_SECONDS=1`) until a spec calls
@@ -117,11 +118,32 @@ GitHub would (`linked`, `denied`, `expired`, `mismatch` or `error`),
 revokes a link on "GitHub" (the next write is refused with
 `refused: link-github:` and clears it) or makes it unreadable to the server.
 
+## Documentation screenshots
+
+The screenshots in `docs/img` are taken against the same fakes, with
+`CRS_E2E_FIXTURES=demo` swapping `fixtures/prs.ts` for `fixtures/demo.ts`: a
+review list that looks like a working day, and PR `acme/code-review-server#315`,
+whose diff (`fixtures/demo/merged_state.diff`) is a real change from this
+repository, with review threads, two plugin results, a chat answer
+(`chatReply`) and a change diagram (`diagram`) of its own.
+
+```bash
+cd bun_client
+bun --filter frontend build
+bun e2e/screenshots.ts               # the web client's; or name some: list review annotations plugins ai diagram chat
+e2e/screenshots_emacs.sh             # the Emacs client's (screenshots.el)
+```
+
+The Emacs ones need a graphical Emacs, `markdown-mode`, git-delta (`delta`: `screenshots.el` stands in for magit-delta's washer, so the diff is washed as `delta-wash` washes it), `xvfb-run`, ImageMagick's
+`import` and the DejaVu fonts. Set `CHROMIUM_PATH` to take the web ones with a
+Chromium other than the one Playwright downloads.
+
 ## Real language servers (opt-in)
 
-`lsp_real.e2e.ts` runs the diff and code-viewer LSP flows against the real
-`diff-lsp` and `typescript-language-server` on a third bridge (`:5192`), which
-checks the fake's position contract against the real one:
+`lsp_real.e2e.ts` runs the diff and code-viewer LSP flows (the viewer's
+navigation included) against the real `diff-lsp` and
+`typescript-language-server` on a third bridge (`:5192`), which checks the
+fake's position contract against the real one:
 
 ```bash
 cargo install --git https://github.com/C-Hipple/diff-lsp

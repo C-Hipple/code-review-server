@@ -36,7 +36,7 @@ func TestChatThroughGemini(t *testing.T) {
 		w.Write([]byte(`{"candidates": [{"content": {"parts": [{"text": "all "}, {"text": "done"}]}}]}`))
 	}))
 	defer srv.Close()
-	m := &Model{provider: ProviderGemini, geminiEndpoint: srv.URL + "/generate?key=", geminiKey: "k"}
+	m := &Model{provider: ProviderGemini, geminiEndpoint: srv.URL + "/generate", geminiKey: "k"}
 
 	chat := m.NewChat("be brief", []ChatTool{readTool, {Name: "finish", Description: "Finish."}})
 	chat.AddUser("go")

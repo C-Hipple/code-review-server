@@ -1,17 +1,41 @@
 import { describe, expect, test } from 'bun:test';
 import {
+    acceptImages,
+    agentBackend,
+    agentLabel,
+    agentOptions,
+    anySessionRunning,
     attachedLabel,
+    byteSize,
+    chatImageUrl,
     chatIsStale,
     elapsedLabel,
+    encodeImages,
+    findAgent,
     formatCost,
+    imageLabel,
+    imageTypeOf,
     isSendKey,
+    MAX_CHAT_IMAGE_BYTES,
+    MAX_CHAT_IMAGES,
+    toBase64,
+    transferHasFiles,
+    transferHasText,
+    transferImages,
+    loadChatModel,
     modelLabel,
+    otherAgents,
     parseChatChanged,
-    pickBackend,
     pickModel,
+    relativeTime,
+    saveChatModel,
+    sniffImageType,
+    sessionDetail,
     shouldCloseOnLeave,
+    type Chat,
     type ChatBackendInfo,
     type ChatMessage,
+    type ChatSummary,
 } from './chat_utils';
 
 const claude: ChatBackendInfo = {
@@ -30,6 +54,13 @@ const codex: ChatBackendInfo = {
     name: 'Codex',
     available: false,
     reason: 'not installed',
+    models: [{ id: '', name: 'Default' }],
+    default_model: '',
+};
+const hermes: ChatBackendInfo = {
+    id: 'hermes',
+    name: 'Hermes',
+    available: true,
     models: [{ id: '', name: 'Default' }],
     default_model: '',
 };
@@ -53,16 +84,23 @@ describe('parseChatChanged', () => {
     });
 });
 
-describe('pickBackend and pickModel', () => {
-    test('prefer the remembered backend while it is available', () => {
-        expect(pickBackend([codex, claude], 'claude')?.id).toBe('claude');
-        expect(pickBackend([codex, claude], 'codex')?.id).toBe('claude');
-        expect(pickBackend([codex, claude], null)?.id).toBe('claude');
+describe('agentBackend and pickModel', () => {
+    test('take the agent the server names, available or not', () => {
+        expect(agentBackend({ backends: [codex, claude], agent: 'claude' })?.id).toBe('claude');
+        expect(agentBackend({ backends: [codex, claude], agent: 'codex' })?.id).toBe('codex');
     });
 
-    test('fall back to the first listed when none is available', () => {
-        expect(pickBackend([codex], null)?.id).toBe('codex');
-        expect(pickBackend([], null)).toBeNull();
+    test('stand in for an agent the server names but does not list', () => {
+        const missing = agentBackend({ backends: [claude], agent: 'gemini' });
+        expect(missing?.id).toBe('gemini');
+        expect(missing?.available).toBe(false);
+        expect(missing?.reason).toContain("doesn't define it");
+    });
+
+    test('fall back, for a server that names none, to the first available, else the first', () => {
+        expect(agentBackend({ backends: [codex, claude], agent: '' })?.id).toBe('claude');
+        expect(agentBackend({ backends: [codex], agent: '' })?.id).toBe('codex');
+        expect(agentBackend({ backends: [], agent: '' })).toBeNull();
     });
 
     test('keep a remembered model the backend offers, else its default', () => {
@@ -71,6 +109,67 @@ describe('pickBackend and pickModel', () => {
         expect(pickModel(claude, 'gpt')).toBe('sonnet');
         expect(pickModel(claude, null)).toBe('sonnet');
         expect(pickModel(null, 'opus')).toBe('');
+    });
+
+    test('find the agent picked, else the default', () => {
+        const agents = { backends: [codex, claude, hermes], agent: 'claude' };
+        expect(findAgent(agents, 'hermes')?.id).toBe('hermes');
+        expect(findAgent(agents, 'codex')?.id).toBe('codex');
+        expect(findAgent(agents, 'gone')?.id).toBe('claude');
+        expect(findAgent(agents, '')?.id).toBe('claude');
+        expect(findAgent(agents, null)?.id).toBe('claude');
+    });
+
+    test('offer every agent, the default and the unavailable marked', () => {
+        expect(agentOptions({ backends: [claude, codex, hermes], agent: 'claude' })).toEqual([
+            { id: 'claude', label: 'Claude Code (default)', available: true },
+            { id: 'codex', label: 'Codex (unavailable)', available: false },
+            { id: 'hermes', label: 'Hermes', available: true },
+        ]);
+        // A lone agent needs no marking as the default.
+        expect(agentOptions({ backends: [claude], agent: 'claude' })[0].label).toBe('Claude Code');
+        // An older server names no default: its first available one is.
+        expect(agentOptions({ backends: [codex, hermes], agent: '' })[1].label).toBe(
+            'Hermes (default)'
+        );
+    });
+
+    test('carry a session over only to another agent that can run', () => {
+        expect(otherAgents([claude, codex, hermes], 'claude').map(b => b.id)).toEqual(['hermes']);
+        expect(otherAgents([claude, codex, hermes], 'hermes').map(b => b.id)).toEqual(['claude']);
+        expect(otherAgents([claude], 'claude')).toEqual([]);
+        expect(otherAgents(null, 'claude')).toEqual([]);
+    });
+
+    test('name an agent, or by its ID when the server no longer lists it', () => {
+        expect(agentLabel([claude, hermes], 'hermes')).toBe('Hermes');
+        expect(agentLabel([claude], 'gone')).toBe('gone');
+        expect(agentLabel(null, 'claude')).toBe('claude');
+    });
+
+    test('remember the model per agent, falling back to the one last chosen for any', () => {
+        const store = new Map<string, string>();
+        const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            value: {
+                getItem: (k: string) => store.get(k) ?? null,
+                setItem: (k: string, v: string) => void store.set(k, v),
+            },
+        });
+        try {
+            expect(loadChatModel('claude')).toBeNull();
+            store.set('crs.chat.model', 'opus'); // what an older page remembered
+            expect(loadChatModel('claude')).toBe('opus');
+            saveChatModel('hermes', 'nous-4');
+            saveChatModel('claude', 'sonnet');
+            expect(loadChatModel('hermes')).toBe('nous-4');
+            expect(loadChatModel('claude')).toBe('sonnet');
+            expect(loadChatModel('gemini')).toBe('opus');
+        } finally {
+            if (original) Object.defineProperty(globalThis, 'localStorage', original);
+            else delete (globalThis as { localStorage?: unknown }).localStorage;
+        }
     });
 
     test('label a model by the backend’s name for it', () => {
@@ -127,6 +226,13 @@ describe('panel behavior', () => {
         expect(shouldCloseOnLeave({ pinned: true, focusInside: false, draft: '' })).toBe(false);
         expect(shouldCloseOnLeave({ pinned: false, focusInside: true, draft: '' })).toBe(false);
         expect(shouldCloseOnLeave({ pinned: false, focusInside: false, draft: 'Why' })).toBe(false);
+        // Images waiting to be sent are a message half written too.
+        expect(
+            shouldCloseOnLeave({ pinned: false, focusInside: false, draft: '', images: 1 })
+        ).toBe(false);
+        expect(
+            shouldCloseOnLeave({ pinned: false, focusInside: false, draft: '', images: 0 })
+        ).toBe(true);
     });
 
     test('Enter sends; Shift+Enter and composing do not', () => {
@@ -136,5 +242,173 @@ describe('panel behavior', () => {
             isSendKey({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: true } })
         ).toBe(false);
         expect(isSendKey({ key: 'a', shiftKey: false })).toBe(false);
+    });
+});
+
+describe('sessions', () => {
+    const now = Date.parse('2026-11-24T12:00:00Z');
+    const session: ChatSummary = {
+        id: 'c1',
+        owner: 'acme',
+        repo: 'widgets',
+        number: 42,
+        backend: 'claude',
+        model: 'opus',
+        title: 'Why?',
+        head_sha: 'sha-1',
+        cost_usd: 0.04,
+        status: 'idle',
+        created_at: '2026-11-24T10:00:00Z',
+        updated_at: '2026-11-24T11:55:00Z',
+        turns: 3,
+    };
+
+    test('when a session was last active', () => {
+        expect(relativeTime('2026-11-24T11:59:30Z', now)).toBe('just now');
+        expect(relativeTime('2026-11-24T11:55:00Z', now)).toBe('5m ago');
+        expect(relativeTime('2026-11-24T09:00:00Z', now)).toBe('3h ago');
+        expect(relativeTime('2026-11-22T12:00:00Z', now)).toBe('2d ago');
+        expect(relativeTime('2026-10-01T12:00:00Z', now)).toBe('2026-10-01');
+        expect(relativeTime('', now)).toBe('');
+        expect(relativeTime('not a time', now)).toBe('');
+    });
+
+    test('what a session list says about one', () => {
+        expect(sessionDetail(session, [claude], now)).toBe(
+            '3 turns · 5m ago · Claude Code · Opus · $0.04'
+        );
+        expect(sessionDetail({ ...session, turns: 1, cost_usd: 0, model: '' }, [claude], now)).toBe(
+            '1 turn · 5m ago · Claude Code · Default'
+        );
+        expect(
+            sessionDetail(
+                { ...session, backend: 'hermes', model: '', cost_usd: 0 },
+                [claude, hermes],
+                now
+            )
+        ).toBe('3 turns · 5m ago · Hermes · Default');
+        // An older server that doesn't count turns, and an agent no longer offered.
+        expect(sessionDetail({ ...session, turns: undefined, backend: 'gone' }, null, now)).toBe(
+            '0 turns · 5m ago · gone · opus · $0.04'
+        );
+    });
+
+    test('whether any session is answering', () => {
+        const open = { ...session, status: 'running' } as Chat;
+        expect(anySessionRunning([session], null)).toBe(false);
+        expect(
+            anySessionRunning([session, { ...session, id: 'c2', status: 'running' }], null)
+        ).toBe(true);
+        expect(anySessionRunning([session], open)).toBe(true);
+    });
+});
+
+describe('chat images', () => {
+    const png = (name: string, size = 100) => ({ name, type: 'image/png', size });
+
+    test('acceptImages takes the images the server would, and says why not the rest', () => {
+        expect(acceptImages([], [png('a.png'), png('b.png')])).toEqual({
+            accepted: [png('a.png'), png('b.png')],
+            error: null,
+        });
+        const svg = { name: 'logo.svg', type: 'image/svg+xml', size: 10 };
+        expect(acceptImages([], [svg, png('a.png')])).toEqual({
+            accepted: [png('a.png')],
+            error: "logo.svg isn't a PNG, JPEG, GIF or WebP image.",
+        });
+        for (const type of ['image/jpeg', 'image/gif', 'image/webp']) {
+            expect(acceptImages([], [{ name: 'x', type, size: 1 }]).accepted).toHaveLength(1);
+        }
+        expect(acceptImages([], [png('', 0)]).error).toBe('The image is empty.');
+        expect(acceptImages([], [png('huge.png', MAX_CHAT_IMAGE_BYTES + 1)]).error).toBe(
+            'huge.png is 20.1 MB; an image can be at most 20 MB.'
+        );
+        // Counted with the ones already attached.
+        const pending = Array.from({ length: MAX_CHAT_IMAGES - 1 }, () => ({ file: { size: 1 } }));
+        const full = acceptImages(pending, [png('a.png'), png('b.png')]);
+        expect(full.accepted).toEqual([png('a.png')]);
+        expect(full.error).toBe('A message can attach at most 10 images.');
+        const heavy = [{ file: { size: 15 * 1024 * 1024 } }, { file: { size: 15 * 1024 * 1024 } }];
+        expect(acceptImages(heavy, [png('c.png', 15 * 1024 * 1024)]).error).toBe(
+            "A message's images can come to at most 40 MB."
+        );
+    });
+
+    test('an image is told by its bytes when the browser gives it no type', async () => {
+        const bytes = (text: string) => Uint8Array.from(text, c => c.charCodeAt(0));
+        expect(sniffImageType(bytes('\x89PNG\r\n\x1a\n\0\0\0\rIHDR'))).toBe('image/png');
+        expect(sniffImageType(bytes('\xff\xd8\xff\xe0\0\x10JFIF'))).toBe('image/jpeg');
+        expect(sniffImageType(bytes('GIF89a\x01\0'))).toBe('image/gif');
+        expect(sniffImageType(bytes('RIFF\x24\0\0\0WEBPVP8 '))).toBe('image/webp');
+        expect(sniffImageType(bytes("<svg xmlns='http://www.w3.org/2000/svg'/>"))).toBe('');
+        expect(sniffImageType(bytes('RIFF\x24\0\0\0WAVEfmt '))).toBe('');
+        expect(sniffImageType(new Uint8Array())).toBe('');
+
+        const shot = bytes('\x89PNG\r\n\x1a\n\0\0\0\rIHDR');
+        // Saved without an extension: no type, but a PNG all the same.
+        expect(await imageTypeOf(new File([shot], 'Screenshot', { type: '' }))).toBe('image/png');
+        expect(
+            await imageTypeOf(new File([shot], 'shot.bin', { type: 'application/octet-stream' }))
+        ).toBe('image/png');
+        // A type the browser gives is taken as it is; the server checks the bytes.
+        expect(await imageTypeOf(new File(['x'], 'a.jpg', { type: 'image/jpeg' }))).toBe(
+            'image/jpeg'
+        );
+        expect(await imageTypeOf(new File(['hello'], 'notes', { type: '' }))).toBe('');
+        expect(await imageTypeOf(new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' }))).toBe(
+            ''
+        );
+    });
+
+    test('transferImages finds the images a paste or drop carries', () => {
+        const file = (name: string, type: string) => new File(['x'], name, { type });
+        const shot = file('image.png', 'image/png');
+        const notes = file('notes.txt', 'text/plain');
+        expect(transferImages({ types: ['Files'], files: [shot, notes] })).toEqual([shot]);
+        // A paste that hands it over as an item only.
+        expect(
+            transferImages({
+                types: ['Files'],
+                files: [],
+                items: [
+                    { kind: 'string', type: 'text/plain', getAsFile: () => null },
+                    { kind: 'file', type: 'image/png', getAsFile: () => shot },
+                ],
+            })
+        ).toEqual([shot]);
+        expect(transferImages({ types: ['text/plain'], files: [] })).toEqual([]);
+        expect(transferImages(null)).toEqual([]);
+
+        expect(transferHasText({ types: ['Files', 'text/plain'] })).toBe(true);
+        expect(transferHasText({ types: ['Files'] })).toBe(false);
+        expect(transferHasFiles({ types: ['Files'] })).toBe(true);
+        expect(transferHasFiles({ types: ['text/plain'] })).toBe(false);
+    });
+
+    test('images are labelled, sized and loaded through the bridge', () => {
+        expect(imageLabel({ name: 'shot.png' }, 0)).toBe('shot.png');
+        expect(imageLabel({}, 1)).toBe('Image 2');
+        expect(byteSize(800)).toBe('800 bytes');
+        expect(byteSize(340 * 1024)).toBe('340 KB');
+        expect(byteSize(12 * 1024 * 1024)).toBe('12 MB');
+        // Rounded up to a tenth: just over a limit never reads as the limit.
+        expect(byteSize(340 * 1024 + 1)).toBe('340.1 KB');
+        expect(byteSize(13.5 * 1024 * 1024)).toBe('13.5 MB');
+        expect(byteSize(MAX_CHAT_IMAGE_BYTES)).toBe('20 MB');
+        expect(byteSize(MAX_CHAT_IMAGE_BYTES + 1)).toBe('20.1 MB');
+        expect(chatImageUrl('c 1', 'images/ab.png')).toBe(
+            '/api/chat-image?chat=c+1&file=images%2Fab.png'
+        );
+    });
+
+    test('images are sent as base64', async () => {
+        expect(toBase64(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe('iVBORw==');
+        // Large enough to need more than one piece.
+        const big = new Uint8Array(100_000).map((_, i) => i % 251);
+        expect(toBase64(big)).toBe(Buffer.from(big).toString('base64'));
+        const file = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+        expect(await encodeImages([{ id: '1', name: 'a.png', file, url: '' }])).toEqual([
+            { Name: 'a.png', Data: 'AQID' },
+        ]);
     });
 });

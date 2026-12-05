@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"crs/forge"
 	"strings"
 	"sync"
 )
@@ -20,6 +21,12 @@ type PRKey struct {
 // caches fold theirs.
 func (key PRKey) folded() PRKey {
 	return PRKey{Owner: strings.ToLower(key.Owner), Repo: strings.ToLower(key.Repo), Number: key.Number}
+}
+
+// Forge is the forge the PR is on (forge.ForRepo): the one a workflow lists
+// its repository on, else the one a search found it on, else the default.
+func (k PRKey) Forge() forge.Forge {
+	return forge.ForRepo(k.Owner, k.Repo)
 }
 
 // AuxDataStore holds pre-fetched auxiliary data for PRs, whatever the case of

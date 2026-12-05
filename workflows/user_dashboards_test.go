@@ -286,7 +286,7 @@ func TestIdleUserIsSkippedButKeepsTheirDashboard(t *testing.T) {
 	// Alice's dashboard as her last active cycle left it.
 	prs := widgetsPRs(t, 7)
 	aliceRaw := AsUserWorkflow("alice", sharedWorkflow)
-	aliceWorkflows := buildDashboard([]config.RawWorkflow{aliceRaw}, nil, "", nil)
+	aliceWorkflows := buildDashboard([]config.RawWorkflow{aliceRaw}, nil, "", nil, map[string]string{})
 	runCycle(t, workflowRun{aliceWorkflows[0], prs})
 	checkDashboard(t, db, "alice", 7)
 

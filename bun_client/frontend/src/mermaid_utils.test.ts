@@ -5,6 +5,7 @@ import {
     MAX_FIT_SCALE,
     stepZoom,
     svgSize,
+    wheelZoom,
     ZOOM_STEPS,
 } from './mermaid_utils';
 
@@ -62,6 +63,33 @@ describe('stepZoom', () => {
     });
 });
 
+describe('wheelZoom', () => {
+    test('scrolling up zooms in and down zooms out', () => {
+        expect(wheelZoom(1, -100)).toBeGreaterThan(1);
+        expect(wheelZoom(1, 100)).toBeLessThan(1);
+    });
+
+    test('a notch up then down comes back to where it was', () => {
+        expect(wheelZoom(wheelZoom(1, -100), 100)).toBeCloseTo(1);
+    });
+
+    test('reads line and page deltas as pixels', () => {
+        expect(wheelZoom(1, 3, 1)).toBeCloseTo(wheelZoom(1, 48));
+        expect(wheelZoom(1, 1, 2)).toBeCloseTo(wheelZoom(1, 200));
+    });
+
+    test('caps how far one event moves', () => {
+        expect(wheelZoom(1, -10000)).toBeCloseTo(wheelZoom(1, -200));
+    });
+
+    test("stays within the buttons' range", () => {
+        expect(wheelZoom(ZOOM_STEPS[ZOOM_STEPS.length - 1], -200)).toBe(
+            ZOOM_STEPS[ZOOM_STEPS.length - 1]
+        );
+        expect(wheelZoom(ZOOM_STEPS[0], 200)).toBe(ZOOM_STEPS[0]);
+    });
+});
+
 describe('isDarkColor', () => {
     test('reads hex and rgb colors', () => {
         expect(isDarkColor('#0f1115')).toBe(true);
@@ -70,6 +98,11 @@ describe('isDarkColor', () => {
         expect(isDarkColor('#222')).toBe(true);
         expect(isDarkColor('rgb(246, 248, 250)')).toBe(false);
         expect(isDarkColor('rgba(22, 27, 34, 0.9)')).toBe(true);
+    });
+
+    test('reads hsl colors, which the Prism styles use', () => {
+        expect(isDarkColor('hsl(220, 13%, 18%)')).toBe(true);
+        expect(isDarkColor('hsl(230, 1%, 98%)')).toBe(false);
     });
 
     test('is null for a color it cannot read', () => {

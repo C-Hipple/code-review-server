@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"crs/config"
 	"crs/database"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,7 @@ func newHarness(t *testing.T, mode string) *harness {
 	t.Cleanup(func() { db.Close() })
 	b := &ClaudeBackend{}
 	h := &harness{db: db, dir: t.TempDir(), runs: useFakeClaude(t, b, mode), idle: make(chan string, 16)}
-	h.m = NewManager(b)
+	h.m = NewManager(Fixed{b})
 	h.m.Store = func() Store { return db }
 	h.m.Dir = func() (string, error) { return h.dir, nil }
 	h.m.LoadPR = func(_ context.Context, owner, repo string, number int) (PRContext, error) {
@@ -105,7 +106,7 @@ func roles(msgs []database.ChatMessage) string {
 func TestStartAttachesThePRAndAnswers(t *testing.T) {
 	h := newHarness(t, "ok")
 	session, err := h.m.Start(context.Background(), StartRequest{
-		Owner: "acme", Repo: "widgets", Number: 42, Backend: "claude", Model: "sonnet",
+		Owner: "acme", Repo: "widgets", Number: 42, Model: "sonnet",
 		Message: "  Is the greeting exported on purpose?  ",
 	})
 	if err != nil {
@@ -299,17 +300,27 @@ func TestStartRefusals(t *testing.T) {
 	if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "   "}); !errors.Is(err, ErrEmpty) {
 		t.Errorf("empty message: %v", err)
 	}
-	if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Backend: "codex", Message: "hi"}); err == nil {
-		t.Error("an unknown backend should be refused")
+	h.m.source = defaultSource{Fixed: Fixed{h.m.backends()[0]}, id: "codex"}
+	if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "hi"}); err == nil ||
+		!strings.Contains(err.Error(), `"codex"`) {
+		t.Errorf("a configured agent there is no backend for should be refused, got %v", err)
 	}
 	if err := h.m.Send(context.Background(), "nope", "hi"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Send to a missing chat: %v", err)
 	}
-	none := NewManager()
+	none := NewManager(Fixed{})
 	if _, err := none.Start(context.Background(), StartRequest{Message: "hi"}); !errors.Is(err, ErrNoStore) {
 		t.Errorf("no store: %v", err)
 	}
 }
+
+// defaultSource is Fixed with a default of its own.
+type defaultSource struct {
+	Fixed
+	id string
+}
+
+func (s defaultSource) Default() string { return s.id }
 
 func TestDeleteRemovesTheChatAndItsDirectory(t *testing.T) {
 	h := newHarness(t, "ok")
@@ -329,5 +340,275 @@ func TestDeleteRemovesTheChatAndItsDirectory(t *testing.T) {
 	}
 	if list, _ := h.m.List("acme", "widgets", 42); len(list) != 0 {
 		t.Errorf("List after Delete = %+v", list)
+	}
+}
+
+func TestForkCarriesTheConversationIntoANewOne(t *testing.T) {
+	h := newHarness(t, "ok")
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Model: "sonnet", Message: "First question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, session.ID)
+
+	fork, err := h.m.Fork(session.ID, "", "")
+	if err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	h.waitIdle(t, fork.ID) // announced, idle: nothing runs yet
+	if fork.ID == session.ID || fork.ForkedFrom != session.ID || fork.Title != "Fork: First question" ||
+		fork.Backend != "claude" || fork.Model != "sonnet" || fork.HeadSHA != "" || fork.BackendSessionID != "" {
+		t.Errorf("fork = %+v", fork)
+	}
+	if len(h.runs()) != 1 {
+		t.Errorf("forking ran the agent: %d runs", len(h.runs()))
+	}
+	v := h.view(t, fork.ID)
+	if got := roles(v.Messages); got != "user,tool,assistant,notice" ||
+		!strings.Contains(v.Messages[3].Content, "Forked from “First question”") {
+		t.Errorf("the fork's messages = %s %+v", got, v.Messages)
+	}
+
+	if err := h.m.Send(context.Background(), fork.ID, "Second question"); err != nil {
+		t.Fatalf("Send to the fork: %v", err)
+	}
+	h.waitIdle(t, fork.ID)
+	runs := h.runs()
+	if len(runs) != 2 {
+		t.Fatalf("expected two runs, got %d", len(runs))
+	}
+	first, second := runs[0], runs[1]
+	if second.flag("--resume") != "" || second.flag("--session-id") == "" || second.flag("--session-id") == first.flag("--session-id") {
+		t.Errorf("the fork's first turn should open a conversation of its own: %q", second.Args)
+	}
+	for _, want := range []string{"This conversation started earlier", "**Reviewer:** First question", "**You:** Looks fine.",
+		"The reviewer now says:\n\nSecond question", "+func Greet() {}"} {
+		if !strings.Contains(second.Stdin, want) {
+			t.Errorf("the fork's opening message should carry %q:\n%s", want, second.Stdin)
+		}
+	}
+	if strings.Contains(second.Stdin, "Forked from") {
+		t.Errorf("the fork's notice is for the reviewer, not the agent:\n%s", second.Stdin)
+	}
+	if mustEval(t, second.Dir) != mustEval(t, filepath.Join(h.dir, fork.ID)) {
+		t.Errorf("the fork ran in %s, not its own directory", second.Dir)
+	}
+
+	v = h.view(t, fork.ID)
+	if got := roles(v.Messages); got != "user,tool,assistant,notice,user,tool,assistant" {
+		t.Errorf("the fork's messages after a turn = %s", got)
+	}
+	if v.Session.HeadSHA != testPR.HeadSHA || v.Session.BackendSessionID != second.flag("--session-id") || v.Session.Turns != 2 {
+		t.Errorf("the fork after its first turn = %+v", v.Session)
+	}
+	if !strings.Contains(v.Messages[4].Meta, `"attached"`) {
+		t.Errorf("the fork's first message attaches the PR: %+v", v.Messages[4])
+	}
+	if got := roles(h.view(t, session.ID).Messages); got != "user,tool,assistant" {
+		t.Errorf("the original changed: %s", got)
+	}
+
+	// A model asked for wins over the original's.
+	other, err := h.m.Fork(session.ID, "", "opus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, other.ID)
+	if other.Model != "opus" {
+		t.Errorf("a fork asking for opus got %q", other.Model)
+	}
+	if list, _ := h.m.List("acme", "widgets", 42); len(list) != 3 {
+		t.Errorf("the PR should have the original and two forks, got %d", len(list))
+	}
+}
+
+func TestForkRefusals(t *testing.T) {
+	h := newHarness(t, "hang")
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Take your time"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.Fork(session.ID, "", ""); !errors.Is(err, ErrBusy) {
+		t.Errorf("forking a running chat = %v, want ErrBusy", err)
+	}
+	if _, err := h.m.Fork("nope", "", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("forking a missing chat = %v, want ErrNotFound", err)
+	}
+	h.m.Stop(session.ID)
+	h.waitIdle(t, session.ID)
+}
+
+// withOtherAgent gives the harness a second agent, "other" (named Other),
+// run by the same fake Claude Code as the default "claude", which stays the
+// default. available says whether it can run; it is read on every use.
+func withOtherAgent(h *harness, available *bool) *ClaudeBackend {
+	claude := h.m.backends()[0].(*ClaudeBackend)
+	other := &ClaudeBackend{
+		AgentID: "other",
+		Settings: func() config.ChatBackendSettings {
+			s := claude.Settings()
+			s.Name = "Other"
+			s.DefaultModel = "haiku"
+			return s
+		},
+		LookPath: func(name string) (string, error) {
+			if available != nil && !*available {
+				return "", errors.New("not installed")
+			}
+			return claude.LookPath(name)
+		},
+	}
+	h.m.source = Fixed{claude, other}
+	return other
+}
+
+func TestStartTalksToTheAgentAskedFor(t *testing.T) {
+	h := newHarness(t, "ok")
+	available := true
+	withOtherAgent(h, &available)
+	if got := h.m.Agent(); got != "claude" {
+		t.Fatalf("the default agent = %q, want claude", got)
+	}
+
+	// Naming none takes the default.
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Default?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, session.ID)
+	if session.Backend != "claude" || session.Model != "" {
+		t.Errorf("a chat naming no agent = %+v", session)
+	}
+
+	// Naming another talks to it, with its default model.
+	other, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Agent: "other", Message: "Other?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, other.ID)
+	if other.Backend != "other" || other.Model != "haiku" {
+		t.Errorf("a chat naming other = %+v", other)
+	}
+	runs := h.runs()
+	if len(runs) != 2 || runs[1].flag("--model") != "haiku" {
+		t.Fatalf("runs = %+v", runs)
+	}
+	// It carries on with that agent.
+	if err := h.m.Send(context.Background(), other.ID, "And then?"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, other.ID)
+	if v := h.view(t, other.ID); v.Session.Backend != "other" || v.Session.Turns != 2 {
+		t.Errorf("after a second turn = %+v", v.Session)
+	}
+
+	// An agent there is none of, or one that can't run, is refused.
+	if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Agent: "codex", Message: "hi"}); err == nil ||
+		!strings.Contains(err.Error(), `"codex"`) {
+		t.Errorf("an agent there is none of = %v", err)
+	}
+	available = false
+	if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Agent: "other", Message: "hi"}); err == nil ||
+		!strings.Contains(err.Error(), "Other isn't available") {
+		t.Errorf("an agent that can't run = %v", err)
+	}
+	if list, _ := h.m.List("acme", "widgets", 42); len(list) != 2 {
+		t.Errorf("a refused start made a chat: %d chats", len(list))
+	}
+}
+
+func TestForkCarriesTheConversationToAnotherAgent(t *testing.T) {
+	h := newHarness(t, "ok")
+	available := true
+	withOtherAgent(h, &available)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Model: "sonnet", Message: "First question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, session.ID)
+
+	// Forked to another agent: its default model, not the old chat's.
+	fork, err := h.m.Fork(session.ID, "other", "")
+	if err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	h.waitIdle(t, fork.ID)
+	if fork.Backend != "other" || fork.Model != "haiku" || fork.ForkedFrom != session.ID {
+		t.Errorf("fork = %+v", fork)
+	}
+	v := h.view(t, fork.ID)
+	if got := roles(v.Messages); got != "user,tool,assistant,notice" {
+		t.Fatalf("the fork's messages = %s", got)
+	}
+	if notice := v.Messages[3].Content; !strings.Contains(notice, "Forked from “First question”, a conversation with Claude Code.") ||
+		!strings.Contains(notice, "a new conversation with Other") {
+		t.Errorf("the fork's notice = %q", notice)
+	}
+
+	if err := h.m.Send(context.Background(), fork.ID, "Second question"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, fork.ID)
+	runs := h.runs()
+	if len(runs) != 2 {
+		t.Fatalf("expected two runs, got %d", len(runs))
+	}
+	second := runs[1]
+	if second.flag("--resume") != "" || second.flag("--model") != "haiku" ||
+		!strings.Contains(second.Stdin, "**Reviewer:** First question") || !strings.Contains(second.Stdin, "Second question") {
+		t.Errorf("the fork's first turn should open a conversation carrying the old one: %q\n%s", second.Args, second.Stdin)
+	}
+
+	// A fork naming no agent keeps the forked chat's, and its model...
+	again, err := h.m.Fork(fork.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, again.ID)
+	if again.Backend != "other" || again.Model != "haiku" {
+		t.Errorf("a fork naming no agent = %+v", again)
+	}
+	if notice := h.view(t, again.ID).Messages; !strings.Contains(notice[len(notice)-1].Content, "Forked from “Fork: First question”. ") {
+		t.Errorf("a fork to the same agent names none: %q", notice[len(notice)-1].Content)
+	}
+	// ... while it can run; else it takes the default.
+	available = false
+	fallback, err := h.m.Fork(fork.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, fallback.ID)
+	if fallback.Backend != "claude" || fallback.Model != "" {
+		t.Errorf("a fork of a chat whose agent can't run = %+v", fallback)
+	}
+	if _, err := h.m.Fork(fork.ID, "other", ""); err == nil || !strings.Contains(err.Error(), "Other isn't available") {
+		t.Errorf("a fork to an agent that can't run = %v", err)
+	}
+	if _, err := h.m.Fork(fork.ID, "codex", ""); err == nil || !strings.Contains(err.Error(), `"codex"`) {
+		t.Errorf("a fork to an agent there is none of = %v", err)
+	}
+}
+
+func TestRenameTitlesAChat(t *testing.T) {
+	h := newHarness(t, "ok")
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, session.ID)
+
+	renamed, err := h.m.Rename(session.ID, "  The greeting,\n\tagain  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, session.ID)
+	if renamed.Title != "The greeting, again" || h.view(t, session.ID).Session.Title != "The greeting, again" {
+		t.Errorf("renamed = %+v", renamed)
+	}
+	if _, err := h.m.Rename(session.ID, " \n "); !errors.Is(err, ErrEmptyTitle) {
+		t.Errorf("an empty title = %v, want ErrEmptyTitle", err)
+	}
+	if _, err := h.m.Rename("nope", "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("renaming a missing chat = %v, want ErrNotFound", err)
 	}
 }

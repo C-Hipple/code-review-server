@@ -1,5 +1,12 @@
 import type { AIFeatureInfo, AIFeatureOutput, RunAIFeatureReply } from './ai_utils';
-import type { Chat, ChatBackendInfo, ChatReply, ChatSummary } from './chat_utils';
+import type {
+    Chat,
+    ChatAgents,
+    ChatBackendInfo,
+    ChatImageArg,
+    ChatReply,
+    ChatSummary,
+} from './chat_utils';
 import type { DiffFilterInfo, FilteredDiffResult } from './diff_filter_utils';
 import type {
     AIFeatureEntry,
@@ -175,13 +182,13 @@ export async function getFilteredDiff(
 // The review chat (chat_utils.ts). These go through the bridge's generic
 // /api/rpc endpoint: the chat needs nothing a specialized one would add.
 
-/** The agents a chat can run, and the models each offers. */
-export async function listChatBackends(): Promise<ChatBackendInfo[]> {
-    const reply = await rpcCall<{ backends: ChatBackendInfo[] | null }>(
+/** The chat agents, the models each offers, and the default. */
+export async function listChatBackends(): Promise<ChatAgents> {
+    const reply = await rpcCall<{ backends: ChatBackendInfo[] | null; agent?: string }>(
         'RPCHandler.ListChatBackends',
         [{}]
     );
-    return reply.backends ?? [];
+    return { backends: reply.backends ?? [], agent: reply.agent ?? '' };
 }
 
 /** A PR's chats, the most recently active first. */
@@ -192,18 +199,29 @@ export async function listChats(args: PRRef): Promise<ChatSummary[]> {
 
 /**
  * Opens a chat about a PR with the reviewer's first message, which the agent
- * gets with the PR's description and diff. It answers in the background; the
- * server announces each step (Server.ChatChanged) and getChat reads it.
+ * (`Agent`, empty for the server's default) gets with the PR's description
+ * and diff, and with the images it attaches. It answers in the background;
+ * the server announces each step (Server.ChatChanged) and getChat reads it.
  */
 export async function startChat(
-    args: PRRef & { Backend: string; Model: string; Message: string }
+    args: PRRef & { Agent: string; Model: string; Message: string; Images?: ChatImageArg[] }
 ): Promise<ChatReply> {
     return rpcCall<ChatReply>('RPCHandler.StartChat', [args]);
 }
 
-/** Continues a chat; refused (okay: false) while the agent is still answering. */
-export async function sendChatMessage(chatId: string, message: string): Promise<ChatReply> {
-    return rpcCall<ChatReply>('RPCHandler.SendChatMessage', [{ ChatID: chatId, Message: message }]);
+/**
+ * Continues a chat, with the images the message attaches; refused (okay:
+ * false) while the agent is still answering, or for an image the server won't
+ * take.
+ */
+export async function sendChatMessage(
+    chatId: string,
+    message: string,
+    images: ChatImageArg[] = []
+): Promise<ChatReply> {
+    return rpcCall<ChatReply>('RPCHandler.SendChatMessage', [
+        { ChatID: chatId, Message: message, ...(images.length > 0 ? { Images: images } : {}) },
+    ]);
 }
 
 export async function getChat(chatId: string): Promise<Chat> {
@@ -215,6 +233,25 @@ export async function getChat(chatId: string): Promise<Chat> {
 export async function stopChat(chatId: string): Promise<boolean> {
     const reply = await rpcCall<{ stopped: boolean }>('RPCHandler.StopChat', [{ ChatID: chatId }]);
     return reply.stopped;
+}
+
+/**
+ * Forks a session: a new one carrying its messages, which the agent gets with
+ * the reviewer's next message, along with the PR's description and diff as
+ * they are then. Nothing runs until that message. The fork talks to `agent`
+ * (empty: the session's own), so naming another carries the conversation over
+ * to it. Refused (okay: false) while the agent is answering in the session
+ * forked, or when the agent asked for can't run.
+ */
+export async function forkChat(chatId: string, agent = '', model = ''): Promise<ChatReply> {
+    return rpcCall<ChatReply>('RPCHandler.ForkChat', [
+        { ChatID: chatId, Agent: agent, Model: model },
+    ]);
+}
+
+/** Retitles a session; an empty title is refused (okay: false). */
+export async function renameChat(chatId: string, title: string): Promise<ChatReply> {
+    return rpcCall<ChatReply>('RPCHandler.RenameChat', [{ ChatID: chatId, Title: title }]);
 }
 
 export async function deleteChat(chatId: string): Promise<void> {

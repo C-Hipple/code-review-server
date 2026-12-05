@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     deleteChat as deleteChatRpc,
+    forkChat as forkChatRpc,
     getChat,
     listChatBackends,
     listChats,
+    renameChat as renameChatRpc,
     rpcErrorMessage,
     sendChatMessage,
     startChat,
     stopChat,
 } from '../api';
 import {
+    agentBackend,
     CHAT_CHANGED_EVENT,
-    loadChatPrefs,
+    encodeImages,
+    findAgent,
+    loadChatModel,
     parseChatChanged,
-    pickBackend,
     pickModel,
-    saveChatPrefs,
+    saveChatModel,
     type Chat,
+    type ChatAgents,
     type ChatBackendInfo,
     type ChatSummary,
+    type PendingImage,
 } from '../chat_utils';
 import { isChangeFor, serverEvents, type ServerEvents } from '../server_events';
 import { useServerChanges } from './useServerChanges';
@@ -31,39 +37,62 @@ interface UseChatOptions {
 }
 
 export interface ChatState {
-    /** Null until the server has said which backends it has. */
+    /** Null until the server has said which agents it has. */
     backends: ChatBackendInfo[] | null;
-    /** The backend and model the next new chat starts with. */
-    backend: string;
+    /** The ID of the server's default agent ([Chat] Agent); empty until known. */
+    defaultAgent: string;
+    /**
+     * The agent the next new chat talks to: the server's default until the
+     * reviewer picks another; null until known.
+     */
+    agent: ChatBackendInfo | null;
+    /** Picks the agent the next new chat talks to, with the model last chosen for it. */
+    selectAgent: (id: string) => void;
+    /** The model the next new chat asks for. */
     model: string;
-    selectBackend: (id: string) => void;
     selectModel: (id: string) => void;
-    /** The PR's chats, the most recently active first. */
+    /** The PR's chats (sessions), the most recently active first. */
     chats: ChatSummary[];
     /** The chat on screen; null for a new one not yet started. */
     chat: Chat | null;
     /** A request failed, or the server refused a message. */
     error: string | null;
+    /** Clears `error`, for a newer one of the page's own to show in its place. */
+    clearError: () => void;
     /** A message is on its way to the server. */
     sending: boolean;
-    /** Sends a message: starts a chat when none is open, else continues it. Resolves true once the server took it. */
-    send: (message: string) => Promise<boolean>;
+    /**
+     * Sends a message, with the images it attaches: starts a chat when none is
+     * open, else continues it. Resolves true once the server took it.
+     */
+    send: (message: string, images?: PendingImage[]) => Promise<boolean>;
     stop: () => void;
-    /** Leaves the open chat for a new one. */
+    /** Leaves the open chat for a new one: a fresh context. The old one stays in `chats`. */
     newChat: () => void;
     openChat: (id: string) => void;
+    /**
+     * Forks the open chat into a new session carrying its messages, and opens
+     * it; the agent starts afresh with the next message. With `agentId`, the
+     * fork talks to that agent (which new chats then talk to too): how a
+     * conversation moves to another. Resolves true once the server made it.
+     */
+    forkChat: (agentId?: string) => Promise<boolean>;
+    /** Retitles a chat. Resolves true once the server took the title. */
+    renameChat: (id: string, title: string) => Promise<boolean>;
     deleteChat: (id: string) => void;
 }
 
 /**
- * The review chat for a PR. Opening the PR lists its chats and reopens the
+ * The review chat for a PR. A PR holds any number of chats — sessions, each a
+ * context of its own — and the reviewer switches between them, starts a new
+ * one or forks the open one. Opening the PR lists its chats and reopens the
  * most recent; the chat is read again whenever the server says it changed —
  * a message landing, the reply growing, a turn ending — so an answer streams
  * in without polling.
  */
 export function useChat({ owner, repo, number, events = serverEvents }: UseChatOptions): ChatState {
-    const [backends, setBackends] = useState<ChatBackendInfo[] | null>(null);
-    const [backend, setBackend] = useState('');
+    const [agents, setAgents] = useState<ChatAgents | null>(null);
+    const [agent, setAgent] = useState<ChatBackendInfo | null>(null);
     const [model, setModel] = useState('');
     const [chats, setChats] = useState<ChatSummary[]>([]);
     const [chat, setChat] = useState<Chat | null>(null);
@@ -113,11 +142,11 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
                     listChats({ Owner: owner, Repo: repo, Number: number }),
                 ]);
                 if (cancelled) return;
-                setBackends(found);
-                const prefs = loadChatPrefs();
-                const picked = pickBackend(found, prefs.backend);
-                setBackend(picked?.id ?? '');
-                setModel(pickModel(picked, prefs.model));
+                setAgents(found);
+                // The server's default; a pick made on another PR doesn't carry over.
+                const picked = agentBackend(found);
+                setAgent(picked);
+                setModel(pickModel(picked, picked ? loadChatModel(picked.id) : null));
                 setChats(list);
                 if (list.length > 0) {
                     chatIdRef.current = list[0].id;
@@ -125,7 +154,7 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
                 }
             } catch (e) {
                 if (!cancelled) {
-                    setBackends(prev => prev ?? []);
+                    setAgents(prev => prev ?? { backends: [], agent: '' });
                     setError(rpcErrorMessage(e));
                 }
             }
@@ -156,21 +185,24 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
         { key: prKey, events }
     );
 
-    const send = async (message: string): Promise<boolean> => {
+    const send = async (message: string, images: PendingImage[] = []): Promise<boolean> => {
         const text = message.trim();
-        if (!text || sending) return false;
+        if ((!text && images.length === 0) || sending) return false;
         setSending(true);
         setError(null);
+        const starting = !chatIdRef.current;
         try {
+            const encoded = await encodeImages(images);
             const reply = chatIdRef.current
-                ? await sendChatMessage(chatIdRef.current, text)
+                ? await sendChatMessage(chatIdRef.current, text, encoded)
                 : await startChat({
                       Owner: owner,
                       Repo: repo,
                       Number: number,
-                      Backend: backend,
+                      Agent: agent?.id ?? '',
                       Model: model,
                       Message: text,
+                      ...(encoded.length > 0 ? { Images: encoded } : {}),
                   });
             if (reply.chat) {
                 chatIdRef.current = reply.chat.id;
@@ -181,7 +213,7 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
                 setError(reply.message || 'The server refused the message.');
                 return false;
             }
-            if (backend) saveChatPrefs(backend, model);
+            if (starting && agent) saveChatModel(agent.id, model);
             return true;
         } catch (e) {
             setError(rpcErrorMessage(e));
@@ -191,21 +223,75 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
         }
     };
 
-    const selectBackend = (id: string) => {
-        setBackend(id);
-        const picked = backends?.find(b => b.id === id) ?? null;
-        setModel(pickModel(picked, null));
+    const selectAgent = (id: string) => {
+        if (!agents) return;
+        const picked = findAgent(agents, id);
+        setAgent(picked);
+        setModel(pickModel(picked, picked ? loadChatModel(picked.id) : null));
+    };
+
+    const forkChat = async (agentId?: string): Promise<boolean> => {
+        const id = chatIdRef.current;
+        if (!id || sending) return false;
+        // Another agent starts with the model last chosen for it; the same
+        // one keeps the session's (the server's choice when none is sent).
+        const switching = !!agentId && agentId !== chat?.backend;
+        const to = switching ? (agents?.backends.find(b => b.id === agentId) ?? null) : null;
+        const toModel = to ? pickModel(to, loadChatModel(to.id)) : '';
+        setSending(true);
+        setError(null);
+        try {
+            const reply = await forkChatRpc(id, switching ? agentId : '', toModel);
+            if (!reply.okay || !reply.chat) {
+                setError(reply.message || 'The server refused to fork the session.');
+                return false;
+            }
+            if (to) {
+                setAgent(to);
+                setModel(toModel);
+            }
+            chatIdRef.current = reply.chat.id;
+            show(++lastTicket.current, reply.chat);
+            void refreshList().catch(() => {});
+            return true;
+        } catch (e) {
+            setError(rpcErrorMessage(e));
+            return false;
+        } finally {
+            setSending(false);
+        }
+    };
+
+    const renameChat = async (id: string, title: string): Promise<boolean> => {
+        setError(null);
+        try {
+            const reply = await renameChatRpc(id, title);
+            if (reply.chat && reply.chat.id === chatIdRef.current) {
+                show(++lastTicket.current, reply.chat);
+            }
+            void refreshList().catch(() => {});
+            if (!reply.okay) {
+                setError(reply.message || 'The server refused the title.');
+                return false;
+            }
+            return true;
+        } catch (e) {
+            setError(rpcErrorMessage(e));
+            return false;
+        }
     };
 
     return {
-        backends,
-        backend,
+        backends: agents?.backends ?? null,
+        defaultAgent: agents ? (agentBackend(agents)?.id ?? '') : '',
+        agent,
+        selectAgent,
         model,
-        selectBackend,
         selectModel: setModel,
         chats,
         chat,
         error,
+        clearError: () => setError(null),
         sending,
         send,
         stop: () => {
@@ -223,6 +309,8 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
             setError(null);
             load(id).catch(e => setError(rpcErrorMessage(e)));
         },
+        forkChat,
+        renameChat,
         deleteChat: (id: string) => {
             deleteChatRpc(id)
                 .then(() => {

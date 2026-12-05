@@ -37,12 +37,15 @@ var defaultListenOptions = listenOptions{
 }
 
 // Listen serves remote clients on addr (host:port) until the listener fails.
-// It does not return while serving.
+// It does not return while serving. A signal is what stops a hosted server —
+// it has no stdin to close — so the review chats' agents, which outlive the
+// server otherwise, are stopped on one, as the stdio server stops them.
 func Listen(addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", addr, err)
 	}
+	stopChatAgentsOnSignal()
 	slog.Info("Serving remote clients", "addr", ln.Addr().String())
 	return serve(ln, defaultListenOptions)
 }

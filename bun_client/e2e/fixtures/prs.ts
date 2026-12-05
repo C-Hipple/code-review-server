@@ -68,6 +68,17 @@ export interface PRFixture {
     comments: CommentJSON[];
     reviews: ReviewJSON[];
     plugins: Record<string, unknown>;
+    // The PR's labels; ['e2e'] when left out.
+    labels?: string[];
+    // What the fake chat agent answers about this PR, and the change diagram
+    // it serves for it, with where its nodes' code is (demo.ts); a stock
+    // answer and DIAGRAM_SOURCE with DIAGRAM_SOURCES otherwise.
+    chatReply?: string;
+    diagram?: string;
+    diagramSources?: Record<string, unknown>;
+    // The PR's files at its head, by path, for hunk expansion (GetHunkContext);
+    // read from repoPath when left out.
+    files?: Record<string, string>;
 }
 
 const created = (daysAgo: number) =>
@@ -185,11 +196,13 @@ const GADGETS_DIFF = [
     'index 0a1b2c3..3c2b1a0 100644',
     '--- a/overflow.go',
     '+++ b/overflow.go',
-    '@@ -1,3 +1,3 @@',
+    '@@ -1,3 +1,4 @@',
     ' package gadgets',
     ' ',
     '-const MaxWidth = 80',
     '+const MaxWidth = 120',
+    // Far wider than half the window, for the split view's long-line handling.
+    `+// ${'A line much wider than a split panel, so it has to scroll or wrap. '.repeat(4)}`,
     '',
 ].join('\n');
 
@@ -409,6 +422,29 @@ export function commentsAddressedReport(pr: PRFixture) {
             missing: [],
         },
         outstanding,
-        body: `**${summary}**`,
+        // The markdown body, laid out as the server's renderCommentsReport does.
+        body: [
+            `**${summary}**`,
+            ...reportSection('Outstanding', outstanding),
+            ...reportSection(
+                'Addressed',
+                items.filter(i => i.status === 'addressed')
+            ),
+        ].join('\n'),
     };
+}
+
+function reportSection(
+    title: string,
+    items: { path: string; line: number; author: string; excerpt: string; rationale: string }[]
+) {
+    if (items.length === 0) return [];
+    return [
+        '',
+        `### ${title} (${items.length})`,
+        ...items.map(
+            i =>
+                `- **${i.path}:${i.line}** — ${i.author}: “${i.excerpt}” _(GitHub)_  \n  ${i.rationale}`
+        ),
+    ];
 }

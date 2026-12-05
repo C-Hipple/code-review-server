@@ -9,28 +9,66 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // --- Review chat ---
 //
-// A reviewer can chat with a local agent (Claude Code, to start with) about
-// the PR they're reviewing; the chat package runs it. The server holds the
-// conversations: StartChat opens one and SendChatMessage continues it, each
-// returning as soon as the reviewer's message is stored while the agent
-// answers in the background, and GetChat reads a chat back. A subscribed
-// client hears Server.ChatChanged as each step lands and reads GetChat again,
-// as it does for plugin and AI output.
+// A reviewer can chat with a local agent about the PR they're reviewing; the
+// chat package runs it. The agents are the config's: Claude Code,
+// Antigravity, or any agent that speaks ACP ([Chat.Agents.<id>]). A new chat
+// talks to the one its client names, else to the config's default ([Chat]
+// Agent), and a fork can carry a conversation to another. The server
+// holds the conversations: StartChat opens one and SendChatMessage continues
+// it, each returning as soon as the reviewer's message is stored while the
+// agent answers in the background, and GetChat reads a chat back. A
+// subscribed client hears Server.ChatChanged as each step lands and reads
+// GetChat again, as it does for plugin and AI output.
+//
+// A PR holds any number of chats — sessions, to the clients — each a context
+// of its own: ListChats lists them for a client to switch between, a new
+// StartChat clears the context, ForkChat carries one into a new context (and
+// the PR's latest diff), and RenameChat titles one.
+//
+// A message can attach images (a screenshot pasted into the chat): StartChat
+// and SendChatMessage take their bytes, the chat keeps them in its working
+// directory, each message lists its own, and GetChatImage says where one is
+// for a client to show it.
 
-// chatManager runs the chats for the RPCs. Tests swap it.
-var chatManager = newChatManager(chat.NewClaudeBackend())
+// chatManager runs the chats for the RPCs, with the agents the config
+// defines. Tests swap it.
+var chatManager = newChatManager(chat.NewConfigSource())
 
-// newChatManager is the chat manager for the given backends, keeping chats in
-// the server's database and reading PRs from its caches.
-func newChatManager(backends ...chat.Backend) *chat.Manager {
-	m := chat.NewManager(backends...)
+// stopChatAgentsOnSignal stops the review chats' agents when the server is
+// told to stop (Ctrl-C in its terminal, a SIGTERM), then exits as the signal
+// would have had it: each agent runs in a process group of its own, which
+// neither the signal nor the server's exit reaches. A second signal while the
+// agents stop ends the server at once.
+func stopChatAgentsOnSignal() {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		sig := <-signals
+		signal.Reset(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		slog.Info("Stopping the review chats' agents", "signal", sig.String())
+		chat.StopAgents()
+		code := 1
+		if s, ok := sig.(syscall.Signal); ok {
+			code = 128 + int(s)
+		}
+		os.Exit(code)
+	}()
+}
+
+// newChatManager is the chat manager for the agents source lists, keeping
+// chats in the server's database and reading PRs from its caches.
+func newChatManager(source chat.Source) *chat.Manager {
+	m := chat.NewManager(source)
 	m.Store = func() chat.Store {
 		if db := config.C().DB; db != nil {
 			return db
@@ -132,13 +170,22 @@ type ChatSummary struct {
 	// Model is the model asked for; empty means the backend's default.
 	Model string `json:"model"`
 	Title string `json:"title"`
-	// HeadSHA is the PR head whose description and diff the chat attached.
+	// HeadSHA is the PR head whose description and diff the chat attached;
+	// empty for a fork whose first turn hasn't yet.
 	HeadSHA string  `json:"head_sha"`
 	CostUSD float64 `json:"cost_usd"`
 	// Status is "running" while the agent is answering, else "idle".
 	Status    string `json:"status"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+	// ForkedFrom is the chat this one was forked from; empty for one started
+	// afresh (or whose original is gone, when it names nothing ListChats has).
+	ForkedFrom string `json:"forked_from,omitempty"`
+	// Turns counts the reviewer's messages.
+	Turns int `json:"turns"`
+	// Preview is the start of the agent's last reply (else of the reviewer's
+	// last message) on one line, for a list of chats.
+	Preview string `json:"preview"`
 }
 
 // ChatMessageJSON is one message of a chat.
@@ -161,6 +208,44 @@ type ChatMessageJSON struct {
 	Attached      []string `json:"attached,omitempty"`
 	DiffTruncated bool     `json:"diff_truncated,omitempty"`
 	HeadSHA       string   `json:"head_sha,omitempty"`
+	// Images are the images a reviewer's message attached, in order.
+	Images []ChatImageJSON `json:"images,omitempty"`
+}
+
+// ChatImageJSON is an image a reviewer's message attached.
+type ChatImageJSON struct {
+	// File names it in the chat, for GetChatImage: "images/<hash>.png".
+	File string `json:"file"`
+	// Name is what the reviewer called it, the file's name; empty for an
+	// image pasted from the clipboard.
+	Name     string `json:"name,omitempty"`
+	MIMEType string `json:"mime_type"`
+	Size     int64  `json:"size"`
+	// Path is the image's file on the server's machine, for a client there
+	// to show it from; empty when the server has nowhere for chats.
+	Path string `json:"path,omitempty"`
+}
+
+// ChatImageArg is an image a reviewer attaches to a message.
+type ChatImageArg struct {
+	// Name is the image's file name, when it has one; empty for one pasted
+	// from the clipboard.
+	Name string `json:"Name"`
+	// Data is the image itself, base64 (standard, padded): a PNG, JPEG, GIF
+	// or WebP, which the server tells by its bytes. At most 20 MB each, ten
+	// to a message, and 40 MB together.
+	Data []byte `json:"Data"`
+}
+
+func chatImages(args []ChatImageArg) []chat.Image {
+	if len(args) == 0 {
+		return nil
+	}
+	images := make([]chat.Image, len(args))
+	for i, a := range args {
+		images[i] = chat.Image{Name: a.Name, Data: a.Data}
+	}
+	return images
 }
 
 // ChatJSON is a chat with its messages.
@@ -190,19 +275,57 @@ func chatSummary(s database.ChatSession) ChatSummary {
 		status = chat.StatusRunning
 	}
 	return ChatSummary{
-		ID:        s.ID,
-		Owner:     s.Owner,
-		Repo:      s.Repo,
-		Number:    s.Number,
-		Backend:   s.Backend,
-		Model:     s.Model,
-		Title:     s.Title,
-		HeadSHA:   s.HeadSHA,
-		CostUSD:   s.CostUSD,
-		Status:    status,
-		CreatedAt: formatTime(s.CreatedAt),
-		UpdatedAt: formatTime(s.UpdatedAt),
+		ID:         s.ID,
+		Owner:      s.Owner,
+		Repo:       s.Repo,
+		Number:     s.Number,
+		Backend:    s.Backend,
+		Model:      s.Model,
+		Title:      s.Title,
+		HeadSHA:    s.HeadSHA,
+		CostUSD:    s.CostUSD,
+		Status:     status,
+		CreatedAt:  formatTime(s.CreatedAt),
+		UpdatedAt:  formatTime(s.UpdatedAt),
+		ForkedFrom: s.ForkedFrom,
+		Turns:      s.Turns,
+		Preview:    chatPreview(s.Preview),
 	}
+}
+
+// maxChatPreview is how many characters of a message a chat's preview keeps.
+const maxChatPreview = 140
+
+// previewMarkup is the Markdown a preview leaves out: emphasis and code spans.
+var previewMarkup = strings.NewReplacer("**", "", "__", "", "`", "")
+
+// chatPreview is a message as plain text on one line, cut to maxChatPreview
+// characters: code fences, headings', quotes' and list items' markers, and
+// emphasis left out.
+func chatPreview(text string) string {
+	var words []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			continue
+		}
+		line = strings.TrimLeft(line, "> ")
+		if hashes := strings.TrimLeft(line, "#"); hashes != line && strings.HasPrefix(hashes, " ") {
+			line = hashes // a heading
+		}
+		for _, marker := range []string{"- ", "* ", "+ "} {
+			if rest, ok := strings.CutPrefix(line, marker); ok {
+				line = rest
+				break
+			}
+		}
+		words = append(words, strings.Fields(previewMarkup.Replace(line))...)
+	}
+	line := []rune(strings.Join(words, " "))
+	if len(line) <= maxChatPreview {
+		return string(line)
+	}
+	return strings.TrimSpace(string(line[:maxChatPreview-1])) + "…"
 }
 
 // chatMessageJSON reads a stored message's meta into its fields.
@@ -223,6 +346,14 @@ func chatMessageJSON(m database.ChatMessage) ChatMessageJSON {
 	}
 	out.Tool, out.ToolStatus = meta.Tool, meta.Status
 	out.Attached, out.DiffTruncated, out.HeadSHA = meta.Attached, meta.DiffTruncated, meta.HeadSHA
+	for _, img := range chat.MessageImages(m.Meta) {
+		image := ChatImageJSON{File: img.File, Name: img.Name, MIMEType: img.MIMEType, Size: img.Size}
+		// Where the manager keeps it, which is where GetChatImage reads it.
+		if path, err := chatManager.ImageFile(m.SessionID, img.File); err == nil {
+			image.Path = path
+		}
+		out.Images = append(out.Images, image)
+	}
 	return out
 }
 
@@ -246,15 +377,19 @@ func chatJSON(v chat.View) ChatJSON {
 type ListChatBackendsArgs struct{}
 
 type ListChatBackendsReply struct {
-	// Backends lists every chat backend, available or not, in the order to
-	// offer them.
+	// Backends lists every chat agent the config defines, available or not,
+	// for a client to offer the ones that are.
 	Backends []chat.BackendInfo `json:"backends"`
+	// Agent is the ID of the default agent ([Chat] Agent): the one a new chat
+	// talks to when its client names none, and the one to preselect.
+	Agent string `json:"agent"`
 }
 
-// ListChatBackends lists the agents a chat can run, and the models each
-// offers.
+// ListChatBackends lists the chat agents and the models each offers, and says
+// which one is the default.
 func (h *RPCHandler) ListChatBackends(args *ListChatBackendsArgs, reply *ListChatBackendsReply) error {
 	reply.Backends = chatManager.Backends()
+	reply.Agent = chatManager.Agent()
 	return nil
 }
 
@@ -286,17 +421,21 @@ type StartChatArgs struct {
 	Owner  string `json:"Owner"`
 	Repo   string `json:"Repo"`
 	Number int    `json:"Number"`
-	// Backend is a backend's ID; empty picks the first available.
-	Backend string `json:"Backend"`
-	// Model is one of the backend's models; empty takes its default.
+	// Agent is the ID of the agent to talk to, one of ListChatBackends'
+	// backends; empty takes the default ([Chat] Agent).
+	Agent string `json:"Agent"`
+	// Model is one of the agent's models; empty takes its default.
 	Model   string `json:"Model"`
 	Message string `json:"Message"`
+	// Images are images the message attaches; with them the message may be
+	// empty.
+	Images []ChatImageArg `json:"Images"`
 }
 
 // ChatReply answers StartChat and SendChatMessage.
 type ChatReply struct {
 	// Okay is false when the message was refused (empty, the agent still
-	// answering, the backend unavailable); Message says why.
+	// answering or unavailable); Message says why.
 	Okay    bool   `json:"okay"`
 	Message string `json:"message"`
 	// Chat is the chat right after the message was stored, already running;
@@ -310,7 +449,7 @@ type ChatReply struct {
 func (h *RPCHandler) StartChat(args *StartChatArgs, reply *ChatReply) error {
 	session, err := chatManager.Start(context.Background(), chat.StartRequest{
 		Owner: args.Owner, Repo: args.Repo, Number: args.Number,
-		Backend: args.Backend, Model: args.Model, Message: args.Message,
+		Agent: args.Agent, Model: args.Model, Message: args.Message, Images: chatImages(args.Images),
 	})
 	if err != nil {
 		reply.Message = err.Error()
@@ -324,13 +463,15 @@ func (h *RPCHandler) StartChat(args *StartChatArgs, reply *ChatReply) error {
 type SendChatMessageArgs struct {
 	ChatID  string `json:"ChatID"`
 	Message string `json:"Message"`
+	// Images are images the message attaches, as StartChat's.
+	Images []ChatImageArg `json:"Images"`
 }
 
 // SendChatMessage continues a chat with the reviewer's next message, which
 // the agent answers in the background. A chat whose agent is still answering
 // refuses it.
 func (h *RPCHandler) SendChatMessage(args *SendChatMessageArgs, reply *ChatReply) error {
-	err := chatManager.Send(context.Background(), args.ChatID, args.Message)
+	err := chatManager.Send(context.Background(), args.ChatID, args.Message, chatImages(args.Images)...)
 	if errors.Is(err, chat.ErrNotFound) {
 		return fmt.Errorf("there is no chat %q", args.ChatID)
 	}
@@ -352,6 +493,57 @@ func fillChatReply(id string, reply *ChatReply) error {
 	return nil
 }
 
+type ForkChatArgs struct {
+	ChatID string `json:"ChatID"`
+	// Agent is the ID of the agent the fork talks to; empty takes the forked
+	// chat's while it can run, else the default ([Chat] Agent). Naming
+	// another is how a conversation moves to another agent.
+	Agent string `json:"Agent"`
+	// Model is one of that agent's models; empty takes the forked chat's
+	// when the agent is the one it talks to, else the agent's default.
+	Model string `json:"Model"`
+}
+
+// ForkChat starts a new chat (a session) carrying a chat's messages, for the
+// reviewer to continue with a fresh context, with the same agent or another:
+// their next message starts a new conversation with it, which gets those
+// messages and the PR's description and diff as they are then. Nothing runs
+// until it. Refused (okay false) while the forked chat's agent is still
+// answering, or when the agent asked for can't run.
+func (h *RPCHandler) ForkChat(args *ForkChatArgs, reply *ChatReply) error {
+	fork, err := chatManager.Fork(args.ChatID, args.Agent, args.Model)
+	if errors.Is(err, chat.ErrNotFound) {
+		return fmt.Errorf("there is no chat %q", args.ChatID)
+	}
+	if err != nil {
+		reply.Message = err.Error()
+		slog.Warn("Could not fork a chat", "chat", args.ChatID, "error", err)
+		return nil
+	}
+	reply.Okay = true
+	return fillChatReply(fork.ID, reply)
+}
+
+type RenameChatArgs struct {
+	ChatID string `json:"ChatID"`
+	Title  string `json:"Title"`
+}
+
+// RenameChat sets a chat's title (on one line, at most 80 characters). An
+// empty title is refused (okay false).
+func (h *RPCHandler) RenameChat(args *RenameChatArgs, reply *ChatReply) error {
+	_, err := chatManager.Rename(args.ChatID, args.Title)
+	if errors.Is(err, chat.ErrNotFound) {
+		return fmt.Errorf("there is no chat %q", args.ChatID)
+	}
+	if err != nil {
+		reply.Message = err.Error()
+		return fillChatReply(args.ChatID, reply)
+	}
+	reply.Okay = true
+	return fillChatReply(args.ChatID, reply)
+}
+
 type GetChatArgs struct {
 	ChatID string `json:"ChatID"`
 }
@@ -371,6 +563,33 @@ func (h *RPCHandler) GetChat(args *GetChatArgs, reply *GetChatReply) error {
 		return err
 	}
 	reply.Chat = chatJSON(v)
+	return nil
+}
+
+type GetChatImageArgs struct {
+	ChatID string `json:"ChatID"`
+	// File is the image's file, as a message's images name it.
+	File string `json:"File"`
+}
+
+type GetChatImageReply struct {
+	// Okay is false when the chat has no such image; Error says why.
+	Okay        bool   `json:"okay"`
+	Path        string `json:"path"`
+	ContentType string `json:"content_type"`
+	Error       string `json:"error,omitempty"`
+}
+
+// GetChatImage says where one of the images a chat's messages attached is on
+// the server's machine, and what kind it is, for a client to show it (the web
+// client's bridge serves the file).
+func (h *RPCHandler) GetChatImage(args *GetChatImageArgs, reply *GetChatImageReply) error {
+	path, mime, err := chatManager.ImagePath(args.ChatID, args.File)
+	if err != nil {
+		reply.Error = err.Error()
+		return nil
+	}
+	reply.Okay, reply.Path, reply.ContentType = true, path, mime
 	return nil
 }
 

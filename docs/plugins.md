@@ -3,9 +3,12 @@
 Plugins are external projects which are expected to be discoverable on your `$PATH`, and are called per PR.
 You can install external plugins to process PR data asynchronously. Plugins receive data via CLI flags and their output is stored in the database.
 
-![Plugin Web Interface](img/plugin_web.png)
+![Plugin output in the web client](img/bun-plugins.png)
 
-This image shows the plugin output in the bun_client when reviewing a PR in this repository.
+The web client shows every plugin's output for a PR on one page (Plugins in the
+review toolbar); the Emacs client shows it in a buffer beside the review.
+
+![Plugin output in the Emacs client](img/emacs-plugins.png)
 
 Plugins are separate from the server's built-in [AI features](ai_features.md), which
 have their own config (`[[AIFeatures]]`), storage and RPCs. The two share only the
@@ -215,6 +218,8 @@ Annotations are listed beneath each plugin's body on both the plugin output page
 
 They also render inline in the diff, collapsed the same way review comments are. An annotated line carries a flag badge at its right-hand end — right-aligned to the line rather than sitting in a gutter, so code and line numbers render exactly as they would in a PR with no annotations — coloured by the most severe annotation on it. Hovering previews the annotations; clicking expands a card beneath the line with each annotation's severity, source plugin, and text. The badge stays pinned to the visible edge while a long line scrolls sideways. The toolbar's **⚑ Annotations** button expands or collapses all of them at once.
 
+![Plugin annotations expanded in the web client's diff](img/bun-annotations.png)
+
 An expanded annotation offers **💬 Add as comment**, which adopts it as a local comment at the same position — the same place a comment typed on that line would land, or the file itself for an annotation collapsed onto a file header. The comment body is the annotation's text under an `Automated comment by <plugin>` line, so the plugin behind it is still named once the review is posted to GitHub. It is an ordinary local comment from there on: editable, deletable, and submitted with the review. An annotation already adopted says so instead of offering the button again, and one anchored to a line the diff has no comment position for — context fetched by expanding a hunk — offers no button, since no comment can be attached there at all.
 
 An annotation anchors to the line matching its `line` on the PR's **head** side, so it lands on an added or unchanged line of the diff. Annotations the diff can't show a row for — a line outside any hunk, or one that only exists on the base side — collapse onto that file's header instead, labelled with the line they point at, rather than disappearing. Annotations naming a file that isn't in the diff at all are only listed in the plugins drawer. Paths must match the diff's repo-relative paths (a leading `./` is tolerated).
@@ -226,6 +231,8 @@ The diff reads annotations from the plugin results it has loaded, so rerunning a
 Plugin output buffers show each plugin's parsed body (instead of its raw stdout, which is JSON for contract-emitting plugins), with the plugin's annotations listed beneath the body sorted by file and line.
 
 Annotations also render inline in the review buffer's diff, from the `annotations` aggregate on the `GetPR` reply. They are inserted after the diff has been washed with git-delta — the same way review comments are — so the washer's syntax highlighting is unaffected. Annotations start collapsed: an annotated line carries a right-aligned `<A: plugin>` indicator, and placing the cursor on such a line previews the annotations in the echo area. Toggling comments open with `H` expands annotations along with them; `A` toggles annotations on their own.
+
+![Plugin annotations expanded in the Emacs client's diff](img/emacs-annotations.png)
 
 As in the web client, an annotation anchors to the line matching its `line` on the PR's head side, landing on an added or unchanged line of the diff. Annotations the diff can't show a row for attach to their file's first hunk header, labelled with the line they point at. Annotations naming a file that isn't in the diff at all appear only in the plugin output buffers.
 

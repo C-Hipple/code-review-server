@@ -157,8 +157,9 @@ func TestModelGenerateThroughOpenRouter(t *testing.T) {
 
 func TestModelGenerateThroughGemini(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("key") != "test-key" {
-			t.Errorf("request carried the wrong key: %s", r.URL)
+		// The key goes in a header, out of the URL an error would quote.
+		if r.Header.Get("x-goog-api-key") != "test-key" || r.URL.RawQuery != "" {
+			t.Errorf("request carried the key wrongly: %s %v", r.URL, r.Header)
 		}
 		var body geminiRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -170,7 +171,7 @@ func TestModelGenerateThroughGemini(t *testing.T) {
 		w.Write([]byte(`{"candidates": [{"content": {"parts": [{"text": "done"}]}}]}`))
 	}))
 	defer srv.Close()
-	m := &Model{provider: ProviderGemini, geminiEndpoint: srv.URL + "/generate?key=", geminiKey: "test-key"}
+	m := &Model{provider: ProviderGemini, geminiEndpoint: srv.URL + "/generate", geminiKey: "test-key"}
 
 	reply, err := m.Generate("Summarize this.", &Schema{Type: "OBJECT"})
 	if err != nil || reply != "done" {

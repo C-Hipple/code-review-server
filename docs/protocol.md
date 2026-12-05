@@ -109,7 +109,7 @@ Deliveries come in bursts — a push sets off one per check, then the section ch
 
 ### `Server.ChatChanged`
 
-Sent each time what [`GetChat`](#rpchandlergetchat) returns for a [review chat](#review-chat) changes: the reviewer's message is stored and the agent starts (`running`), each step of its turn lands (a tool call, a finished block of the reply, the reply being written growing — that last at most five times a second), and the turn ends, is stopped, or the chat is deleted (`idle`). A client showing the chat reads `GetChat` again when one names it, instead of polling. Like the others it names what changed, never the messages.
+Sent each time what [`GetChat`](#rpchandlergetchat) returns for a [review chat](#review-chat) changes: the reviewer's message is stored and the agent starts (`running`), each step of its turn lands (a tool call, a finished block of the reply, the reply being written growing — that last at most five times a second), and the turn ends, is stopped, or the chat is deleted (`idle`); also when a chat is forked (naming the new chat) or renamed. A client showing the chat reads `GetChat` again when one names it, instead of polling, and one listing the PR's sessions lists them again (`ListChats`). Like the others it names what changed, never the messages.
 
 ```json
 {"method": "Server.ChatChanged", "params": [{"owner": "C-Hipple", "repo": "code-review-server", "number": 303, "chat_id": "6f1c0a52-8d3e-4f4b-9a51-0c2d7e1b9a33", "status": "running"}], "id": null}
@@ -164,7 +164,7 @@ Every method is classified in one table on the server (`server/policy.go`); a me
 | Who | Methods |
 |-----|---------|
 | Anyone, before authenticating | `Hello`, `Authenticate`, `RegisterUser` |
-| An authenticated connection | `GetAllReviews`, `GetPR`, `GetAdjacentPR`, `SyncPR`, `AddComment`, `EditComment`, `DeleteComment`, `SetFeedback`, `RemovePRComments`, `SubmitReview`, `MergePR`, `GetMyWorkflows`, `UpdateMyWorkflows`, `StartGitHubLink`, `GetGitHubLink`, `UnlinkGitHub`, `ListPlugins`, `GetPluginOutput`, `ListAIFeatures`, `RunAIFeature`, `GetAIOutput`, `GetRateLimitStatus`, `GetRateLimitHistory`, `GetHunkContext`, `GetImage`, `ListDiffFilters`, `GetFilteredDiff`, `Subscribe`, `Unsubscribe`, `ListChatBackends`, `ListChats`, `StartChat`, `SendChatMessage`, `GetChat`, `StopChat`, `DeleteChat` |
+| An authenticated connection | `GetAllReviews`, `GetPR`, `GetAdjacentPR`, `SyncPR`, `AddComment`, `EditComment`, `DeleteComment`, `SetFeedback`, `RemovePRComments`, `SubmitReview`, `MergePR`, `GetMyWorkflows`, `UpdateMyWorkflows`, `StartGitHubLink`, `GetGitHubLink`, `UnlinkGitHub`, `ListPlugins`, `GetPluginOutput`, `ListAIFeatures`, `RunAIFeature`, `GetAIOutput`, `GetRateLimitStatus`, `GetRateLimitHistory`, `GetHunkContext`, `GetImage`, `ListDiffFilters`, `GetFilteredDiff`, `Subscribe`, `Unsubscribe`, `ListChatBackends`, `ListChats`, `StartChat`, `SendChatMessage`, `GetChat`, `GetChatImage`, `StopChat`, `ForkChat`, `RenameChat`, `DeleteChat` |
 | An administrator | `GetConfig`, `UpdateConfig`, `RerunPlugins`, `ListUsers`, `DeleteUser` |
 
 Within the methods an authenticated connection may call:
@@ -173,6 +173,7 @@ Within the methods an authenticated connection may call:
 - `SubmitReview` and `MergePR` go out as the user's own GitHub account once it is [linked](#linking-a-github-account). Without a link they are refused (`refused: link-github:` where the server can link accounts, `refused:` otherwise) unless the server sets `AllowServerIdentityActions`; with it set they go out as the server's account, and `MergePR` then needs an administrator (`permission denied:`).
 - `StartGitHubLink`, `GetGitHubLink` and `UnlinkGitHub` answer the administrator token's session with `okay: false`: it is the server's own identity and has no account to link. So does the local stdio connection, which writes with the server's token.
 - `GetHunkContext` takes only a bare repository name as `Repo`.
+- `GetChatImage` answers with a path on the server's machine, which only a client on that machine can open.
 
 `Hello` answers before authenticating, with `Count: 0`.
 
@@ -1357,7 +1358,7 @@ The body and annotations follow the [plugin response contract](plugins.md#plugin
 | `status`         | string         | `pending` while a run is in flight (the output may still carry the previous result), `not-run` before the first one, otherwise the stored run's: `success`, `error` or `insufficient-input` |
 | `body`           | PluginBody     | The result rendered as markdown; an error's body says why the run failed    |
 | `annotations`    | []PRAnnotation | Diff annotations, each with `source: "ai"` and `feature` set                |
-| `report`         | object         | The feature's typed report, `null` when it has none; each feature documents its shape ([comments-addressed](ai_features.md#the-report), [feature-flags](ai_features.md#the-feature-flags-report), [change-diagram](ai_features.md#change-diagram) (the raw Mermaid source, in `mermaid`), [file-ordering](ai_features.md#file-ordering), [review-ease](ai_features.md#review-ease)) |
+| `report`         | object         | The feature's typed report, `null` when it has none; each feature documents its shape ([comments-addressed](ai_features.md#the-report), [feature-flags](ai_features.md#the-feature-flags-report), [change-diagram](ai_features.md#change-diagram) (the raw Mermaid source, in `mermaid`, and where each node's code is in the diff, in `sources`), [file-ordering](ai_features.md#file-ordering), [review-ease](ai_features.md#review-ease)) |
 | `outstanding`    | array          | For features that track it, every item still needing attention — including ones no diff line can anchor; `null` otherwise |
 | `covers_sha`     | string         | Head SHA the stored result was computed from                                |
 | `covers_digest`  | string         | Inputs digest the stored result was computed from; `code-only` for a feature that reads only the code, whose results the head SHA alone keys |
@@ -1378,25 +1379,31 @@ The body and annotations follow the [plugin response contract](plugins.md#plugin
 
 ### Review chat
 
-A reviewer can chat with a local coding agent about the PR they are reviewing. The server holds the conversations — in its database, so a client can leave a chat and come back to it — and runs the agent: **Claude Code** (`claude`) to start with, other backends to follow. Each turn runs the agent's CLI headless (`claude -p --output-format stream-json`) in a working directory of the chat's own under `$CRS_HOME/chats/<chat id>/`, with the prompt on stdin.
+A reviewer can chat with a local coding agent about the PR they are reviewing. The server holds the conversations — in its database, so a client can leave a chat and come back to it — and runs the agent, in a working directory of the chat's own under `$CRS_HOME/chats/<chat id>/`. **The agents are the server config's** ([`[Chat]`](configuration.md#review-chat)); `ListChatBackends` lists them and names the default (`[Chat] Agent`). A new chat talks to the agent its client names in `StartChat`, else to the default, and keeps that agent: switching agents partway through a conversation is a fork (`ForkChat` naming another agent), which hands the conversation so far to the new one. An agent is run over one of three protocols:
+
+- **Claude Code** (`claude-code`, the built-in `claude` agent): each turn runs the CLI headless (`claude -p --output-format stream-json`) with the prompt on stdin.
+- **ACP** (`acp`): any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) — Gemini CLI, `claude-code-acp`, opencode, goose, Hermes, ... — run as a process of the chat's own that the server talks JSON-RPC to over stdio, kept between turns for a while. Each turn is a `session/prompt`; the server streams `agent_message_chunk` updates into the reply and `tool_call` updates into tool messages, and leaves out the agent's thoughts.
+- **Antigravity** (`antigravity`, the built-in `antigravity` agent): Google's Antigravity CLI over ACP (`agy acp`), with what it does its own way taken care of — its own read-only tools reported as kind `other` let through, its asking `default` mode, its questions shown in the reply, its sign-in and quota errors explained ([Antigravity](configuration.md#antigravity)).
 
 - **The first message** tells the agent we're reviewing the PR (`owner/repo#N`, its title, author, branches and head commit), then carries the reviewer's words, then the PR's description and diff, so the agent has them in context from the start. The diff goes in as GitHub sent it, cut at 200 KB; the same description and the whole diff are written to `pr.md` and `pr.diff` in the working directory, where the agent can read them again.
-- **Later messages** resume the agent's own session (`--resume`), which keeps the full transcript; the server keeps only its handle. If the agent no longer has the session, the server starts a new one carrying what was said so far, and the PR again.
-- **Read-only**: the agent may read and search files (`Read`, `Grep`, `Glob`) — the working directory and a checkout of the repository (the PR's worktree when there is one, else the local clone, passed with `--add-dir`) — but not edit them, run commands or reach the network. A system prompt says so, and where the files are.
-- **In the background**: `StartChat` and `SendChatMessage` reply as soon as the message is stored; the agent answers afterwards, announcing each step with [`Server.ChatChanged`](#serverchatchanged). One turn runs per chat at a time, for at most 20 minutes; `StopChat` ends one sooner.
+- **Images**: a message can attach images — a screenshot pasted into the chat, an image file picked or dropped there — as PNG, JPEG, GIF or WebP, up to ten of them, 20 MB each and 40 MB together. The server tells the kind from the bytes and keeps each one under `images/` in the chat's working directory, named by its content (`images/<hash>.png`), and the message lists them (`images`). The prompt says they come with the message and where they are, and the agent gets them with it: Claude Code as image blocks beside the text (the turn's stdin is then a `--input-format stream-json` user message), an ACP agent as `image` content blocks when its `initialize` says it takes them (`promptCapabilities.image`), else as `resource_link`s to the files, which it reads itself. A message may be images alone. A fork copies its original's images, and the history it hands the agent says where each earlier one is.
+- **Later messages** resume the agent's own session (Claude Code's `--resume`; an ACP agent's session, picked up again with `session/resume` or `session/load` when its process has exited), which keeps the full transcript; the server keeps only its handle. If the agent no longer has the session, the server starts a new one carrying what was said so far, and the PR again.
+- **Read-only**: the agent may read and search files — the working directory and a checkout of the repository (the PR's worktree when there is one, else the local clone) — but not edit them, run commands or reach the network. Claude Code gets only `Read`, `Grep` and `Glob`, and the checkout with `--add-dir`. An ACP agent is offered file reads (of those directories only) and no writing or terminals; the server answers its permission requests itself (yes to `read`, `search` and `think` calls, no to the rest), and stops a turn in which the agent completes any other call — an edit, a command, a fetch, a tool of kind `other` or none (bar Antigravity's own tools that only read, plan or hand work to a subagent) — without asking, or after it was refused. A system prompt says so, and where the files are (an ACP agent, which takes no system prompt, gets it ahead of the first message; Antigravity takes it with the session).
+- **In the background**: `StartChat` and `SendChatMessage` reply as soon as the message is stored; the agent answers afterwards, announcing each step with [`Server.ChatChanged`](#serverchatchanged). One turn runs per chat at a time, for at most 20 minutes; `StopChat` ends one sooner (an ACP agent gets `session/cancel`).
+- **Several sessions per PR**: a PR holds any number of chats — sessions, as the clients call them — each a conversation of its own with an agent (not necessarily the same one), and any number may run at once. A new `StartChat` is how a reviewer clears the context; the older sessions stay, listed by `ListChats` (with how many turns each had and a line of its last reply), for the reviewer to go back to and continue. `ForkChat` starts a new session carrying an old one's messages: nothing runs until the reviewer's next message, which opens a new conversation that gets the old one's history (as a conversation the agent lost does) and the PR's description and diff as they are then — so a fork is also how a session follows a PR that has moved on, and how it moves to another agent. `RenameChat` retitles a session.
 
-Backends are configured in the optional [`[Chat]`](configuration.md#review-chat) table; with none, Claude Code is offered whenever `claude` is on the server's `PATH`.
+Agents are configured in the optional [`[Chat]`](configuration.md#review-chat) table; with none, Claude Code is the agent, available whenever `claude` is on the server's `PATH`. Antigravity is listed too, available whenever `agy` is.
 
 #### `ChatBackend` Object
 
 | Field           | Type   | Description |
 |-----------------|--------|-------------|
-| `id`            | string | `claude` |
-| `name`          | string | `Claude Code` |
+| `id`            | string | `claude`, `antigravity`, or the agent's `[Chat.Agents]` ID |
+| `name`          | string | `Claude Code`, `Antigravity`, or the agent's `Name` (its ID when it has none) |
 | `available`     | bool   | False when it can't run here: the program isn't installed, or config disables it |
 | `reason`        | string | Why it isn't available; omitted when it is |
-| `models`        | `ChatModel[]` | `{id, name}` pairs to offer, the agent's own default first (`id` empty). Claude's are its aliases `opus`, `sonnet`, `haiku` unless `[Chat.Claude] Models` lists others |
-| `default_model` | string | The model to preselect (`[Chat.Claude] DefaultModel`); empty for the agent's default |
+| `models`        | `ChatModel[]` | `{id, name}` pairs to offer, the agent's own default first (`id` empty). Claude's are its aliases `opus`, `sonnet`, `haiku` unless `[Chat.Claude] Models` lists others; an ACP agent's (Antigravity's too) are the ones its table's `Models` lists, else those it offered when a session last opened |
+| `default_model` | string | The model to preselect (`DefaultModel`); empty for the agent's default |
 
 #### `Chat` Object
 
@@ -1404,17 +1411,20 @@ Backends are configured in the optional [`[Chat]`](configuration.md#review-chat)
 |---------------|--------|-------------|
 | `id`          | string | The chat's ID (a UUID) |
 | `owner`, `repo`, `number` | | The PR |
-| `backend`     | string | The backend's ID |
+| `backend`     | string | The ID of the agent the chat talks to |
 | `model`       | string | The model asked for; empty for the backend's default |
-| `title`       | string | The start of the first message, on one line |
-| `head_sha`    | string | The PR head whose description and diff the chat attached |
-| `current_sha` | string | The PR head now, from the caches; differs from `head_sha` once the PR has moved on (start a new chat to give the agent the new diff) |
+| `title`       | string | The start of the first message, on one line (`Image: shot.png`, `2 images` for one of images alone), unless `RenameChat` set another (a fork's is `Fork: ` and its original's) |
+| `head_sha`    | string | The PR head whose description and diff the chat's conversation attached; empty for a fork whose first turn hasn't run |
+| `current_sha` | string | The PR head now, from the caches; differs from `head_sha` once the PR has moved on (fork the chat, or start a new one, to give the agent the new diff) |
 | `cost_usd`    | float  | What the agent reported its turns cost, summed |
 | `status`      | string | `running` while the agent is answering, else `idle` |
 | `messages`    | `ChatMessage[]` | The conversation, oldest first |
 | `draft`       | string | The part of the reply the agent is writing right now, not yet a message (Markdown); empty between replies |
 | `started_at`  | string | When the running turn started (RFC 3339); omitted when idle |
-| `created_at`, `updated_at` | string | RFC 3339 |
+| `created_at`, `updated_at` | string | RFC 3339; `updated_at` moves with each message (not with a rename) |
+| `forked_from` | string | The chat this one was forked from (`ForkChat`); omitted for one started afresh |
+| `turns`       | int    | How many messages the reviewer has sent |
+| `preview`     | string | The start of the agent's last reply (else of the reviewer's last message) as plain text on one line, at most 140 characters, for a list of sessions |
 
 `ListChats` returns the same without `messages`, `draft`, `started_at` and `current_sha`.
 
@@ -1424,24 +1434,37 @@ Backends are configured in the optional [`[Chat]`](configuration.md#review-chat)
 |------------------|----------|-------------|
 | `id`             | int      | Orders a chat's messages |
 | `role`           | string   | `user` (the reviewer), `assistant` (a block of the agent's reply, Markdown), `tool` (a tool the agent used), `error` (the turn failed; `content` says why) or `notice` (`Stopped.`) |
-| `content`        | string   | The text; for a tool, what it was used on (`pr.diff`, `func Greet in server`) |
+| `content`        | string   | The text; for a tool, what it was used on (`pr.diff`, `func Greet in server`), updated while it runs as the agent says more |
 | `created_at`     | string   | RFC 3339 |
-| `tool`           | string   | A tool message's tool (`Read`, `Grep`, `Glob`) |
+| `tool`           | string   | A tool message's tool: Claude Code's (`Read`, `Grep`, `Glob`), or for an ACP agent its kind (`Read`, `Search`, `Run`, `Edit`, ...), empty for one of no particular kind |
 | `tool_status`    | string   | `running`, `done` or `error` |
 | `attached`       | string[] | What a reviewer's message carried besides their words — `["description", "diff"]` on the message that started a conversation with the agent |
 | `diff_truncated` | bool     | The attached diff was cut to fit |
 | `head_sha`       | string   | The head the attached diff came from |
+| `images`         | `ChatImage[]` | The images a reviewer's message attached, in order; omitted when it attached none |
+
+#### `ChatImage` Object
+
+| Field       | Type   | Description |
+|-------------|--------|-------------|
+| `file`      | string | Where it is in the chat's working directory, `images/<hash>.png`: what `GetChatImage` takes |
+| `name`      | string | What the reviewer called it, the file's name; omitted for an image pasted from the clipboard |
+| `mime_type` | string | `image/png`, `image/jpeg`, `image/gif` or `image/webp` |
+| `size`      | int    | Bytes |
+| `path`      | string | The file on the server's machine, for a client there to show it from (the Emacs client does); the web client asks its bridge, which asks `GetChatImage` |
+
+A `ChatImageArg`, as `StartChat` and `SendChatMessage` take an image, is `{"Name": "shot.png", "Data": "<base64>"}`: `Name` the file's name (empty for one pasted), `Data` the image's bytes in standard, padded base64.
 
 ### `RPCHandler.ListChatBackends`
 
-Lists the chat backends, available or not, in the order to offer them.
+Lists the chat agents the config defines, available or not, and says which is the default.
 
 - **Params**: `{}`
-- **Result**: `{"backends": [ChatBackend, ...]}`
+- **Result**: `{"backends": [ChatBackend, ...], "agent": "claude"}` — `agent` is the `id` of the default agent (`[Chat] Agent`, else `claude`): the one a new chat talks to when `StartChat` names none, and the one a client preselects. A client offers the others too, marking those that aren't `available` (with their `reason`).
 
 ### `RPCHandler.ListChats`
 
-A PR's chats, the most recently active first. Owner and repo match whatever their case.
+A PR's chats (sessions), the most recently active first, for a client to switch between. Owner and repo match whatever their case.
 
 - **Params**: `{"Owner": "...", "Repo": "...", "Number": 42}`
 - **Result**: `{"chats": [Chat, ...]}` (summaries, without messages)
@@ -1452,11 +1475,12 @@ Opens a chat about a PR with the reviewer's first message and starts the agent o
 
 - **Params**:
   - `Owner`, `Repo`, `Number`: the PR.
-  - `Backend` (string): a backend's `id`; empty picks the first available.
-  - `Model` (string): one of its models; empty takes its `default_model`.
-  - `Message` (string): what the reviewer asks.
+  - `Agent` (string): the `id` of the agent to talk to, one of `ListChatBackends`' `backends`; empty takes the default (`ListChatBackends`' `agent`). A `Backend` param, which older clients sent, is ignored.
+  - `Model` (string): one of the agent's models; empty takes its `default_model`.
+  - `Message` (string): what the reviewer asks; may be empty when `Images` isn't.
+  - `Images` (`ChatImageArg[]`): images the message attaches (see [`ChatImage`](#chatimage-object)).
 - **Result**:
-  - `okay` (bool): false when the message was refused — empty, or the backend unavailable.
+  - `okay` (bool): false when the message was refused — empty (neither words nor images), an image the server won't take (too big, too many, not a PNG, JPEG, GIF or WebP; `message` names it), or the agent unknown or unavailable.
   - `message` (string): why, when it was.
   - `chat` (`Chat`): the chat right after the message was stored, already `running`; `null` when refused.
 
@@ -1464,8 +1488,25 @@ Opens a chat about a PR with the reviewer's first message and starts the agent o
 
 Continues a chat with the reviewer's next message. Refused (`okay: false`) while the agent is still answering the last one.
 
-- **Params**: `{"ChatID": "...", "Message": "..."}`
+- **Params**: `{"ChatID": "...", "Message": "...", "Images": [ChatImageArg, ...]}` — `Images` as `StartChat`'s, and optional.
 - **Result**: as `StartChat`; `chat` is the chat as it now stands either way. An unknown `ChatID` is an error.
+
+### `RPCHandler.ForkChat`
+
+Starts a new chat (session) carrying a chat's messages — the reviewer's, the agent's replies and the tools it used, not errors or notices — and a `notice` saying where it came from. Nothing runs: the reviewer's next message (`SendChatMessage`) opens a new conversation with the fork's agent — the forked chat's, or another — which gets the forked conversation as history and the PR's description and diff as they are then (that message's `attached` says so, and `head_sha` is set). The chat forked is left as it was. Announced with a `Server.ChatChanged` (`idle`) for the new chat.
+
+- **Params**:
+  - `ChatID` (string): the chat to fork.
+  - `Agent` (string): the `id` of the agent the fork talks to; empty takes the forked chat's while it is `available`, else the default. Naming another moves the conversation to it (the `notice` names the agent it came from).
+  - `Model` (string): one of that agent's models; empty takes the forked chat's when it is the same agent, else the agent's `default_model`.
+- **Result**: as `StartChat`; `chat` is the new chat, `idle`. Refused (`okay: false`) while the agent is still answering in the chat forked, or when the agent asked for is unknown or unavailable. An unknown `ChatID` is an error.
+
+### `RPCHandler.RenameChat`
+
+Retitles a chat. The title is put on one line and cut at 80 characters; the chat keeps its place in `ListChats`. Announced with a `Server.ChatChanged`.
+
+- **Params**: `{"ChatID": "...", "Title": "..."}`
+- **Result**: as `StartChat`; `chat` is the chat as it now stands either way. An empty title is refused (`okay: false`); an unknown `ChatID` is an error.
 
 ### `RPCHandler.GetChat`
 
@@ -1473,6 +1514,13 @@ Reads a chat: its messages, and while the agent is answering, the reply it is wr
 
 - **Params**: `{"ChatID": "..."}`
 - **Result**: `{"chat": Chat}`; an unknown `ChatID` is an error.
+
+### `RPCHandler.GetChatImage`
+
+Says where one of the images a chat's messages attached is, for a client to show it: the web client's bridge serves it at `GET /api/chat-image?chat=<id>&file=<file>`.
+
+- **Params**: `{"ChatID": "...", "File": "images/<hash>.png"}` — `File` as a message's `images` name it; nothing else is served.
+- **Result**: `{"okay": true, "path": "/home/me/.crs/chats/<id>/images/<hash>.png", "content_type": "image/png"}`, or `{"okay": false, "error": "..."}` for an unknown chat, a `File` that isn't an image's, or one gone from the working directory.
 
 ### `RPCHandler.StopChat`
 

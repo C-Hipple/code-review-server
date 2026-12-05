@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crs/config"
+	"crs/forge"
 	"crs/ghauth"
 	"crs/git_tools"
 	"errors"
@@ -93,11 +94,12 @@ func linkRefusal(setup linkSetup, refusal error) error {
 // the code.
 var errMergeAsServerNeedsAdmin = errors.New("permission denied: RPCHandler.MergePR requires an administrator to merge as this server's GitHub account")
 
-// writeIdentity is the account a write goes out as, and the client that
-// sends it.
+// writeIdentity is the account a write goes out as, and what sends it.
 type writeIdentity struct {
-	client *github.Client
-	// login and sealed are set when client sends a linked user's own token:
+	// writer sends the write: the repository's forge, as the server's own
+	// account, or the GitHub driver with a linked user's own token.
+	writer forge.Reviewing
+	// login and sealed are set when writer sends a linked user's own token:
 	// whose, and the stored credential it came from.
 	login  string
 	sealed string
@@ -125,9 +127,11 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &ghErr) && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusUnauthorized
 }
 
-// writeClientFor returns the account a write from this connection goes out
-// as, or why the connection may not make it. viewer is the login the handler
-// serves the call as (read once, like everything else the call does).
+// writeClientFor returns the account a write from this connection to
+// owner/repo goes out as, or why the connection may not make it. viewer is the
+// login the handler serves the call as (read once, like everything else the
+// call does). A write as the server's own account goes to the forge the
+// repository is on (forge.ForRepo), like every read.
 //
 // In order:
 //   - the local connection writes as the server's token, as it always has;
@@ -138,9 +142,9 @@ func isUnauthorized(err error) bool {
 //     administrator;
 //   - otherwise the write is refused: with the link-github refusal when the
 //     server can link the user's account, so their client offers to.
-func (h *RPCHandler) writeClientFor(viewer string, action writeAction) (*writeIdentity, error) {
+func (h *RPCHandler) writeClientFor(viewer string, action writeAction, owner, repo string) (*writeIdentity, error) {
 	if h.isLocal() {
-		return &writeIdentity{client: git_tools.GetGithubClient()}, nil
+		return &writeIdentity{writer: forge.ForRepo(owner, repo)}, nil
 	}
 	setup := currentLinkSetup()
 	if viewer != "" {
@@ -154,7 +158,7 @@ func (h *RPCHandler) writeClientFor(viewer string, action writeAction) (*writeId
 			slog.Info("Refused a merge as the server's GitHub account to a user who is not an administrator", "login", viewer)
 			return nil, errMergeAsServerNeedsAdmin
 		}
-		return &writeIdentity{client: git_tools.GetGithubClient()}, nil
+		return &writeIdentity{writer: forge.ForRepo(owner, repo)}, nil
 	}
 	if viewer != "" && setup.unavailable() == "" {
 		slog.Info("Refused a remote write from a user who has not linked their GitHub account", "login", viewer, "action", string(action))
@@ -189,7 +193,7 @@ func linkedWriteIdentity(login string, setup linkSetup) (*writeIdentity, error) 
 			return nil, err
 		}
 	}
-	return &writeIdentity{client: userGitHubClient(cred.AccessToken), login: login, sealed: sealed}, nil
+	return &writeIdentity{writer: git_tools.ReviewingAs(userGitHubClient(cred.AccessToken)), login: login, sealed: sealed}, nil
 }
 
 // refreshLocks holds a mutex per lower-cased login. GitHub spends a refresh

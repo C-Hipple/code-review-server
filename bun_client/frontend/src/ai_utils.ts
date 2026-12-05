@@ -17,6 +17,7 @@
  * The helpers here are the client's single interpretation of those replies.
  */
 
+import { parseDiagramSources, type DiagramSources } from './diagram_sources';
 import type { StatusVariant } from './design';
 import type { PluginBody, PRAnnotation } from './plugin_utils';
 
@@ -225,6 +226,8 @@ export interface ChangeDiagramReport {
     mermaid: string;
     /** The keyword the diagram declares itself with, e.g. `flowchart`. */
     diagram_type: string;
+    /** Where in the diff each node's code is, by node ID; empty when the server placed none. */
+    sources: DiagramSources;
 }
 
 /**
@@ -239,7 +242,11 @@ export function changeDiagram(
     if (!report || typeof report.mermaid !== 'string' || report.mermaid.trim() === '') {
         return null;
     }
-    return { mermaid: report.mermaid, diagram_type: report.diagram_type ?? '' };
+    return {
+        mermaid: report.mermaid,
+        diagram_type: report.diagram_type ?? '',
+        sources: parseDiagramSources(report.sources),
+    };
 }
 
 /**

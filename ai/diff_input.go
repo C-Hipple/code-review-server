@@ -29,6 +29,12 @@ type diffInput struct {
 // can't be read fails at stage input: the stored error is retried when the
 // feature is next asked for, by which time the diff may be there.
 func readDiffInput(diff string) (diffInput, error) {
+	return readDiffInputAs(diff, buildDiffText)
+}
+
+// readDiffInputAs is readDiffInput with the diff's text rendered by render,
+// for a prompt that shows the model the diff in its own form.
+func readDiffInputAs(diff string, render func([]*utils.DiffFile) string) (diffInput, error) {
 	if strings.TrimSpace(diff) == "" {
 		return diffInput{}, &llm.CallError{Stage: StageInput, Err: fmt.Errorf("no diff is available for this PR")}
 	}
@@ -46,7 +52,7 @@ func readDiffInput(diff string) (diffInput, error) {
 		list.WriteString("- " + diffFileName(f) + "\n")
 	}
 	in.fileList = list.String()
-	in.text = buildDiffText(parsed.Files)
+	in.text = render(parsed.Files)
 	in.diffBytes = len(in.text)
 	if len(in.text) > maxDiffInputBytes {
 		in.text = truncateText(in.text, maxDiffInputBytes)

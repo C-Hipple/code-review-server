@@ -46,15 +46,15 @@ func TestWriteClientFor(t *testing.T) {
 				cfg.GitHubOAuthClientID = "Iv1.client"
 			}
 			config.SetC(cfg)
-			identity, err := tc.h.writeClientFor(tc.h.viewer(), tc.action)
+			identity, err := tc.h.writeClientFor(tc.h.viewer(), tc.action, aiOwner, aiRepo)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 			if (identity != nil) != (tc.want == nil) {
 				t.Errorf("identity = %v with err %v", identity, err)
 			}
-			if identity != nil && (identity.client == nil || identity.sealed != "") {
-				t.Errorf("an unlinked write's identity = %+v, want the server's client", identity)
+			if identity != nil && (identity.writer == nil || identity.sealed != "") {
+				t.Errorf("an unlinked write's identity = %+v, want the server's account", identity)
 			}
 		})
 	}

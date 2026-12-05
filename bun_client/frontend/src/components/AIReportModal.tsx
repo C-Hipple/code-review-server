@@ -6,6 +6,7 @@ import {
     type ReportItem,
 } from '../ai_utils';
 import { Button, Modal } from '../design';
+import type { DiagramSource } from '../diagram_sources';
 import { useAIReport } from '../hooks/useAIReport';
 import AIReportView, { AIRerunButton } from './AIReportView';
 
@@ -21,6 +22,13 @@ interface AIReportModalProps {
     onOutput: (output: AIFeatureOutput) => void;
     /** Takes the reviewer to an item's thread in the diff. */
     onJumpToItem: (item: ReportItem) => void;
+    /** Takes the reviewer to the code a change diagram's node stands for. */
+    onJumpToSource?: (source: DiagramSource) => void;
+    /**
+     * Moves the report out of the modal into a pane of the review, beside
+     * the code (see AIReportPane). Without it, the modal offers no such move.
+     */
+    onDock?: () => void;
 }
 
 /**
@@ -32,7 +40,9 @@ interface AIReportModalProps {
  * refreshing, until the new one lands.
  *
  * The change diagram takes most of the screen, so a large diagram stays
- * legible; every other report opens at the usual width.
+ * legible; every other report opens at the usual width. "Pin beside code"
+ * moves the report into a pane of the review instead, to read beside the
+ * diff.
  */
 export default function AIReportModal({
     feature,
@@ -43,6 +53,8 @@ export default function AIReportModal({
     onClose,
     onOutput,
     onJumpToItem,
+    onJumpToSource,
+    onDock,
 }: AIReportModalProps) {
     const report = useAIReport({
         owner,
@@ -64,6 +76,15 @@ export default function AIReportModal({
             footer={
                 <>
                     <AIRerunButton pending={report.pending} onRerun={report.rerun} />
+                    {onDock && (
+                        <Button
+                            variant="secondary"
+                            onClick={onDock}
+                            title="Show this report in a pane beside the code"
+                        >
+                            ◫ Pin beside code
+                        </Button>
+                    )}
                     <Button variant="secondary" onClick={onClose}>
                         Close
                     </Button>
@@ -75,6 +96,7 @@ export default function AIReportModal({
                 error={report.error}
                 notice={report.notice}
                 onJumpToItem={onJumpToItem}
+                onJumpToSource={onJumpToSource}
                 fill={diagram}
                 imageName={reportImageName(owner, repo, number, feature.id)}
             />

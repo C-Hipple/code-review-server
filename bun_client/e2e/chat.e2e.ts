@@ -3,14 +3,17 @@ import { expect, openReview, test } from './harness/test';
 
 // The review chat: a floating button in the bottom-left corner that opens a
 // chat with a local agent when hovered. The fake backend offers one agent
-// (a stand-in for Claude Code) whose turns run in the background: the reply
-// is drafted, it reads pr.diff, then the reply lands, each step announced
-// with a Server.ChatChanged. backend.holdRuns keeps a turn short of its reply.
+// (a stand-in for Claude Code), and Hermes beside it on backend.setChatAgents;
+// turns run in the background: the reply is drafted, it reads pr.diff, then
+// the reply lands, each step announced with a Server.ChatChanged.
+// backend.holdRuns keeps a turn short of its reply.
 
 const chatButton = (page: Page) =>
     page.getByRole('button', { name: 'Chat with an agent about this PR' });
 const panel = (page: Page) => page.getByRole('dialog', { name: 'Review chat' });
 const messageBox = (page: Page) => panel(page).getByRole('textbox', { name: 'Message' });
+const sessionList = (page: Page) =>
+    panel(page).getByRole('region', { name: 'Sessions on this PR' });
 
 // The panel spans 80% of the 1400px-wide viewport from the left edge, so the
 // pointer leaves it by moving right of that.
@@ -60,6 +63,9 @@ test.describe('Review chat', () => {
         await openReview(page);
         await hoverOpen(page);
         const dialog = panel(page);
+        // The server's only agent: named, with nothing to pick.
+        await expect(dialog.locator('.crs-chat-agent')).toHaveText('Claude Code');
+        await expect(dialog.getByRole('combobox', { name: 'Agent', exact: true })).toHaveCount(0);
         await dialog.getByRole('combobox', { name: 'Model' }).selectOption({ label: 'Opus' });
 
         await backend.holdRuns(true);
@@ -72,7 +78,7 @@ test.describe('Review chat', () => {
                 Owner: 'acme',
                 Repo: 'widgets',
                 Number: 42,
-                Backend: 'claude',
+                Agent: 'claude',
                 Model: 'opus',
                 Message: 'Is the greeting exported on purpose?',
             },
@@ -117,12 +123,152 @@ test.describe('Review chat', () => {
         await expect(panel(page)).toContainText('to: Remember me');
         expect((await backend.calls('GetChat')).at(-1)?.params).toEqual({ ChatID: 'chat-1' });
 
-        // A new chat leaves the old one in the history.
-        await panel(page).getByRole('button', { name: 'New chat' }).click();
+        // A new session leaves the old one in the list.
+        await panel(page).getByRole('button', { name: 'New session' }).click();
         await expect(panel(page)).toContainText('Ask Claude Code about this PR');
-        await expect(panel(page).getByRole('combobox', { name: 'Chats on this PR' })).toContainText(
-            'Remember me'
+        await panel(page).getByRole('button', { name: 'Sessions' }).click();
+        await expect(sessionList(page)).toContainText('Remember me');
+    });
+
+    test('keeps several sessions to switch between, fork, rename and delete', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const sessions = dialog.getByRole('button', { name: 'Sessions' });
+
+        await messageBox(page).fill('First thread');
+        await messageBox(page).press('Enter');
+        await expect(dialog).toContainText('to: First thread');
+        await expect(sessions).toContainText('First thread');
+
+        // Clearing the context starts a second session; the first stays.
+        await dialog.getByRole('button', { name: 'New session' }).click();
+        await expect(sessions).toContainText('New session');
+        await messageBox(page).fill('Second thread');
+        await messageBox(page).press('Enter');
+        await expect(dialog).toContainText('to: Second thread');
+        await expect(dialog).not.toContainText('First thread');
+        await expect(sessions).toContainText('2');
+
+        // Back to the first, from the list.
+        await sessions.click();
+        const list = sessionList(page);
+        await expect(list.locator('.crs-chat-session')).toHaveCount(2);
+        await expect(list.locator('.crs-chat-session').first()).toContainText('Second thread');
+        await expect(list).toContainText('1 turn');
+        await expect(list).toContainText('Fake answer to: First thread');
+        await list
+            .getByRole('button', { name: /First thread/ })
+            .first()
+            .click();
+        await expect(list).toHaveCount(0);
+        await expect(dialog).toContainText('to: First thread');
+        await expect(dialog).not.toContainText('Second thread');
+        expect((await backend.calls('GetChat')).at(-1)?.params).toEqual({ ChatID: 'chat-1' });
+
+        // A fork carries the conversation into a new session, which the next message starts.
+        await dialog.getByRole('button', { name: 'Fork session' }).click();
+        expect((await backend.calls('ForkChat')).map(c => c.params)).toEqual([
+            { ChatID: 'chat-1', Agent: '', Model: '' },
+        ]);
+        await expect(sessions).toContainText('Fork: First thread');
+        await expect(dialog).toContainText('Forked from “First thread”');
+        await expect(dialog).toContainText('to: First thread');
+        await messageBox(page).fill('Carry on');
+        await messageBox(page).press('Enter');
+        await expect(dialog).toContainText('to: Carry on');
+        expect((await backend.calls('SendChatMessage')).at(-1)?.params).toEqual({
+            ChatID: 'chat-3',
+            Message: 'Carry on',
+        });
+        await expect(sessions).toContainText('3');
+
+        // Rename and delete from the list.
+        await sessions.click();
+        await list.getByRole('button', { name: 'Rename Second thread' }).click();
+        const title = list.getByRole('textbox', { name: 'Session title' });
+        await title.fill('The other idea');
+        await title.press('Enter');
+        expect((await backend.calls('RenameChat')).map(c => c.params)).toEqual([
+            { ChatID: 'chat-2', Title: 'The other idea' },
+        ]);
+        await expect(list).toContainText('The other idea');
+        page.once('dialog', d => d.accept());
+        await list.getByRole('button', { name: 'Delete The other idea' }).click();
+        await expect(list.locator('.crs-chat-session')).toHaveCount(2);
+        await expect(list).not.toContainText('The other idea');
+
+        // Escape closes the list, not the panel.
+        await list.getByRole('button', { name: 'Rename Fork: First thread' }).focus();
+        await page.keyboard.press('Escape');
+        await expect(list).toHaveCount(0);
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText('to: Carry on');
+    });
+
+    test('talks to the agent picked, and carries a session over to another', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setChatAgents(['claude', 'hermes']);
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const agent = dialog.getByRole('combobox', { name: 'Agent', exact: true });
+
+        // The server's default is preselected; another can be picked.
+        await expect(agent.locator('option:checked')).toHaveText('Claude Code (default)');
+        await expect(dialog.getByRole('combobox', { name: 'Model' })).toBeVisible();
+        await agent.selectOption({ label: 'Hermes' });
+        await expect(dialog).toContainText('Ask Hermes about this PR');
+        // Hermes offers only its default model.
+        await expect(dialog.getByRole('combobox', { name: 'Model' })).toHaveCount(0);
+
+        await messageBox(page).fill('Hello Hermes');
+        await messageBox(page).press('Enter');
+        expect((await backend.calls('StartChat')).map(c => c.params)).toEqual([
+            {
+                Owner: 'acme',
+                Repo: 'widgets',
+                Number: 42,
+                Agent: 'hermes',
+                Model: '',
+                Message: 'Hello Hermes',
+            },
+        ]);
+        await expect(dialog).toContainText('to: Hello Hermes');
+        await expect(dialog).toContainText('Hermes · Default');
+        // The session keeps its agent: it is named, not picked.
+        await expect(agent).toHaveCount(0);
+
+        // Carried over to Claude Code: a fork whose next message goes there.
+        await dialog
+            .getByRole('combobox', { name: 'Continue with another agent' })
+            .selectOption({ label: 'Claude Code' });
+        expect((await backend.calls('ForkChat')).map(c => c.params)).toEqual([
+            { ChatID: 'chat-1', Agent: 'claude', Model: '' },
+        ]);
+        await expect(dialog).toContainText(
+            'Forked from “Hello Hermes”, a conversation with Hermes.'
         );
+        await expect(dialog).toContainText('Claude Code · Default');
+        await messageBox(page).fill('Over to you');
+        await messageBox(page).press('Enter');
+        await expect(dialog).toContainText('to: Over to you');
+
+        // The list names each session's agent.
+        await dialog.getByRole('button', { name: 'Sessions' }).click();
+        const list = sessionList(page);
+        await expect(list.locator('.crs-chat-session')).toHaveCount(2);
+        await expect(list.locator('.crs-chat-session').first()).toContainText('Claude Code');
+        await expect(list.locator('.crs-chat-session').last()).toContainText('Hermes');
+
+        // A new session starts with the agent last picked.
+        await list.getByRole('button', { name: '+ New session' }).click();
+        await expect(agent.locator('option:checked')).toHaveText('Claude Code (default)');
     });
 
     test('stops the agent', async ({ page, backend }) => {
@@ -146,5 +292,200 @@ test.describe('Review chat', () => {
         await expect(panel(page)).toContainText("Claude Code isn't available.");
         await expect(panel(page)).toContainText("claude isn't installed");
         await expect(messageBox(page)).toBeDisabled();
+    });
+});
+
+test.describe('Review chat images', () => {
+    // A 1×1 PNG, and a different one: each a real image the browser draws.
+    const PNG_A =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const PNG_B =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQs3kGAAG8AUHQWggsAAAAAElFTkSuQmCC';
+
+    /**
+     * Pastes an image into the message box, as Ctrl+V with a screenshot on the
+     * clipboard does. Resolves false when the page kept the paste from
+     * pasting as usual.
+     */
+    async function pasteImage(page: Page, base64: string, withText = ''): Promise<boolean> {
+        return messageBox(page).evaluate(
+            (el, { base64, withText }) => {
+                const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+                const data = new DataTransfer();
+                data.items.add(new File([bytes], 'image.png', { type: 'image/png' }));
+                if (withText) data.setData('text/plain', withText);
+                return el.dispatchEvent(
+                    new ClipboardEvent('paste', {
+                        clipboardData: data,
+                        bubbles: true,
+                        cancelable: true,
+                    })
+                );
+            },
+            { base64, withText }
+        );
+    }
+
+    /** Drops files on the chat panel, as dragging them from the desktop does. */
+    async function dropFiles(page: Page, files: { name: string; type: string; base64: string }[]) {
+        const data = await page.evaluateHandle(files => {
+            const data = new DataTransfer();
+            for (const f of files) {
+                const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
+                data.items.add(new File([bytes], f.name, { type: f.type }));
+            }
+            return data;
+        }, files);
+        await panel(page).dispatchEvent('dragover', { dataTransfer: data });
+        await expect(panel(page).locator('.crs-chat-drop')).toBeVisible();
+        await panel(page).dispatchEvent('drop', { dataTransfer: data });
+        await expect(panel(page).locator('.crs-chat-drop')).toHaveCount(0);
+    }
+
+    test('pastes, drops and picks images, and sends them with the message', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const pending = dialog.getByRole('list', { name: 'Images to send' });
+
+        // Ctrl+V with a screenshot on the clipboard: attached, and nothing else pasted.
+        expect(await pasteImage(page, PNG_A)).toBe(false);
+        await expect(pending.locator('img')).toHaveCount(1);
+        await expect(pending.getByRole('img', { name: 'Image 1' })).toBeVisible();
+        await expect(messageBox(page)).toHaveValue('');
+
+        // A file dropped on the panel; one that isn't an image is turned away.
+        await dropFiles(page, [
+            { name: 'login.png', type: 'image/png', base64: PNG_B },
+            { name: 'notes.txt', type: 'text/plain', base64: btoa('hello') },
+        ]);
+        await expect(pending.locator('img')).toHaveCount(2);
+        await expect(pending.getByRole('img', { name: 'login.png' })).toBeVisible();
+        await expect(dialog.getByRole('alert')).toContainText(
+            "notes.txt isn't a PNG, JPEG, GIF or WebP image."
+        );
+
+        // The attach button opens the file picker.
+        const chooser = page.waitForEvent('filechooser');
+        await dialog.getByRole('button', { name: 'Attach images' }).click();
+        await (
+            await chooser
+        ).setFiles({
+            name: 'picked.png',
+            mimeType: 'image/png',
+            buffer: Buffer.from(PNG_A, 'base64'),
+        });
+        await expect(pending.locator('img')).toHaveCount(3);
+
+        // One taken off again.
+        await dialog.getByRole('button', { name: 'Remove picked.png' }).click();
+        await expect(pending.locator('img')).toHaveCount(2);
+
+        // The panel stays open for images waiting to be sent, as for words.
+        await page.mouse.move(1300, 300);
+        await page.waitForTimeout(800);
+        await expect(dialog).toBeVisible();
+
+        await messageBox(page).fill('Why does the login look like this?');
+        await messageBox(page).press('Enter');
+        // The images are read and encoded before the message goes.
+        await expect
+            .poll(async () => (await backend.calls('StartChat')).map(c => c.params))
+            .toEqual([
+                {
+                    Owner: 'acme',
+                    Repo: 'widgets',
+                    Number: 42,
+                    Agent: 'claude',
+                    Model: '',
+                    Message: 'Why does the login look like this?',
+                    Images: [
+                        { Name: '', Data: PNG_A },
+                        { Name: 'login.png', Data: PNG_B },
+                    ],
+                },
+            ]);
+        await expect(pending).toHaveCount(0);
+        await expect(dialog.getByRole('alert')).toHaveCount(0);
+
+        // The conversation shows them, served by the bridge from the chat's directory.
+        const shown = dialog.locator('.crs-chat-message--user .crs-chat-image img');
+        await expect(shown).toHaveCount(2);
+        await expect(shown.nth(1)).toHaveAttribute('alt', 'login.png');
+        await expect
+            .poll(() =>
+                shown.evaluateAll(imgs => imgs.map(i => (i as HTMLImageElement).naturalWidth))
+            )
+            .toEqual([1, 1]);
+        await expect(dialog).toContainText(
+            'to: Why does the login look like this? (and 2 image(s))'
+        );
+
+        // A message of an image alone continues the chat.
+        await pasteImage(page, PNG_B);
+        await dialog.getByRole('button', { name: 'Send' }).click();
+        await expect
+            .poll(async () => (await backend.calls('SendChatMessage')).map(c => c.params))
+            .toEqual([{ ChatID: 'chat-1', Message: '', Images: [{ Name: '', Data: PNG_B }] }]);
+        await expect(dialog.locator('.crs-chat-message--user .crs-chat-image img')).toHaveCount(3);
+    });
+
+    test('an image with no type is told by its bytes, and the newest error shows', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const pending = dialog.getByRole('list', { name: 'Images to send' });
+
+        // A screenshot saved without an extension, which the browser gives no type.
+        await dropFiles(page, [{ name: 'Screenshot', type: '', base64: PNG_A }]);
+        await expect(pending.getByRole('img', { name: 'Screenshot' })).toBeVisible();
+        await expect(dialog.getByRole('alert')).toHaveCount(0);
+
+        // The server's refusal shows...
+        await backend.failNext('StartChat', 'the server is busy');
+        await messageBox(page).fill('Why?');
+        await messageBox(page).press('Enter');
+        await expect(dialog.getByRole('alert')).toContainText('the server is busy');
+        // ...until an image turned away after it says why in its place.
+        await dropFiles(page, [
+            { name: 'logo.svg', type: 'image/svg+xml', base64: btoa('<svg/>') },
+        ]);
+        await expect(dialog.getByRole('alert')).toHaveText(
+            "logo.svg isn't a PNG, JPEG, GIF or WebP image."
+        );
+        await expect(pending.locator('img')).toHaveCount(1);
+    });
+
+    test('a paste of text with an image attaches the image and pastes the text', async ({
+        page,
+    }) => {
+        await openReview(page);
+        await hoverOpen(page);
+        // Not kept from pasting as usual, which pastes the text.
+        expect(await pasteImage(page, PNG_A, 'copied caption')).toBe(true);
+        await expect(
+            panel(page).getByRole('list', { name: 'Images to send' }).locator('img')
+        ).toHaveCount(1);
+    });
+
+    test('the bridge serves only a chat’s own images', async ({ request }) => {
+        for (const query of [
+            'chat=chat-1&file=pr.diff',
+            'chat=chat-1&file=images%2F..%2F..%2Fetc%2Fpasswd',
+            'file=images%2F0123456789abcdef.png',
+        ]) {
+            expect((await request.get(`/api/chat-image?${query}`)).status()).toBe(400);
+        }
+        expect(
+            (
+                await request.get('/api/chat-image?chat=chat-1&file=images%2F0123456789abcdef.png')
+            ).status()
+        ).toBe(404);
     });
 });

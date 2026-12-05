@@ -489,6 +489,34 @@ test.describe('Change diagram', () => {
         );
     });
 
+    test.describe('on a touch screen', () => {
+        test.use({ hasTouch: true });
+
+        test("a first tap shows a node's code and a second goes to it", async ({
+            page,
+            backend,
+        }) => {
+            await backend.setDiagram(true);
+            await openReview(page);
+
+            const dialog = await generateAndOpen(page, 'Change diagram');
+            const greet = dialog.locator('.mermaid-canvas g.node', {
+                hasText: 'src/greet.ts: greet',
+            });
+            // The tap focuses the node too, which mustn't make it a hover.
+            await greet.tap();
+            const tooltip = page.getByTestId('diagram-source-tooltip');
+            await expect(tooltip).toContainText('Tap again to go to it in the diff');
+            await expect(dialog).toBeVisible();
+
+            await greet.tap();
+            await expect(dialog).toHaveCount(0);
+            await expect(page.locator('[data-file="src/greet.ts"][data-new-line="8"]')).toHaveClass(
+                /source-flash/
+            );
+        });
+    });
+
     test('a diagram without sources draws as before', async ({ page, backend }) => {
         await backend.setDiagram(
             true,

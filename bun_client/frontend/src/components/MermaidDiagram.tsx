@@ -220,7 +220,12 @@ export default function MermaidDiagram({
     const show = (el: SVGGElement, touch?: boolean) => {
         const id = el.getAttribute('data-crs-node');
         if (!id || !sources?.[id]) return;
-        setShown({ id, label: nodeLabel(el), rect: el.getBoundingClientRect(), touch });
+        const label = nodeLabel(el);
+        const rect = el.getBoundingClientRect();
+        // A tap focuses the node after its pointerup has shown the code, and
+        // the focus shows it again: keep the tap's mark, or the next tap would
+        // only show the code again rather than go to it.
+        setShown(prev => ({ id, label, rect, touch: touch || (prev?.id === id && prev.touch) }));
     };
 
     const jumpTo = (id: string) => {

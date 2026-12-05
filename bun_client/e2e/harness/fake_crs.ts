@@ -693,7 +693,7 @@ function reportFeatures() {
 function aiResult(pr: PRFixture, feature: string) {
     if (feature === DIAGRAM_FEATURE.id) {
         const mermaid = pr.diagram ?? state.diagramSource;
-        const sources = pr.diagram ? undefined : state.diagramSources;
+        const sources = pr.diagram ? pr.diagramSources : state.diagramSources;
         return {
             body: '```mermaid\n' + mermaid + '\n```\n',
             report: { mermaid, diagram_type: 'flowchart', ...(sources && { sources }) },

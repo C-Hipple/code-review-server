@@ -135,6 +135,21 @@ const shots: Record<string, (page: Page) => Promise<void>> = {
         await page.screenshot({ path: `${OUT}/bun-change-diagram.png` });
     },
 
+    // The change diagram with the pointer on a node, showing its code.
+    async 'diagram-source'(page) {
+        await runAI('change-diagram');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto(PR);
+        await page.getByRole('button', { name: /Change diagram/ }).click();
+        const node = page.locator('.mermaid-canvas g.node', { hasText: 'prState(pr)' });
+        await node.waitFor();
+        await page.waitForTimeout(1500);
+        await node.hover();
+        await page.getByTestId('diagram-source-tooltip').waitFor();
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: `${OUT}/bun-change-diagram-source.png` });
+    },
+
     // The review chat, after one question.
     async chat(page) {
         await page.setViewportSize({ width: 1600, height: 1000 });

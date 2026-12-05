@@ -115,6 +115,8 @@ export default function DiagramSourceTooltip({
                             fontFamily: 'var(--font-mono)',
                             fontSize: '12px',
                             lineHeight: 1.45,
+                            // Narrow, as the LSP popover's are: the tooltip has little width.
+                            tabSize: 4,
                             overflow: 'hidden',
                         }}
                     >

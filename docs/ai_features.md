@@ -626,6 +626,8 @@ in diff order, either of which may be a line the PR removes:
 The web client shows a node's code while the pointer is on it, and a click takes
 the reviewer to its first line in the diff.
 
+![A change diagram node's code, shown while the pointer is on it in the web client](img/bun-change-diagram-source.png)
+
 Its `body` is the same source in a ```` ```mermaid ```` fence, for a client that
 only renders markdown bodies. The diagram reads only the code, so only a push
 makes it stale.

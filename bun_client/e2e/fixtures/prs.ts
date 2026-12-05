@@ -71,9 +71,11 @@ export interface PRFixture {
     // The PR's labels; ['e2e'] when left out.
     labels?: string[];
     // What the fake chat agent answers about this PR, and the change diagram
-    // it serves for it (demo.ts); a stock answer and DIAGRAM_SOURCE otherwise.
+    // it serves for it, with where its nodes' code is (demo.ts); a stock
+    // answer and DIAGRAM_SOURCE with DIAGRAM_SOURCES otherwise.
     chatReply?: string;
     diagram?: string;
+    diagramSources?: Record<string, unknown>;
     // The PR's files at its head, by path, for hunk expansion (GetHunkContext);
     // read from repoPath when left out.
     files?: Record<string, string>;

@@ -791,6 +791,8 @@ Both run and render a report the same way (`useAIReport`, `AIReportView`):
   and the SVG is written once per drawing rather than on every render, so a
   heartbeat doesn't redraw it out from under the pointer. The AI view, with no
   diff beside it, shows the code without the jump.
+
+  ![A change diagram node's code, shown while the pointer is on it](img/bun-change-diagram-source.png)
 - **Any other feature** renders its markdown `body` with `PluginBodyView`.
 
 ### 3.18 Live updates from webhooks (`usePRUpdates.ts`, `server_events.ts`)

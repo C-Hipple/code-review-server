@@ -250,3 +250,13 @@ export function toggleSplit(state: DockState): DockState {
     }
     return { ...state, split: true, autoSplit: false };
 }
+
+/**
+ * Swap the split view's panels: the left panel's tabs (and the one it shows)
+ * move to the right and the right's to the left. The reviewer has arranged
+ * the panels, so a split docking an AI report opened is theirs now.
+ */
+export function swapPanels(state: DockState): DockState {
+    if (!state.split) return state;
+    return { ...state, autoSplit: false, left: state.right, right: state.left };
+}

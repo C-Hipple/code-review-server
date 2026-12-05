@@ -11,6 +11,7 @@ import {
     dockAIFeature,
     findAITab,
     revealReview,
+    swapPanels,
 } from './dock_utils';
 import type { DockState } from './dock_utils';
 
@@ -548,5 +549,28 @@ describe('revealReview', () => {
         });
         const next = revealReview(state, 1, false);
         expect(next.left.activeTab).toBe('review');
+    });
+});
+
+describe('swapPanels', () => {
+    test('exchanges the panels, tabs and active tab alike', () => {
+        const left = {
+            dockedTabs: [{ id: 1, filePath: 'a.ts', line: 1 }],
+            activeTab: 'review' as const,
+        };
+        const right = { dockedTabs: [{ id: 2, filePath: 'b.ts', line: 1 }], activeTab: 2 };
+        const state = makeState({ split: true, autoSplit: true, left, right });
+        const next = swapPanels(state);
+        expect(next.left).toEqual(right);
+        expect(next.right).toEqual(left);
+        expect(next.autoSplit).toBe(false);
+        expect(swapPanels(next).left).toEqual(left);
+    });
+
+    test('does nothing without a split', () => {
+        const state = makeState({
+            left: { dockedTabs: [{ id: 1, filePath: 'a.ts', line: 1 }], activeTab: 1 },
+        });
+        expect(swapPanels(state)).toBe(state);
     });
 });

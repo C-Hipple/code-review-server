@@ -62,6 +62,7 @@ import {
     dockAIFeature,
     findAITab,
     revealReview,
+    swapPanels,
 } from '../dock_utils';
 import type { ActiveTab, DockState, PanelId, PanelState } from '../dock_utils';
 import { sourceRowsInDiff, type DiagramSource } from '../diagram_sources';
@@ -1127,6 +1128,11 @@ export default function Review({
         setDockState(prev => toggleSplit(prev));
     };
 
+    // Swap the split view's two panels
+    const handleSwapPanels = () => {
+        setDockState(prev => swapPanels(prev));
+    };
+
     // Set active tab for a specific panel
     const handleSetActiveTab = (panel: PanelId, tab: ActiveTab) => {
         setDockState(prev => ({
@@ -2156,10 +2162,51 @@ export default function Review({
                     top: '70px',
                 };
                 return (
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start' }}>
                         <div style={panelStyle}>
                             {renderTabBar('left', dockState.left, true)}
                             {renderPanelContent('left', dockState.left)}
+                        </div>
+                        {/* The gutter between the panels, holding the swap
+                            button: it sticks with the panels' tab bars at
+                            the top of the viewport, straddling both. */}
+                        <div
+                            style={{
+                                flex: '0 0 8px',
+                                position: 'sticky',
+                                top: '70px',
+                                height: '40px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                zIndex: 5,
+                            }}
+                        >
+                            <button
+                                className="swap-panels-btn"
+                                onClick={handleSwapPanels}
+                                title="Swap panels"
+                                aria-label="Swap panels"
+                                style={{
+                                    flex: '0 0 auto',
+                                    width: '24px',
+                                    height: '24px',
+                                    padding: 0,
+                                    borderRadius: '50%',
+                                    border: '1px solid var(--border)',
+                                    background: 'var(--bg-primary)',
+                                    color: 'var(--text-secondary)',
+                                    fontSize: '13px',
+                                    lineHeight: 1,
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.2)',
+                                }}
+                            >
+                                ⇄
+                            </button>
                         </div>
                         <div style={panelStyle}>
                             {renderTabBar('right', dockState.right, false)}

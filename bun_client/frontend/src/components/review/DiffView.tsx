@@ -700,6 +700,15 @@ export default function DiffView({
                         (isHunkHeader ? ' diff-hunk-row' : '')
                     }
                     data-thread-anchors={rowThreads?.anchors}
+                    // Where the row is, for what takes the reviewer to a line
+                    // (the change diagram's nodes: rowIsSourceStart).
+                    data-file={isCodeLine && !isHunkHeader ? (item.file ?? undefined) : undefined}
+                    data-old-line={
+                        isCodeLine && !isHunkHeader ? (item.oldLineNo ?? undefined) : undefined
+                    }
+                    data-new-line={
+                        isCodeLine && !isHunkHeader ? (item.newLineNo ?? undefined) : undefined
+                    }
                     style={{
                         ...containerStyle,
                         borderLeft:

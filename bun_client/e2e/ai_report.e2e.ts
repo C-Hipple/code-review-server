@@ -232,6 +232,19 @@ test.describe('AI report beside the code', () => {
         expect(svgBox.y + svgBox.height).toBeLessThanOrEqual(paneBox.y + paneBox.height);
     });
 
+    test("a pinned diagram's node goes to its code beside it", async ({ page, backend }) => {
+        await backend.setDiagram(true);
+        await openReview(page);
+        const pane = await pin(page, 'Change diagram');
+
+        await pane.locator('g.node', { hasText: 'src/greet.ts: punctuation' }).click();
+        // The pane stays beside the diff, which shows the line.
+        await expect(pane).toBeVisible();
+        const row = page.locator('[data-file="src/greet.ts"][data-new-line="5"]');
+        await expect(row).toHaveClass(/source-flash/);
+        await expect(row).toBeInViewport();
+    });
+
     test('on a phone, pins it as a tab of the single panel', async ({ page }) => {
         await page.setViewportSize({ width: 400, height: 800 });
         await openReview(page);
@@ -392,6 +405,132 @@ test.describe('Change diagram', () => {
         );
         await expect(dialog.getByTestId('mermaid-source')).toContainText('a[unclosed --> b');
         await expect(dialog.locator('.mermaid-canvas')).toHaveCount(0);
+    });
+
+    test("shows a node's code on hover, and goes to it in the diff on a click", async ({
+        page,
+        backend,
+    }) => {
+        await backend.setDiagram(true);
+        await openReview(page);
+
+        const dialog = await generateAndOpen(page, 'Change diagram');
+        const greet = dialog.locator('.mermaid-canvas g.node', { hasText: 'src/greet.ts: greet' });
+        await greet.hover();
+        const tooltip = page.getByTestId('diagram-source-tooltip');
+        await expect(tooltip).toBeVisible();
+        await expect(tooltip.getByTestId('diagram-source-location')).toHaveText(
+            'src/greet.ts:8–10'
+        );
+        await expect(tooltip).toContainText('export function formatGreeting');
+        await expect(tooltip).toContainText('${greeting.punctuation}');
+        await expect(tooltip).toContainText('Click to go to it in the diff');
+        // Named for screen readers too.
+        await expect(greet).toHaveAttribute('aria-label', 'src/greet.ts: greet: src/greet.ts:8–10');
+
+        // Off the node, the code goes.
+        const canvas = (await dialog.locator('.mermaid-canvas').boundingBox())!;
+        await page.mouse.move(canvas.x + 4, canvas.y + 4);
+        await expect(tooltip).toHaveCount(0);
+
+        // A click closes the report and takes the diff to the node's lines,
+        // from formatGreeting's head line 8 through 10.
+        await greet.click();
+        await expect(dialog).toHaveCount(0);
+        const first = page.locator('[data-file="src/greet.ts"][data-new-line="8"]');
+        await expect(first).toBeInViewport();
+        await expect(first).toHaveClass(/source-flash/);
+        // Lines 8–10 with the removed line among them.
+        await expect(page.locator('.source-flash')).toHaveCount(4);
+        await expect(page.locator('.source-flash').nth(1)).toContainText(
+            'Hello, ${greeting.name}!'
+        );
+    });
+
+    test('a node of removed code goes to the line it removes', async ({ page, backend }) => {
+        await backend.setDiagram(true);
+        await openReview(page);
+
+        const dialog = await generateAndOpen(page, 'Change diagram');
+        const main = dialog.locator('.mermaid-canvas g.node', { hasText: 'src/main.ts: main' });
+        await main.hover();
+        await expect(page.getByTestId('diagram-source-location')).toHaveText('src/main.ts:L3–R4');
+
+        await main.click();
+        await expect(dialog).toHaveCount(0);
+        const removed = page.locator('[data-file="src/main.ts"][data-old-line="3"]');
+        await expect(removed).toHaveClass(/source-flash/);
+        await expect(removed).toContainText("console.log('hello')");
+        await expect(page.locator('.source-flash')).toHaveCount(3);
+    });
+
+    test('the keyboard reaches a node and its code', async ({ page, backend }) => {
+        await backend.setDiagram(true);
+        await openReview(page);
+
+        const dialog = await generateAndOpen(page, 'Change diagram');
+        const punct = dialog.locator('.mermaid-canvas g.node', {
+            hasText: 'src/greet.ts: punctuation',
+        });
+        await punct.focus();
+        const tooltip = page.getByTestId('diagram-source-tooltip');
+        await expect(tooltip).toContainText('punctuation: string;');
+
+        // Escape hides the code and leaves the report open; a second closes it.
+        await page.keyboard.press('Escape');
+        await expect(tooltip).toHaveCount(0);
+        await expect(dialog).toBeVisible();
+
+        await punct.focus();
+        await page.keyboard.press('Enter');
+        await expect(dialog).toHaveCount(0);
+        await expect(page.locator('[data-file="src/greet.ts"][data-new-line="5"]')).toHaveClass(
+            /source-flash/
+        );
+    });
+
+    test.describe('on a touch screen', () => {
+        test.use({ hasTouch: true });
+
+        test("a first tap shows a node's code and a second goes to it", async ({
+            page,
+            backend,
+        }) => {
+            await backend.setDiagram(true);
+            await openReview(page);
+
+            const dialog = await generateAndOpen(page, 'Change diagram');
+            const greet = dialog.locator('.mermaid-canvas g.node', {
+                hasText: 'src/greet.ts: greet',
+            });
+            // The tap focuses the node too, which mustn't make it a hover.
+            await greet.tap();
+            const tooltip = page.getByTestId('diagram-source-tooltip');
+            await expect(tooltip).toContainText('Tap again to go to it in the diff');
+            await expect(dialog).toBeVisible();
+
+            await greet.tap();
+            await expect(dialog).toHaveCount(0);
+            await expect(page.locator('[data-file="src/greet.ts"][data-new-line="8"]')).toHaveClass(
+                /source-flash/
+            );
+        });
+    });
+
+    test('a diagram without sources draws as before', async ({ page, backend }) => {
+        await backend.setDiagram(
+            true,
+            'flowchart TD\n    a["src/main.ts: main"] --> b["src/greet.ts: greet"]'
+        );
+        await openReview(page);
+
+        const dialog = await generateAndOpen(page, 'Change diagram');
+        const node = dialog.locator('.mermaid-canvas g.node', { hasText: 'src/greet.ts: greet' });
+        await node.hover();
+        await expect(dialog.locator('[data-crs-node]')).toHaveCount(0);
+        await expect(page.getByTestId('diagram-source-tooltip')).toHaveCount(0);
+        await node.click();
+        await expect(dialog).toBeVisible();
     });
 
     test('the AI view draws it inline', async ({ page, backend }) => {

@@ -64,6 +64,7 @@ import {
     revealReview,
 } from '../dock_utils';
 import type { ActiveTab, DockState, PanelId, PanelState } from '../dock_utils';
+import { sourceRowsInDiff, type DiagramSource } from '../diagram_sources';
 import AIReportModal from './AIReportModal';
 import AIReportPane from './AIReportPane';
 import ChatWidget from './ChatWidget';
@@ -1323,6 +1324,49 @@ export default function Review({
         if (!isMobile && item.path) revealThreadInDiff(item.root_comment_id, item.path);
     };
 
+    // Scroll the diff to the code a change diagram's node stands for and
+    // flash its lines. Lines the diff on screen doesn't show (a filtered diff
+    // that leaves them out) take the reviewer to their file instead, as does
+    // removed code while a filtered diff is on screen: its base-side lines are
+    // numbered from the commit it starts at, so they can't be told apart.
+    const revealSourceInDiff = (source: DiagramSource) => {
+        if (collapsedFiles.has(source.path)) {
+            setCollapsedFiles(prev => {
+                const next = new Set(prev);
+                next.delete(source.path);
+                return next;
+            });
+        }
+        // Two frames: one for the file to expand, one for layout.
+        requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+                const rows = sourceRowsInDiff(source, { headOnly: filteredView });
+                if (rows.length === 0) {
+                    scrollToFile(source.path);
+                    return;
+                }
+                rows[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+                for (const row of rows) {
+                    row.classList.remove('source-flash');
+                    void row.offsetWidth; // re-trigger the animation
+                    row.classList.add('source-flash');
+                }
+            })
+        );
+    };
+
+    // Take the reviewer from a change diagram's node to its code. The modal
+    // closes; a docked report (`fromTab`) stays where it is, the review shown
+    // beside it.
+    const jumpToDiagramSource = (source: DiagramSource, fromTab?: number) => {
+        if (fromTab === undefined) {
+            setOpenAIFeature(null);
+        } else {
+            setDockState(prev => revealReview(prev, fromTab, prev.split && !isMobile));
+        }
+        revealSourceInDiff(source);
+    };
+
     const openFeature = aiFeatures.find(f => f.id === openAIFeature);
 
     // Every conversation on the PR, grouped for the tray. Positions count rows
@@ -2039,6 +2083,9 @@ export default function Review({
                                             }))
                                         }
                                         onJumpToItem={item => jumpToReportItem(item, tab.id)}
+                                        onJumpToSource={source =>
+                                            jumpToDiagramSource(source, tab.id)
+                                        }
                                         onUndock={() =>
                                             handleUndockAIFeature(tab.id, tab.featureId!)
                                         }
@@ -2152,6 +2199,7 @@ export default function Review({
                         setAIOutputs(prev => ({ ...prev, [output.feature]: output }))
                     }
                     onJumpToItem={item => jumpToReportItem(item)}
+                    onJumpToSource={source => jumpToDiagramSource(source)}
                     onDock={() => handleDockAIFeature(openFeature.id)}
                 />
             )}

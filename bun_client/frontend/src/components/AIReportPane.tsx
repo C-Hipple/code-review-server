@@ -4,6 +4,7 @@ import {
     type AIFeatureOutput,
     type ReportItem,
 } from '../ai_utils';
+import type { DiagramSource } from '../diagram_sources';
 import { useAIReport } from '../hooks/useAIReport';
 import AIReportView, { AIRerunButton } from './AIReportView';
 
@@ -20,6 +21,8 @@ interface AIReportPaneProps {
     onOutput: (output: AIFeatureOutput) => void;
     /** Takes the reviewer to an item's thread in the diff, which the pane stays beside. */
     onJumpToItem: (item: ReportItem) => void;
+    /** Takes the reviewer to the code a change diagram's node stands for, which the pane stays beside. */
+    onJumpToSource?: (source: DiagramSource) => void;
     /** Moves the report back into its modal. */
     onUndock: () => void;
 }
@@ -43,6 +46,7 @@ export default function AIReportPane({
     initialOutput,
     onOutput,
     onJumpToItem,
+    onJumpToSource,
     onUndock,
 }: AIReportPaneProps) {
     const report = useAIReport({
@@ -120,6 +124,7 @@ export default function AIReportPane({
                     error={report.error}
                     notice={report.notice}
                     onJumpToItem={onJumpToItem}
+                    onJumpToSource={onJumpToSource}
                     fill={diagram}
                     imageName={reportImageName(owner, repo, number, featureId)}
                 />

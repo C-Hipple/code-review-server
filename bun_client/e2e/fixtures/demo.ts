@@ -48,6 +48,35 @@ function position(diff: string, path: string, line: string): string {
     throw new Error(`demo fixture: ${line} is not in ${path}'s diff`);
 }
 
+/**
+ * One place in `diff` that a node of the demo PR's change diagram stands for,
+ * as the server stores it (ai/change_diagram_sources.go): `path`'s diff lines
+ * from the one reading `first` to the next reading `last`, which the prompt
+ * labels `start` and `end` (R and the head line, or L and the base line of a
+ * removed one).
+ */
+function diagramSource(
+    diff: string,
+    path: string,
+    [start, first]: [string, string],
+    [end, last]: [string, string]
+) {
+    const lines = diff.split('\n');
+    const file = lines.indexOf(`diff --git a/${path} b/${path}`);
+    const from = file < 0 ? -1 : lines.indexOf(first, file);
+    const to = from < 0 ? -1 : lines.indexOf(last, from);
+    if (to < 0) throw new Error(`demo fixture: ${first} … ${last} is not in ${path}'s diff`);
+    const side = (label: string) => (label.startsWith('L') ? 'LEFT' : 'RIGHT');
+    return {
+        path,
+        start_side: side(start),
+        start_line: Number(start.slice(1)),
+        end_side: side(end),
+        end_line: Number(end.slice(1)),
+        code: lines.slice(from, to + 1).join('\n'),
+    };
+}
+
 /** A small stand-in diff for the PRs nobody opens in the screenshots. */
 function smallDiff(path: string, from: string, to: string) {
     return [
@@ -202,6 +231,48 @@ export function buildFixtures(): PRFixture[] {
                 '    classDef added fill:#dcfce7,stroke:#16a34a,color:#14532d',
                 '    classDef changed fill:#fef3c7,stroke:#d97706,color:#78350f',
             ].join('\n'),
+            // Where each node's code is: the nodes for values and the header,
+            // which the diff doesn't touch, have none.
+            diagramSources: {
+                get: [
+                    diagramSource(
+                        diff,
+                        renderer,
+                        ['R1272', ' \t\t\t\tAuthor:             pr.User.GetLogin(),'],
+                        ['R1275', callLine]
+                    ),
+                ],
+                state: [
+                    diagramSource(
+                        diff,
+                        renderer,
+                        [
+                            'R833',
+                            '+// prState is a PR\'s state as clients show it: GitHub\'s "open" or "closed",',
+                        ],
+                        ['R841', '+}']
+                    ),
+                ],
+                meta: [
+                    diagramSource(
+                        diff,
+                        renderer,
+                        ['L639', '-\tState              string   `json:"state"`'],
+                        [
+                            'R639',
+                            '+\tState              string   `json:"state"` // "open", "closed" or "merged" (prState)',
+                        ]
+                    ),
+                ],
+                test: [
+                    diagramSource(
+                        diff,
+                        'server/renderer_test.go',
+                        ['R1472', '+func TestPRState(t *testing.T) {'],
+                        ['R1489', '+}']
+                    ),
+                ],
+            },
             // This checkout, so the review finds the repo locally.
             repoPath: resolve(import.meta.dirname, '../../..'),
             diff,

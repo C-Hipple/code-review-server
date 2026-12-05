@@ -106,6 +106,25 @@ export function stepZoom(scale: number, direction: 1 | -1): number {
     return [...ZOOM_STEPS].reverse().find(s => s < scale - 0.001) ?? ZOOM_STEPS[0];
 }
 
+/** How much one pixel of wheel movement scales the diagram by (a notch is ~100px). */
+const WHEEL_ZOOM_RATE = 0.002;
+
+/** The most of a wheel event's movement one event counts, so a fast flick doesn't leap. */
+const MAX_WHEEL_DELTA = 200;
+
+/**
+ * The scale a mouse wheel event moves `scale` to: smoothly rather than by
+ * the buttons' steps, so a trackpad pinch (which reports small deltas) zooms
+ * gently, scrolling down zooming out, within the buttons' range. `deltaMode`
+ * is the event's (0 pixels, 1 lines, 2 pages).
+ */
+export function wheelZoom(scale: number, deltaY: number, deltaMode = 0): number {
+    const px = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? 800 : 1);
+    const delta = Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELTA, px));
+    const next = scale * Math.exp(-delta * WHEEL_ZOOM_RATE);
+    return Math.max(ZOOM_STEPS[0], Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], next));
+}
+
 /**
  * A CSS color (#rgb, #rrggbb, rgb()/rgba() or hsl()/hsla()) as 0–255 rgb, or
  * null when it can't be read. `white` and `black` are understood too, since

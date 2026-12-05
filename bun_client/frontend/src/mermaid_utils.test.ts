@@ -5,6 +5,7 @@ import {
     MAX_FIT_SCALE,
     stepZoom,
     svgSize,
+    wheelZoom,
     ZOOM_STEPS,
 } from './mermaid_utils';
 
@@ -59,6 +60,33 @@ describe('stepZoom', () => {
         );
         expect(stepZoom(ZOOM_STEPS[0], -1)).toBe(ZOOM_STEPS[0]);
         expect(stepZoom(0.01, -1)).toBe(ZOOM_STEPS[0]);
+    });
+});
+
+describe('wheelZoom', () => {
+    test('scrolling up zooms in and down zooms out', () => {
+        expect(wheelZoom(1, -100)).toBeGreaterThan(1);
+        expect(wheelZoom(1, 100)).toBeLessThan(1);
+    });
+
+    test('a notch up then down comes back to where it was', () => {
+        expect(wheelZoom(wheelZoom(1, -100), 100)).toBeCloseTo(1);
+    });
+
+    test('reads line and page deltas as pixels', () => {
+        expect(wheelZoom(1, 3, 1)).toBeCloseTo(wheelZoom(1, 48));
+        expect(wheelZoom(1, 1, 2)).toBeCloseTo(wheelZoom(1, 200));
+    });
+
+    test('caps how far one event moves', () => {
+        expect(wheelZoom(1, -10000)).toBeCloseTo(wheelZoom(1, -200));
+    });
+
+    test("stays within the buttons' range", () => {
+        expect(wheelZoom(ZOOM_STEPS[ZOOM_STEPS.length - 1], -200)).toBe(
+            ZOOM_STEPS[ZOOM_STEPS.length - 1]
+        );
+        expect(wheelZoom(ZOOM_STEPS[0], 200)).toBe(ZOOM_STEPS[0]);
     });
 });
 

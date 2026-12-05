@@ -11,12 +11,22 @@ import (
 	"github.com/google/go-github/v74/github"
 )
 
+// MatchWorkflows builds the workflows workflow_maps describe, and records the
+// forge each repository they list is on (forge.SetListedRepos) once they are
+// built, so a repository no workflow lists any more is forgotten. A hosted
+// server's cycle builds several dashboards' workflows, and records them all at
+// once instead (RunSet).
 func MatchWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDomain string) []Workflow {
-	workflows := []Workflow{}
-	// The forge each listed repository is on, recorded once every workflow is
-	// built so a repository no workflow lists any more is forgotten.
 	listed := map[string]string{}
 	defer forge.SetListedRepos(listed)
+	return buildWorkflows(workflow_maps, repos, jiraDomain, listed)
+}
+
+// buildWorkflows is MatchWorkflows without the recording: it adds the forge
+// each repository the workflows list is on to listed, for the caller to
+// record.
+func buildWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDomain string, listed map[string]string) []Workflow {
+	workflows := []Workflow{}
 	for _, raw_workflow := range workflow_maps {
 		// Resolved here, so each builder copies the forge's ID as it is.
 		raw_workflow.Forge = config.C().WorkflowForgeID(raw_workflow)
@@ -40,11 +50,11 @@ func MatchWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDom
 		case "MyReviewRequestsWorkflow":
 			wf, err = BuildSearchWorkflow(&raw_workflow, ModeReviewRequested)
 		default:
-			slog.Warn("Skipping workflow with unknown WorkflowType", "name", raw_workflow.Name, "type", raw_workflow.WorkflowType)
+			slog.Warn("Skipping workflow with unknown WorkflowType", "name", raw_workflow.Name, "user", raw_workflow.User, "type", raw_workflow.WorkflowType)
 			continue
 		}
 		if err != nil {
-			slog.Warn("Skipping improperly configured workflow", "name", raw_workflow.Name, "error", err)
+			slog.Warn("Skipping improperly configured workflow", "name", raw_workflow.Name, "user", raw_workflow.User, "error", err)
 			continue
 		}
 		listRepos(listed, wf, raw_workflow.Forge)
@@ -89,6 +99,7 @@ func BuildSingleRepoReviewWorkflow(raw *config.RawWorkflow, repos *[]string) (Wo
 		AuxDataReq:           computeAuxRequirements(raw.Filters, raw.IncludeDiff),
 		PostFilterAux:        postFilterAuxRequirements(raw.Filters),
 		DesktopNotifications: raw.DesktopNotifications,
+		User:                 raw.User,
 	}
 	return wf, nil
 }
@@ -115,6 +126,7 @@ func BuildSyncReviewRequestWorkflow(raw *config.RawWorkflow, repos *[]string) (W
 		AuxDataReq:           computeAuxRequirements(raw.Filters, raw.IncludeDiff),
 		PostFilterAux:        postFilterAuxRequirements(raw.Filters),
 		DesktopNotifications: raw.DesktopNotifications,
+		User:                 raw.User,
 	}
 	return wf, nil
 }
@@ -149,6 +161,7 @@ func BuildListMyPRsWorkflow(raw *config.RawWorkflow, repos *[]string) (Workflow,
 		AuxDataReq:           computeAuxRequirements(raw.Filters, raw.IncludeDiff),
 		PostFilterAux:        postFilterAuxRequirements(raw.Filters),
 		DesktopNotifications: raw.DesktopNotifications,
+		User:                 raw.User,
 	}
 	return wf, nil
 }
@@ -181,6 +194,7 @@ func BuildSearchWorkflow(raw *config.RawWorkflow, mode SearchMode) (Workflow, er
 			Diff:     raw.IncludeDiff,
 		},
 		DesktopNotifications: raw.DesktopNotifications,
+		User:                 raw.User,
 	}
 	return wf, nil
 }
@@ -208,6 +222,7 @@ func BuildProjectListWorkflow(raw *config.RawWorkflow, repos *[]string, jiraDoma
 		SectionTitle:         raw.SectionTitle,
 		IncludeDiff:          raw.IncludeDiff,
 		DesktopNotifications: raw.DesktopNotifications,
+		User:                 raw.User,
 	}
 	return wf, nil
 }

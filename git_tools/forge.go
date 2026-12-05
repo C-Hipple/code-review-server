@@ -63,6 +63,10 @@ func (gitHubForge) ReviewRequestedRefs(login string) ([]PRRef, error) {
 	return ReviewRequestedRefs(login)
 }
 
+func (gitHubForge) ReviewRequestedRefsByName(login string) ([]PRRef, error) {
+	return ReviewRequestedRefsByName(login)
+}
+
 func (gitHubForge) MyInteractionRefs(login string) ([]PRRef, error) {
 	return MyInteractionRefs(login)
 }
@@ -168,4 +172,27 @@ func (gitHubForge) SubmitReply(owner, repo string, number int, body string, repl
 
 func (gitHubForge) MergePR(owner, repo string, number int, method string) (*github.PullRequestMergeResult, error) {
 	return MergePR(GetGithubClient(), owner, repo, number, method)
+}
+
+// ReviewingAs is the GitHub driver's writes sent with client rather than the
+// server's token: on a hosted server, a user's own linked account, so GitHub
+// records what they submit or merge as theirs.
+func ReviewingAs(client *github.Client) forge.Reviewing {
+	return gitHubReviewer{client: client}
+}
+
+type gitHubReviewer struct {
+	client *github.Client
+}
+
+func (r gitHubReviewer) SubmitReview(owner, repo string, number int, review *github.PullRequestReviewRequest) error {
+	return SubmitReview(r.client, owner, repo, number, review)
+}
+
+func (r gitHubReviewer) SubmitReply(owner, repo string, number int, body string, replyToID int64) error {
+	return SubmitReply(r.client, owner, repo, number, body, replyToID)
+}
+
+func (r gitHubReviewer) MergePR(owner, repo string, number int, method string) (*github.PullRequestMergeResult, error) {
+	return MergePR(r.client, owner, repo, number, method)
 }

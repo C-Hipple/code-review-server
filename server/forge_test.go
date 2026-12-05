@@ -70,6 +70,25 @@ func TestMergePRGoesToTheRepositorysForge(t *testing.T) {
 	}
 }
 
+// On a hosted server, a write that goes out as the server's own account goes
+// to the repository's forge as the local one does. (A linked user's goes out
+// with their own token: github_link_test.go.)
+func TestServerIdentityWriteGoesToTheRepositorysForge(t *testing.T) {
+	aiTestSetup(t, nil)
+	onLabForge(t, "forgetest", "api")
+	cfg := config.C()
+	cfg.AllowServerIdentityActions = true
+	config.SetC(cfg)
+
+	var reply MergePRReply
+	if err := handlerFor("", true).MergePR(&MergePRArgs{Owner: "forgetest", Repo: "api", Number: 4}, &reply); err != nil {
+		t.Fatalf("MergePR: %v", err)
+	}
+	if !reply.Merged || reply.SHA != "merged-on-lab" {
+		t.Errorf("a remote administrator's merge as the server should be answered by the repository's forge, got %+v", reply)
+	}
+}
+
 func TestFilteredDiffsCompareOnTheRepositorysForge(t *testing.T) {
 	onLabForge(t, "forgetest", "api")
 	status, err := forgeCompare{}.Status(context.Background(), "forgetest", "api", "base", "head")

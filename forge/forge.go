@@ -62,8 +62,13 @@ type PRSource interface {
 	// GetPRsForRefs fetches the PRs refs name, across repositories.
 	GetPRsForRefs(refs []PRRef) ([]*PullRequest, error)
 	// ReviewRequestedRefs finds every open PR whose review is requested from
-	// login or a team login is on, without a repository list.
+	// login or a team the forge's token is on, without a repository list:
+	// the search for the server's own workflows.
 	ReviewRequestedRefs(login string) ([]PRRef, error)
+	// ReviewRequestedRefsByName finds the open PRs whose review is requested
+	// from login by name, leaving teams out: the search for a hosted server's
+	// users, whose teams the token can't list.
+	ReviewRequestedRefsByName(login string) ([]PRRef, error)
 	// MyInteractionRefs finds every open PR login has reviewed or commented
 	// on, without a repository list.
 	MyInteractionRefs(login string) ([]PRRef, error)

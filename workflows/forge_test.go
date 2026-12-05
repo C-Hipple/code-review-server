@@ -2,12 +2,14 @@ package workflows
 
 import (
 	"crs/config"
+	"crs/database"
 	"crs/forge"
 	"crs/git_tools"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeForgeKind is a kind of forge only these tests have a driver for, so a
@@ -169,6 +171,28 @@ func TestMatchWorkflowsForgetsReposNoWorkflowListsAnyMore(t *testing.T) {
 	MatchWorkflows(nil, &[]string{}, "")
 	if id := forge.IDForRepo("forgetest", "api"); id != config.ForgeGitHub {
 		t.Errorf("forgetest/api is still on %q after no workflow lists it", id)
+	}
+}
+
+// A hosted server's cycle builds the config's dashboard and then each user's.
+// The repositories every one of them lists stay on their workflow's forge,
+// not just those of the dashboard built last.
+func TestRunSetRemembersTheReposEveryDashboardLists(t *testing.T) {
+	db := warmTestDB(t)
+	useForges(t, config.Config{DB: db, RawWorkflows: []config.RawWorkflow{
+		{WorkflowType: "SyncReviewRequestsWorkflow", Name: "API", SectionTitle: "API", Repos: []string{"forgetest/api"}, Forge: "lab"},
+	}}, "lab")
+	forgetRepos(t, "forgetest/api", "forgetest/web")
+	registerUser(t, db, database.User{Login: "alice", LastSeen: time.Now()},
+		config.RawWorkflow{WorkflowType: "SyncReviewRequestsWorkflow", Name: "Web", SectionTitle: "Web", Repos: []string{"forgetest/web"}, Forge: "lab"})
+
+	if run := RunSet(config.C(), time.Now()); len(run) != 2 {
+		t.Fatalf("built %d workflows, want the config's and alice's", len(run))
+	}
+	for _, repo := range []string{"api", "web"} {
+		if id := forge.IDForRepo("forgetest", repo); id != "lab" {
+			t.Errorf("forgetest/%s is remembered on %q, want lab", repo, id)
+		}
 	}
 }
 

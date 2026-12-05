@@ -1326,7 +1326,9 @@ export default function Review({
 
     // Scroll the diff to the code a change diagram's node stands for and
     // flash its lines. Lines the diff on screen doesn't show (a filtered diff
-    // that leaves them out) take the reviewer to their file instead.
+    // that leaves them out) take the reviewer to their file instead, as does
+    // removed code while a filtered diff is on screen: its base-side lines are
+    // numbered from the commit it starts at, so they can't be told apart.
     const revealSourceInDiff = (source: DiagramSource) => {
         if (collapsedFiles.has(source.path)) {
             setCollapsedFiles(prev => {
@@ -1338,7 +1340,7 @@ export default function Review({
         // Two frames: one for the file to expand, one for layout.
         requestAnimationFrame(() =>
             requestAnimationFrame(() => {
-                const rows = sourceRowsInDiff(source);
+                const rows = sourceRowsInDiff(source, { headOnly: filteredView });
                 if (rows.length === 0) {
                     scrollToFile(source.path);
                     return;

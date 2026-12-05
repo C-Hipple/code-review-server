@@ -141,4 +141,27 @@ describe('finding a source in the diff', () => {
         expect(sourceRowSpan(rows, source({ start_line: 30 }))).toBeNull();
         expect(sourceRowSpan([], source())).toBeNull();
     });
+
+    test('on a filtered diff, matches head-side lines only', () => {
+        // A filtered diff numbers its base side from the commit it starts at,
+        // so base line 11 there needn't be the base's line 11.
+        const headOnly = { headOnly: true };
+        const removed = source({ start_side: 'LEFT', start_line: 11, end_line: 12 });
+        expect(rowIsSourceStart(row(11, undefined), removed, headOnly)).toBe(false);
+        expect(sourceRowSpan(rows, removed, headOnly)).toBeNull();
+        // Head-side lines are the head's either way, a context line's too.
+        expect(rowIsSourceStart(row(40, 41), source(), headOnly)).toBe(true);
+        expect(sourceRowSpan(rows, source(), headOnly)).toEqual([5, 7]);
+        // A range ending on removed code flashes its start alone.
+        expect(
+            sourceRowSpan(
+                rows,
+                source({ start_line: 10, end_side: 'LEFT', end_line: 11 }),
+                headOnly
+            )
+        ).toEqual([0, 0]);
+        expect(
+            sourceRowSpan(rows, source({ start_line: 10, end_side: 'LEFT', end_line: 11 }))
+        ).toEqual([0, 1]);
+    });
 });

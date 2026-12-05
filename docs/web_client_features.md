@@ -781,9 +781,12 @@ Both run and render a report the same way (`useAIReport`, `AIReportView`):
   in `Review.tsx`); the modal closes, a pinned report stays. The diff's code rows
   carry their file and line numbers (`data-file`, `data-old-line`,
   `data-new-line`) for this, and a line the diff on screen doesn't show — a filtered
-  diff that leaves it out — goes to its file instead. On a touch screen the first
-  tap shows the code and a second goes to it; from the keyboard, Tab reaches each
-  such node, focus shows its code, Enter goes to it and Escape hides it. The node
+  diff that leaves it out — goes to its file instead. So does removed code while a
+  filtered diff is shown: that diff numbers its base side from the commit it starts
+  at rather than the PR's base, so only head-side lines are matched on it
+  (`headOnly`). On a touch screen the first tap shows the code and a second goes
+  to it; from the keyboard, Tab reaches each such node, focus shows its code,
+  Enter goes to it and Escape hides it. The node
   IDs are read back from mermaid's SVG (`diagramNodeId` in `diagram_sources.ts`),
   and the SVG is written once per drawing rather than on every render, so a
   heartbeat doesn't redraw it out from under the pointer. The AI view, with no

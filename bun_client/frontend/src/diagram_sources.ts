@@ -123,21 +123,48 @@ export interface DiffRowInfo {
 }
 
 /**
+ * How the diff on screen numbers its rows. A filtered diff runs from a commit
+ * of the PR rather than its base, so its base-side numbers count that commit's
+ * lines, not the base's that a source's LEFT lines count: only head-side
+ * numbers can be matched on it (`headOnly`).
+ */
+export interface DiffNumbering {
+    headOnly?: boolean;
+}
+
+/** Whether a row is a source's line: the same file, and the line's number on its side. */
+function rowIsLine(
+    row: DiffRowInfo,
+    path: string,
+    side: DiffSide,
+    line: number,
+    numbering: DiffNumbering
+): boolean {
+    if (row.file !== path) return false;
+    if (side === 'LEFT') return !numbering.headOnly && row.oldLine === String(line);
+    return row.newLine === String(line);
+}
+
+/**
  * Whether a row of the diff on screen is where a source starts: the same
  * file, and the start line's number on its side. A context line has both
  * numbers, so it matches either.
  */
-export function rowIsSourceStart(row: DiffRowInfo, source: DiagramSource): boolean {
-    if (row.file !== source.path) return false;
-    const line = source.start_side === 'LEFT' ? row.oldLine : row.newLine;
-    return line === String(source.start_line);
+export function rowIsSourceStart(
+    row: DiffRowInfo,
+    source: DiagramSource,
+    numbering: DiffNumbering = {}
+): boolean {
+    return rowIsLine(row, source.path, source.start_side, source.start_line, numbering);
 }
 
 /** Whether a row of the diff on screen is where a source ends, the same way. */
-export function rowIsSourceEnd(row: DiffRowInfo, source: DiagramSource): boolean {
-    if (row.file !== source.path) return false;
-    const line = source.end_side === 'LEFT' ? row.oldLine : row.newLine;
-    return line === String(source.end_line);
+export function rowIsSourceEnd(
+    row: DiffRowInfo,
+    source: DiagramSource,
+    numbering: DiffNumbering = {}
+): boolean {
+    return rowIsLine(row, source.path, source.end_side, source.end_line, numbering);
 }
 
 /** The most rows a jump flashes: past it, the start row says where the code is. */
@@ -148,14 +175,19 @@ const MAX_FLASH_ROWS = 400;
  * starts on to the next it ends on, as indexes into `rows`. Only the start
  * row when the diff doesn't show the end (a filtered diff), or shows the
  * start again first (a second copy of the file's diff, docked beside the
- * review). Null when it doesn't show the start.
+ * review). Null when it doesn't show the start, or can't tell where it is:
+ * removed code on a filtered diff (`DiffNumbering`).
  */
-export function sourceRowSpan(rows: DiffRowInfo[], source: DiagramSource): [number, number] | null {
-    const start = rows.findIndex(r => rowIsSourceStart(r, source));
+export function sourceRowSpan(
+    rows: DiffRowInfo[],
+    source: DiagramSource,
+    numbering: DiffNumbering = {}
+): [number, number] | null {
+    const start = rows.findIndex(r => rowIsSourceStart(r, source, numbering));
     if (start < 0) return null;
     for (let i = start; i < rows.length && i - start < MAX_FLASH_ROWS; i++) {
-        if (i > start && rowIsSourceStart(rows[i], source)) break;
-        if (rowIsSourceEnd(rows[i], source)) return [start, i];
+        if (i > start && rowIsSourceStart(rows[i], source, numbering)) break;
+        if (rowIsSourceEnd(rows[i], source, numbering)) return [start, i];
     }
     return [start, start];
 }
@@ -166,6 +198,7 @@ export function sourceRowSpan(rows: DiffRowInfo[], source: DiagramSource): [numb
  */
 export function sourceRowsInDiff(
     source: DiagramSource,
+    numbering: DiffNumbering = {},
     root: ParentNode = document
 ): HTMLElement[] {
     const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-file]')).filter(
@@ -177,7 +210,8 @@ export function sourceRowsInDiff(
             oldLine: el.dataset.oldLine,
             newLine: el.dataset.newLine,
         })),
-        source
+        source,
+        numbering
     );
     return span ? rows.slice(span[0], span[1] + 1) : [];
 }

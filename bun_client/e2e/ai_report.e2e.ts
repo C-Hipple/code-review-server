@@ -384,6 +384,18 @@ test.describe('Change diagram', () => {
         await dialog.getByRole('button', { name: '1:1' }).click();
         await expect(zoom).toHaveText('100%');
 
+        // The wheel zooms too, around the pointer: up in, down out.
+        const percent = async () => parseInt((await zoom.textContent())!, 10);
+        const canvas = dialog.locator('.mermaid-canvas');
+        const cbox = (await canvas.boundingBox())!;
+        await page.mouse.move(cbox.x + cbox.width / 2, cbox.y + cbox.height / 2);
+        await page.mouse.wheel(0, -100);
+        await expect.poll(percent).toBeGreaterThan(100);
+        await page.mouse.wheel(0, 300);
+        await expect.poll(percent).toBeLessThan(100);
+        await dialog.getByRole('button', { name: '1:1' }).click();
+        await expect(zoom).toHaveText('100%');
+
         // The raw source is a click away.
         await dialog.getByRole('button', { name: 'Source', exact: true }).click();
         await expect(dialog.getByTestId('mermaid-source')).toContainText('flowchart TD');

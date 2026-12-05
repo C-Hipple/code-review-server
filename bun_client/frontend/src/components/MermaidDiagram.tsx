@@ -20,6 +20,7 @@ import {
     renderMermaid,
     stepZoom,
     svgSize,
+    wheelZoom,
     type Size,
 } from '../mermaid_utils';
 import DiagramSourceTooltip from './DiagramSourceTooltip';
@@ -52,6 +53,18 @@ const CANVAS_PADDING = 16;
 
 /** How far a press may move and still be a click on a node rather than a drag. */
 const CLICK_SLOP = 5;
+
+/**
+ * Where a wheel zoom was aimed: the point of the diagram under the pointer,
+ * as a fraction of the drawing's width and height, and where on screen the
+ * pointer was, which the point is kept under once the new scale is drawn.
+ */
+interface ZoomAnchor {
+    fx: number;
+    fy: number;
+    x: number;
+    y: number;
+}
 
 /** The node whose code the tooltip shows, and where it is on screen. */
 interface ShownNode {
@@ -129,8 +142,9 @@ const alertStyle: CSSProperties = {
 /**
  * A Mermaid diagram, drawn with the mermaid library (see mermaid_utils).
  *
- * It opens fitted to its canvas; the zoom buttons scale it from there, and
- * dragging pans it once it outgrows the canvas. The raw source is one click
+ * It opens fitted to its canvas; the zoom buttons and the mouse wheel (or a
+ * trackpad pinch, around the pointer) scale it from there, and dragging pans
+ * it once it outgrows the canvas. The raw source is one click
  * away, and shown outright when mermaid can't parse it. Once drawn, the
  * diagram can be copied or downloaded as a PNG to share (see mermaid_image).
  */
@@ -161,6 +175,12 @@ export default function MermaidDiagram({
     // A press on a marked node: a click unless it moves into a drag.
     const press = useRef<{ x: number; y: number; node: string } | null>(null);
     const jumpable = !!onJumpToSource;
+    // The scale the wheel zooms from: the one drawn, or the one a wheel
+    // event asked for that hasn't been drawn yet.
+    const scaleRef = useRef(1);
+    const drawnRef = useRef<HTMLDivElement | null>(null);
+    drawnRef.current = drawnEl;
+    const zoomAnchor = useRef<ZoomAnchor | null>(null);
 
     useEffect(() => {
         let cancelled = false;
@@ -178,7 +198,7 @@ export default function MermaidDiagram({
     }, [source, dark]);
 
     // Tracks the canvas's inner size, which "fit" scales the diagram to.
-    const canvasRef = useCallback((el: HTMLDivElement | null) => {
+    const measureRef = useCallback((el: HTMLDivElement | null) => {
         if (!el || typeof ResizeObserver === 'undefined') return;
         const measure = () =>
             setBox({
@@ -191,11 +211,62 @@ export default function MermaidDiagram({
         return () => observer.disconnect();
     }, []);
 
+    // The wheel zooms rather than scrolls (drag pans), keeping the point under
+    // the pointer where it is. Listened for natively: React's wheel handlers
+    // are passive, so they can't stop the page scrolling.
+    const wheelRef = useCallback((el: HTMLDivElement | null) => {
+        if (!el) return;
+        const onWheel = (e: WheelEvent) => {
+            if (e.deltaY === 0) return;
+            e.preventDefault();
+            const from = scaleRef.current;
+            const to = wheelZoom(from, e.deltaY, e.deltaMode);
+            if (to === from) return;
+            const rect = drawnRef.current?.getBoundingClientRect();
+            if (rect && rect.width > 0 && rect.height > 0) {
+                zoomAnchor.current = {
+                    fx: Math.min(Math.max((e.clientX - rect.left) / rect.width, 0), 1),
+                    fy: Math.min(Math.max((e.clientY - rect.top) / rect.height, 0), 1),
+                    x: e.clientX,
+                    y: e.clientY,
+                };
+            }
+            scaleRef.current = to;
+            setZoom(to);
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
+    }, []);
+
+    const canvasRef = useCallback(
+        (el: HTMLDivElement | null) => {
+            const unmeasure = measureRef(el);
+            const unwheel = wheelRef(el);
+            return () => {
+                unmeasure?.();
+                unwheel?.();
+            };
+        },
+        [measureRef, wheelRef]
+    );
+
     // A theme change redraws the same source; the old drawing stays until then.
     const current = drawing?.source === source ? drawing : null;
     const svg = current && current.error === undefined ? current : null;
     const error = current?.error;
     const scale = zoom ?? (svg?.size && box ? fitScale(svg.size, box) : 1);
+    scaleRef.current = scale;
+
+    // Once a wheel zoom is drawn, scroll its point back under the pointer.
+    useLayoutEffect(() => {
+        const anchor = zoomAnchor.current;
+        zoomAnchor.current = null;
+        const canvas = drawnEl?.parentElement;
+        if (!anchor || !drawnEl || !canvas) return;
+        const rect = drawnEl.getBoundingClientRect();
+        canvas.scrollLeft += rect.left + anchor.fx * rect.width - anchor.x;
+        canvas.scrollTop += rect.top + anchor.fy * rect.height - anchor.y;
+    }, [scale, drawnEl]);
 
     // The SVG is written here, once per drawing, rather than with
     // dangerouslySetInnerHTML: React 19 writes that again whenever its object

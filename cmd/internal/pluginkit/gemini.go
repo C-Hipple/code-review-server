@@ -2,6 +2,7 @@ package pluginkit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,7 +10,20 @@ import (
 	"strconv"
 )
 
-const geminiEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key="
+const geminiEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+
+// geminiRequestTo builds a POST of body to a Gemini endpoint, carrying the key
+// in a header rather than the URL: a failed request's error quotes its URL,
+// and a plugin's error ends up in its output.
+func geminiRequestTo(ctx context.Context, endpoint, apiKey string, body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
+	return req, nil
+}
 
 type geminiPart struct {
 	Text string `json:"text"`
@@ -104,7 +118,11 @@ func generateGemini(endpoint, apiKey, prompt string, schema *Schema) (string, er
 		return "", err
 	}
 
-	resp, err := http.Post(endpoint+apiKey, "application/json", bytes.NewBuffer(jsonData))
+	req, err := geminiRequestTo(context.Background(), endpoint, apiKey, jsonData)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
 	}

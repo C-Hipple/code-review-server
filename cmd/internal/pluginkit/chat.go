@@ -1,7 +1,6 @@
 package pluginkit
 
 import (
-	"bytes"
 	"context"
 	"crs/openrouter"
 	"encoding/json"
@@ -224,11 +223,10 @@ func (c *Chat) nextGemini(ctx context.Context, require string) (ChatTurn, error)
 	if err != nil {
 		return ChatTurn{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.model.geminiEndpoint+c.model.geminiKey, bytes.NewReader(data))
+	req, err := geminiRequestTo(ctx, c.model.geminiEndpoint, c.model.geminiKey, data)
 	if err != nil {
 		return ChatTurn{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return ChatTurn{}, err

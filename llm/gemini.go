@@ -17,7 +17,10 @@ import (
 const (
 	geminiModel   = "gemini-flash-latest"
 	geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-	geminiTimeout = 30 * time.Second
+	// geminiTimeout bounds one call, as OpenRouter's DefaultTimeout does: a
+	// PR's diff makes for a long prompt, and the AI runner's per-feature
+	// timeout is longer still.
+	geminiTimeout = 3 * time.Minute
 )
 
 type geminiPart struct {
@@ -83,8 +86,16 @@ func (c *GeminiClient) Generate(prompt string) (string, error) {
 		return "", &CallError{Stage: StageRequest, Err: err}
 	}
 
-	url := c.baseURL + "/models/" + c.model + ":generateContent?key=" + c.apiKey
-	resp, err := c.http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	// The key goes in a header rather than the URL: a failed request's error
+	// quotes its URL, and that error is stored as the run's result and
+	// written to the call log.
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/models/"+c.model+":generateContent", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", &CallError{Stage: StageRequest, Err: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", c.apiKey)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return "", &CallError{Stage: StageRequest, Err: err}
 	}

@@ -196,11 +196,13 @@ const GADGETS_DIFF = [
     'index 0a1b2c3..3c2b1a0 100644',
     '--- a/overflow.go',
     '+++ b/overflow.go',
-    '@@ -1,3 +1,3 @@',
+    '@@ -1,3 +1,4 @@',
     ' package gadgets',
     ' ',
     '-const MaxWidth = 80',
     '+const MaxWidth = 120',
+    // Far wider than half the window, for the split view's long-line handling.
+    `+// ${'A line much wider than a split panel, so it has to scroll or wrap. '.repeat(4)}`,
     '',
 ].join('\n');
 

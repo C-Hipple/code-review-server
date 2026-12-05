@@ -45,7 +45,7 @@ export default function InlineCommentForm({
                     ? {
                           position: 'sticky',
                           left: 0,
-                          maxWidth: 'calc(100vw - 16px)',
+                          maxWidth: 'calc(100cqw - 16px)',
                       }
                     : {}),
             }}

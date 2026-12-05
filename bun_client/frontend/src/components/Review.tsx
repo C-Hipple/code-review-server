@@ -1386,7 +1386,9 @@ export default function Review({
 
     if (loading && !content) return <div style={{ padding: '20px' }}>Loading PR...</div>;
 
-    const renderDiff = (filterFile?: string) => (
+    // `contained`: the diff is in a split panel or a docked diff tab rather
+    // than across the page, so unwrapped lines scroll inside it.
+    const renderDiff = (filterFile?: string, contained = false) => (
         <DiffView
             parsedLines={parsedLines}
             filterFile={filterFile}
@@ -1402,6 +1404,7 @@ export default function Review({
             commentBody={commentBody}
             isAddingComment={isAddingComment}
             isMobile={isMobile}
+            contained={contained}
             wrapLines={wrapLines}
             diffTheme={customDiffTheme}
             lspData={lsp.lspData}
@@ -1838,6 +1841,10 @@ export default function Review({
                 );
 
                 // Render the review content (diff + feedback)
+                // Two panels side by side; never on a phone, where they'd be
+                // too narrow to read.
+                const splitView = dockState.split && !isMobile;
+
                 const renderReviewContent = (inPanel: boolean) => (
                     <>
                         {/* Diff Section */}
@@ -1927,7 +1934,7 @@ export default function Review({
                                     // overflow handling instead.
                                 }}
                             >
-                                {renderDiff()}
+                                {renderDiff(undefined, splitView)}
                             </div>
                         </div>
 
@@ -2100,7 +2107,7 @@ export default function Review({
                                             fontSize: 'var(--diff-font-size, 13px)',
                                         }}
                                     >
-                                        {renderDiff(tab.filePath)}
+                                        {renderDiff(tab.filePath, true)}
                                     </div>
                                 ) : (
                                     <CodeViewerModal
@@ -2127,7 +2134,7 @@ export default function Review({
                 // Tabs docked, not split — single panel. Split view is also
                 // forced off on phones, where two side-by-side panels are too
                 // narrow to read.
-                if (!dockState.split || isMobile) {
+                if (!splitView) {
                     return (
                         <div>
                             {renderTabBar('left', dockState.left, true)}
@@ -2136,14 +2143,25 @@ export default function Review({
                     );
                 }
 
-                // Split view — two panels side by side
+                // Split view — two panels side by side. Each clips what its
+                // content can't fit (`clip`, unlike `hidden`, makes no scroll
+                // container, so the review's sticky headers still pin to the
+                // viewport) rather than letting it spill under the other panel;
+                // the diff itself scrolls or wraps inside the panel.
+                const panelStyle: React.CSSProperties = {
+                    flex: 1,
+                    minWidth: 0,
+                    overflowX: 'clip',
+                    position: 'sticky',
+                    top: '70px',
+                };
                 return (
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
-                        <div style={{ flex: 1, minWidth: 0, position: 'sticky', top: '70px' }}>
+                        <div style={panelStyle}>
                             {renderTabBar('left', dockState.left, true)}
                             {renderPanelContent('left', dockState.left)}
                         </div>
-                        <div style={{ flex: 1, minWidth: 0, position: 'sticky', top: '70px' }}>
+                        <div style={panelStyle}>
                             {renderTabBar('right', dockState.right, false)}
                             {renderPanelContent('right', dockState.right)}
                         </div>

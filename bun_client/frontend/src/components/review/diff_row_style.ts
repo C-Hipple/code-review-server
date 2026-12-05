@@ -40,6 +40,19 @@ export const diffRowTint = (item: ParsedLine): string | null =>
 export const diffRowPrefixChar = (item: ParsedLine): string =>
     item.lineType === 'addition' ? '+' : item.lineType === 'deletion' ? '-' : '';
 
+/**
+ * Styles for a highlighted line's Prism wrapper: take the line box's
+ * wrapping. The Prism themes set `white-space: pre` (and no word breaking) on
+ * their `pre` and `code`, which would otherwise keep a highlighted line on one line
+ * whatever the Wrap toggle says.
+ */
+export const inheritLineWrapping: CSSProperties = {
+    whiteSpace: 'inherit',
+    overflowWrap: 'inherit',
+    wordBreak: 'inherit',
+    wordWrap: 'inherit',
+};
+
 export function diffRowStyles(item: ParsedLine, opts: DiffRowStyleOptions): DiffRowStyles {
     const { wrapLines, mobileScroll = false, clipLine = false } = opts;
     const isAddition = item.lineType === 'addition';

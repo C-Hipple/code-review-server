@@ -574,6 +574,59 @@ test.describe('review view', () => {
     });
 });
 
+// The review beside a docked tab, each half the window: overflow.go's last
+// line is far wider than that.
+test.describe('split view', () => {
+    const LONG = 'A line much wider than a split panel';
+
+    test('long lines scroll inside the Review panel, or wrap in it', async ({ page }) => {
+        await openReview(
+            page,
+            { owner: 'acme', repo: 'gadgets', number: 7 },
+            'Fix gadget overflow'
+        );
+        // Dock overflow.go's diff as a tab, then split: the docked diff on the
+        // left, the Review tab on the right.
+        await page.getByTitle('Open in tab').click();
+        await page.getByTitle('Split view vertically').click();
+        await expect(page.getByTitle('Close split view')).toBeVisible();
+
+        const section = page.locator('.diff-section');
+        const row = section.locator('.hover-line').filter({ hasText: LONG });
+        await expect(row).toBeVisible();
+        const sectionBox = (await section.boundingBox())!;
+        const viewport = page.viewportSize()!;
+        expect(sectionBox.x).toBeGreaterThan(viewport.width / 3);
+
+        // Unwrapped, the diff scrolls sideways within the panel: the panel
+        // shows its left part, and scrolling brings the line's end into view.
+        const scroller = section.getByTestId('diff-scroller');
+        const scrollerBox = (await scroller.boundingBox())!;
+        expect(scrollerBox.x + scrollerBox.width).toBeLessThanOrEqual(
+            sectionBox.x + sectionBox.width + 1
+        );
+        const widths = await scroller.evaluate(el => [el.scrollWidth, el.clientWidth]);
+        expect(widths[0]).toBeGreaterThan(widths[1]);
+        await scroller.evaluate(el => {
+            el.scrollLeft = el.scrollWidth;
+        });
+        await expect
+            .poll(async () => {
+                const text = row.getByText(LONG, { exact: false }).last();
+                const box = (await text.boundingBox())!;
+                return box.x + box.width <= sectionBox.x + sectionBox.width + 1;
+            })
+            .toBe(true);
+
+        // Wrapped, the line breaks at the panel's edge instead.
+        await page.getByRole('button', { name: '↩ Wrap' }).click();
+        await expect(section.getByTestId('diff-scroller')).toHaveCount(0);
+        await expect.poll(async () => (await row.boundingBox())!.height).toBeGreaterThan(40);
+        const wrapped = (await row.boundingBox())!;
+        expect(wrapped.x + wrapped.width).toBeLessThanOrEqual(sectionBox.x + sectionBox.width + 1);
+    });
+});
+
 test.describe('filtered diffs', () => {
     const range = (page: import('@playwright/test').Page) =>
         page.getByRole('combobox', { name: 'Diff range' });

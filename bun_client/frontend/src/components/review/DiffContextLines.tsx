@@ -1,7 +1,7 @@
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import type { ParsedLine } from '../../diff_utils';
 import type { DiffTheme } from './diff_theme';
-import { diffRowPrefixChar, diffRowStyles } from './diff_row_style';
+import { diffRowPrefixChar, diffRowStyles, inheritLineWrapping } from './diff_row_style';
 import { getLanguageFromFilename } from './types';
 
 interface DiffContextLinesProps {
@@ -83,11 +83,13 @@ export default function DiffContextLines({
                                         display: 'inline',
                                         fontSize: 'inherit',
                                         fontFamily: 'inherit',
+                                        ...inheritLineWrapping,
                                     }}
                                     codeTagProps={{
                                         style: {
                                             background: 'transparent',
                                             fontFamily: 'inherit',
+                                            ...inheritLineWrapping,
                                         },
                                     }}
                                     PreTag="span"

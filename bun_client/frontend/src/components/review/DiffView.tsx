@@ -22,7 +22,7 @@ import {
     slugify,
 } from './types';
 import type { DiffTheme } from './diff_theme';
-import { diffRowStyles, diffRowTint } from './diff_row_style';
+import { diffRowStyles, diffRowTint, inheritLineWrapping } from './diff_row_style';
 
 export interface DiffViewProps {
     parsedLines: ParsedLine[];
@@ -45,6 +45,10 @@ export interface DiffViewProps {
     commentBody: string;
     isAddingComment: boolean;
     isMobile: boolean;
+    // The diff sits in a split-view panel, narrower than the page: unwrapped
+    // lines scroll horizontally inside it, as on a phone, rather than spilling
+    // past the panel under its neighbour.
+    contained?: boolean;
     wrapLines: boolean;
     diffTheme: DiffTheme;
     lspData: LspData | null;
@@ -94,6 +98,7 @@ export default function DiffView({
     commentBody,
     isAddingComment,
     isMobile,
+    contained = false,
     wrapLines,
     diffTheme,
     lspData,
@@ -115,6 +120,12 @@ export default function DiffView({
     onSubmitInline,
 }: DiffViewProps) {
     const lines = useMemo(() => sortParsedLinesTestsLast(parsedLines), [parsedLines]);
+
+    // Whether the diff scrolls horizontally inside its own box: always on a
+    // phone, and in a split panel unless lines wrap. Not on a full-width
+    // desktop diff — a scroll container would re-anchor the sticky file and
+    // hunk headers to itself instead of the viewport.
+    const scrollsHorizontally = isMobile || (contained && !wrapLines);
 
     // Pre-compute highlighted lines for each file section
     const highlightedLines = useMemo(() => {
@@ -149,11 +160,13 @@ export default function DiffView({
                             display: 'inline',
                             fontSize: 'inherit',
                             fontFamily: 'inherit',
+                            ...inheritLineWrapping,
                         }}
                         codeTagProps={{
                             style: {
                                 background: 'transparent',
                                 fontFamily: 'inherit',
+                                ...inheritLineWrapping,
                             },
                         }}
                         PreTag="span"
@@ -642,7 +655,7 @@ export default function DiffView({
         // On mobile, unwrapped lines scroll horizontally as a unit (see the
         // max-content wrapper below). The code span must size to its content
         // and never shrink so the row grows wider than the viewport.
-        const mobileScroll = isMobile && !wrapLines;
+        const mobileScroll = scrollsHorizontally && !wrapLines;
 
         // The row's own tint, re-applied behind the annotation badge at the end
         // of the line (see annotationCellForLine). null for context rows, which
@@ -861,14 +874,14 @@ export default function DiffView({
                         />
                     )}
                 </div>
-                {annotationCardForLine(item, isMobile)}
+                {annotationCardForLine(item, scrollsHorizontally)}
                 {isInlineActive && (
                     <InlineCommentForm
                         file={item.file}
                         pos={item.pos}
                         commentBody={commentBody}
                         isAddingComment={isAddingComment}
-                        stickyOnMobile={isMobile}
+                        stickyOnMobile={scrollsHorizontally}
                         onChangeCommentBody={onChangeCommentBody}
                         onCancel={onCancelInline}
                         onSubmit={onSubmitInline}
@@ -902,9 +915,20 @@ export default function DiffView({
     // while `minWidth: 100%` keeps short diffs filling the viewport. The
     // comment editor and annotation cards are pinned back to the left edge
     // (see their sticky styles) so they stay readable however far it scrolls.
-    if (isMobile) {
+    //
+    // A split panel does the same when lines don't wrap. The wrapper is an
+    // inline-size container so those pinned cards are sized to the box they
+    // scroll in (`cqw`), not to the viewport.
+    if (scrollsHorizontally) {
         return (
-            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <div
+                data-testid="diff-scroller"
+                style={{
+                    overflowX: 'auto',
+                    WebkitOverflowScrolling: 'touch',
+                    containerType: 'inline-size',
+                }}
+            >
                 <div
                     style={{
                         display: 'flex',

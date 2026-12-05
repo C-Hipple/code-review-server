@@ -49,7 +49,7 @@ export default function AnnotationCard({
                     ? {
                           position: 'sticky',
                           left: 0,
-                          maxWidth: 'calc(100vw - 48px)',
+                          maxWidth: 'calc(100cqw - 48px)',
                       }
                     : {}),
                 border: '1px solid var(--border)',

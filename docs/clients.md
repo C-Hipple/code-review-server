@@ -55,6 +55,14 @@ several modules; `crs-client.el` is the entry point that loads them all
                       :files ("*.el")))
 ```
 
+#### Dependencies
+
+The client needs [`markdown-mode`](https://github.com/jrblevin/markdown-mode) and
+[`mermaid-mode`](https://github.com/abrochard/mermaid-mode), both on MELPA, and
+draws the [change diagram](ai_features.md#change-diagram) with `mmdc`, the Mermaid
+CLI (`npm install -g @mermaid-js/mermaid-cli`), which it runs as mermaid-mode
+does: point `mermaid-mmdc-location` at it when it isn't on your `PATH`.
+
 #### Language server support in reviews
 
 Hover, go to definition and find references inside a review buffer come from
@@ -207,14 +215,24 @@ data) and `crs-server-subscribed-hook` are there for your own code too.
 
 The [change diagram](ai_features.md#change-diagram) has a command of its own:
 `M` in a review buffer, or on a PR's line in the reviews buffer, runs
-`crs-show-change-diagram`, which shows the diagram's raw Mermaid source in a
-buffer of its own — in [`mermaid-mode`](https://github.com/abrochard/mermaid-mode)
-when it is installed, so `C-c C-b` renders it with `mmdc` and `C-c C-o` opens it
-in the Mermaid live editor. Called with `M-x` anywhere else, it asks for the PR as
-a URL or `owner/repo#number`. The same `r`, `R` and `q` apply, and the header line
-says whether the diagram still describes the PR.
+`crs-show-change-diagram`, which draws the diagram in a buffer of its own. It is
+drawn by [`mmdc`](https://github.com/mermaid-js/mermaid-cli), the Mermaid CLI, as
+[`mermaid-mode`](https://github.com/abrochard/mermaid-mode) runs it
+(`mermaid-mmdc-location`, `mermaid-flags`), but in the background: until the image
+is ready the buffer keeps what it shows — the previous diagram, or a line saying it
+is loading — and the image then replaces that in one step, so the raw source never
+flashes up first, and a refresh that changes nothing redraws nothing. The image is
+fitted to the window, in mermaid's dark theme on a dark frame
+(`crs-diagram-match-theme`); `i +` / `i -` zoom it, and `j` / `k` (or `C-n` /
+`C-p`), `h` / `l` and the arrows scroll it. The buffer's text is the diagram's
+Mermaid source, in `mermaid-mode`, so `C-c C-o` opens it in the Mermaid live
+editor, and `s` shows the source in place of the image, and back. In a terminal
+frame, or when `mmdc` is missing or fails, the buffer shows the source, under
+`mmdc`'s error when there is one, and `r` tries again. Called with `M-x` anywhere
+else, it asks for the PR as a URL or `owner/repo#number`. The same `r`, `R` and
+`q` apply, and the header line says whether the diagram still describes the PR.
 
-![The change diagram's Mermaid source beside an Emacs review](img/emacs-change-diagram.png)
+![The change diagram drawn beside an Emacs review](img/emacs-change-diagram.png)
 
 #### Review chat
 

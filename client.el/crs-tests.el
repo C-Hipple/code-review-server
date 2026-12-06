@@ -42,7 +42,9 @@
                 crs-get-plugin-output crs-rerun-plugin crs-run-on-demand-plugin
                 crs-get-ai-output crs-run-ai-feature crs-ai-refresh crs-ai-rerun
                 crs-ai-list-features crs-quit-ai-output
-                crs-show-change-diagram
+                crs-show-change-diagram crs-diagram-toggle-source crs-diagram-refresh
+                crs-diagram-next-line crs-diagram-previous-line
+                crs-diagram-forward-hscroll crs-diagram-backward-hscroll
                 crs-chat crs-chat-send crs-chat-stop crs-chat-new crs-chat-switch
                 crs-chat-select-model crs-chat-select-agent crs-chat-fork
                 crs-chat-refresh crs-chat-delete crs-chat-quit
@@ -84,7 +86,11 @@
                 crs--insert-ai-output crs--ai-should-run-p crs--ai-pending-p
                 crs--ai-buffer-name crs--ai-choose-feature
                 crs--ai-report-features crs--ai-feature-buffer
-                crs--insert-diagram crs--diagram-source crs--diagram-open
+                crs--ai-render-report
+                crs--diagram-show crs--diagram-content crs--diagram-display
+                crs--diagram-render crs--diagram-mmdc-args crs--diagram-theme-args
+                crs--diagram-mmdc-error crs--diagram-header crs--diagram-source
+                crs--diagram-open
                 crs--diagram-buffer-name crs--parse-pr-ref crs--diagram-read-pr
                 crs--chat-buffer-name crs--chat-transcript crs--chat-render
                 crs--chat-replace-transcript crs--chat-shift-undo crs--chat-fetch
@@ -107,8 +113,12 @@
                  crs--plugin-refreshing crs--plugin-runs-requested
                  crs-server-notification-functions crs-server-subscribed-hook
                  crs-ai-features crs--ai-owner crs--ai-feature crs--ai-output
-                 crs--ai-insert-function
+                 crs--ai-render-function
                  crs-change-diagram-feature-id
+                 crs-diagram-match-theme crs-diagram-render-timeout
+                 crs--diagram-renders crs--diagram-directory crs--diagram-last-outputs
+                 crs--diagram-shown crs--diagram-show-source crs--diagram-image-plist
+                 crs--diagram-saved-view crs--diagram-refit-timer
                  crs-diff-filters crs--buffer-diff-filter crs--buffer-full-diff
                  crs--buffer-filtered-diff
                  crs-chat-window-height crs-chat-model crs-chat-agent
@@ -861,14 +871,97 @@ the functions scheduled: nothing should poll, so a test expects none."
       (setf (alist-get (pop overrides) output) (pop overrides)))
     output))
 
+(defvar crs-test--images nil
+  "Whether the frame the diagram tests run in shows images.")
+
+(defmacro crs-test--fresh-diagrams (&rest body)
+  "Run BODY with no diagram drawn or remembered yet.
+The frame shows images when `crs-test--images' says so, wherever the
+tests run."
+  (declare (indent 0))
+  `(let ((crs--diagram-renders (make-hash-table :test 'equal))
+         (crs--diagram-last-outputs (make-hash-table :test 'equal))
+         (crs--diagram-directory nil))
+     (cl-letf (((symbol-function 'crs--diagram-images-p)
+                (lambda (_window) crs-test--images)))
+       ,@body)))
+
 (defmacro crs-test--in-diagram-buffer (&rest body)
   "Run BODY in a fresh change-diagram buffer for acme/widgets #42, then kill it."
   (declare (indent 0))
-  `(let ((buffer (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
-                   (crs--diagram-open "acme" "widgets" 42))))
-     (unwind-protect
-         (with-current-buffer buffer ,@body)
-       (kill-buffer buffer))))
+  `(crs-test--fresh-diagrams
+     (let ((buffer (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+                     (crs--diagram-open "acme" "widgets" 42))))
+       (unwind-protect
+           (with-current-buffer buffer ,@body)
+         (kill-buffer buffer)))))
+
+(defconst crs-test--fake-mmdc
+  "#!/bin/sh
+# A stand-in for mmdc: logs its arguments, fails on a source saying BROKEN,
+# and otherwise writes an image to the -o file.
+echo \"$@\" >> \"$0.calls\"
+while [ $# -gt 0 ]; do
+  case \"$1\" in
+    -i) in=$2; shift 2 ;;
+    -o) out=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if grep -q BROKEN \"$in\"; then
+  echo 'Generating single mermaid chart'
+  echo 'Error: Parse error on line 2:' >&2
+  echo \"Expecting 'SEMI', got 'BROKEN'\" >&2
+  echo 'Parser.parseError (file:///mermaid.mjs:1:2)' >&2
+  echo '    at render (file:///index.js:3:4)' >&2
+  exit 1
+fi
+printf 'PNG' > \"$out\"
+"
+  "A shell script standing in for mmdc.")
+
+(defmacro crs-test--with-fake-mmdc (&rest body)
+  "Run BODY where images show and mmdc is `crs-test--fake-mmdc'.
+Binds `mmdc-calls', a function returning each call's arguments so far.
+`create-image' builds the spec without looking at the file, as there is
+no display to show it."
+  (declare (indent 0))
+  `(crs-test--fresh-diagrams
+     (let* ((crs-test--images t)
+            (dir (make-temp-file "crs-test-diagrams-" t))
+            (mermaid-tmp-dir (file-name-as-directory dir))
+            (mermaid-mmdc-location (expand-file-name "mmdc" dir))
+            (mermaid-flags "")
+            (crs-diagram-match-theme nil)
+            (mmdc-calls (lambda ()
+                          (let ((log (concat mermaid-mmdc-location ".calls")))
+                            (and (file-exists-p log)
+                                 (with-temp-buffer
+                                   (insert-file-contents log)
+                                   (split-string (buffer-string) "\n" t)))))))
+       (with-temp-file mermaid-mmdc-location (insert crs-test--fake-mmdc))
+       (set-file-modes mermaid-mmdc-location #o755)
+       (unwind-protect
+           (cl-letf (((symbol-function 'create-image)
+                      (lambda (file type _data-p &rest props)
+                        `(image :type ,type :file ,file ,@props))))
+             ,@body)
+         (delete-directory dir t)))))
+
+(defun crs-test--await-renders ()
+  "Wait, up to ten seconds, for the renders mmdc is drawing to land."
+  (let ((deadline (+ (float-time) 10)))
+    (while (and (< (float-time) deadline)
+                (let ((running nil))
+                  (maphash (lambda (_key render) (when (eq (car render) 'running) (setq running t)))
+                           crs--diagram-renders)
+                  running))
+      (accept-process-output nil 0.05))))
+
+(defun crs-test--shown-image ()
+  "The file of the image the current diagram buffer shows, or nil."
+  (let ((image (get-text-property (point-min) 'display)))
+    (and (eq (car-safe image) 'image) (plist-get (cdr image) :file))))
 
 (ert-deftest crs-test-parse-pr-ref ()
   "A PR is named by its URL, anywhere on a line, or as owner/repo#number."
@@ -881,31 +974,243 @@ the functions scheduled: nothing should poll, so a test expects none."
   (should-not (crs--parse-pr-ref "see acme/widgets#42 for details"))
   (should-not (crs--parse-pr-ref nil)))
 
-(ert-deftest crs-test-diagram-shows-the-raw-mermaid ()
-  "The diagram buffer holds the report's Mermaid source and nothing else."
-  (crs-test--with-fake-rpc
-      `(("RPCHandler.GetAIOutput"
-         . ((output . ((change-diagram . ,(crs-test--diagram-output)))))))
-    (crs-show-change-diagram "acme" "widgets" 42)
-    (let ((buffer (get-buffer (crs--diagram-buffer-name "acme" "widgets" 42))))
+(ert-deftest crs-test-diagram-draws-the-image ()
+  "The diagram buffer shows the drawn diagram over its source, never the source first."
+  (crs-test--with-fake-mmdc
+    (crs-test--with-fake-rpc
+        `(("RPCHandler.GetAIOutput"
+           . ((output . ((change-diagram . ,(crs-test--diagram-output)))))))
+      (crs-show-change-diagram "acme" "widgets" 42)
+      (let ((buffer (get-buffer (crs--diagram-buffer-name "acme" "widgets" 42))))
+        (unwind-protect
+            (with-current-buffer buffer
+              ;; A current diagram needs no run.
+              (should (equal (mapcar #'car calls) '("RPCHandler.GetAIOutput")))
+              (should-not timers)
+              ;; While mmdc draws, the buffer says the diagram is loading.
+              (should (equal (buffer-string) "%% Loading the change diagram...\n"))
+              (should (string-match-p "Rendering the diagram" header-line-format))
+              (crs-test--await-renders)
+              ;; Then the image, whose text is the source.
+              (let ((file (crs-test--shown-image)))
+                (should (string-match-p "\\.png\\'" file))
+                (should (file-exists-p file))
+                (should (equal (file-name-directory file)
+                               (file-name-as-directory crs--diagram-directory))))
+              (should (equal (buffer-string) (concat crs-test--diagram-source "\n")))
+              (should (eq (get-text-property (point-min) 'keymap) crs-diagram-image-map))
+              (should (derived-mode-p 'mermaid-mode))
+              (should buffer-read-only)
+              (should (string-match-p "Status: success" header-line-format))
+              (should (string-match-p "s shows the source" header-line-format))
+              ;; As image-mode shows an image.
+              (should-not cursor-type)
+              (should truncate-lines)
+              (should (eq hl-line-range-function #'ignore))
+              ;; mmdc ran once, as mermaid-mode runs it, with the config.
+              (let ((call (funcall mmdc-calls)))
+                (should (= (length call) 1))
+                (should (string-match-p "\\`-c .*/mermaid-config\\.json -i .*\\.mmd -o .*\\.png\\'"
+                                        (car call)))))
+          (kill-buffer buffer))))))
+
+(ert-deftest crs-test-diagram-keeps-what-it-shows ()
+  "A redraw changes nothing until there is something new, then swaps it in whole."
+  (crs-test--with-fake-mmdc
+    (let ((first (crs-test--diagram-output))
+          (second (crs-test--diagram-output
+                   'report `((mermaid . ,(concat crs-test--diagram-source
+                                                 "\n    greet --> out[\"out\"]")))))
+          (old nil))
+      (crs-test--in-diagram-buffer
+        (crs--ai-render buffer first)
+        (crs-test--await-renders)
+        (setq old (crs-test--shown-image))
+        (should old)
+        ;; The same output again leaves the buffer alone.
+        (let ((tick (buffer-modified-tick)))
+          (crs--ai-render buffer first)
+          (should (= tick (buffer-modified-tick))))
+        ;; A new diagram: the old one stays until mmdc has drawn it.
+        (crs--ai-render buffer second)
+        (should (equal (crs-test--shown-image) old))
+        (should (string-match-p "Rendering the new diagram" header-line-format))
+        (crs-test--await-renders)
+        (should-not (equal (crs-test--shown-image) old))
+        (should (string-match-p "greet --> out" (buffer-string)))
+        (should (string-match-p "s shows the source" header-line-format))
+        ;; Back to the first: drawn already, so it shows at once.
+        (crs--ai-render buffer first)
+        (should (equal (crs-test--shown-image) old))
+        (should (= (length (funcall mmdc-calls)) 2))))))
+
+(ert-deftest crs-test-diagram-keeps-a-zoomed-image ()
+  "An image the reader zoomed isn't fitted to the window again."
+  (crs-test--with-fake-mmdc
+    (let ((width 500))
+      (cl-letf (((symbol-function 'crs--diagram-fit-width) (lambda (_window) width)))
+        (crs-test--in-diagram-buffer
+          (crs--ai-render buffer (crs-test--diagram-output))
+          (crs-test--await-renders)
+          (should (= (plist-get (cdr (get-text-property (point-min) 'display)) :max-width) 500))
+          ;; A wider window: fitted again.
+          (setq width 900)
+          (crs--diagram-refit buffer)
+          (should (= (plist-get (cdr (get-text-property (point-min) 'display)) :max-width) 900))
+          ;; Zoomed, as `image--change-size' does it: left alone.
+          (let ((image (get-text-property (point-min) 'display)))
+            (setcdr image (list :type 'png :file (plist-get (cdr image) :file) :scale 1.5)))
+          (setq width 400)
+          (let ((tick (buffer-modified-tick)))
+            (crs--diagram-refit buffer)
+            (crs--ai-render buffer (crs-test--diagram-output))
+            (should (= tick (buffer-modified-tick))))
+          (should (equal (plist-get (cdr (get-text-property (point-min) 'display)) :scale) 1.5)))))))
+
+(ert-deftest crs-test-diagram-toggles-the-source ()
+  "`s' shows the source as text, then the image again."
+  (crs-test--with-fake-mmdc
+    (crs-test--in-diagram-buffer
+      (setq-local truncate-lines nil)
+      (crs--ai-render buffer (crs-test--diagram-output))
+      (crs-test--await-renders)
+      (should truncate-lines)
+      (crs-diagram-toggle-source)
+      (should-not (get-text-property (point-min) 'display))
+      (should (equal (buffer-string) (concat crs-test--diagram-source "\n")))
+      (should (string-match-p "s shows the diagram" header-line-format))
+      ;; The image's settings are taken back.
+      (should-not truncate-lines)
+      (should (local-variable-p 'truncate-lines))
+      (should-not (local-variable-p 'hl-line-range-function))
+      (crs-diagram-toggle-source)
+      (should (crs-test--shown-image))
+      (should (= (length (funcall mmdc-calls)) 1))))
+  (crs-test--in-diagram-buffer
+    (crs--ai-render buffer (crs-test--diagram-output 'status "not-run" 'report nil))
+    (should-error (crs-diagram-toggle-source) :type 'user-error)))
+
+(ert-deftest crs-test-diagram-when-mmdc-fails ()
+  "mmdc's error goes above the source; r tries again."
+  (crs-test--with-fake-mmdc
+    (let ((broken (crs-test--diagram-output
+                   'report `((mermaid . ,(concat crs-test--diagram-source "\n    BROKEN"))))))
+      (crs-test--with-fake-rpc
+          `(("RPCHandler.GetAIOutput" . ((output . ((change-diagram . ,broken))))))
+        (crs-test--in-diagram-buffer
+          (crs--ai-render buffer broken)
+          (crs-test--await-renders)
+          (should-not (crs-test--shown-image))
+          (should (string-prefix-p
+                   (concat "%% mmdc could not draw the diagram:\n%%\n"
+                           "%% Error: Parse error on line 2:\n%% Expecting 'SEMI', got 'BROKEN'\n\n"
+                           "flowchart TD\n")
+                   (buffer-string)))
+          (should (string-match-p "mmdc could not draw the diagram" header-line-format))
+          (should cursor-type)
+          ;; Not tried again for each redraw...
+          (crs--ai-render buffer broken)
+          (should (= (length (funcall mmdc-calls)) 1))
+          ;; ...but on r.
+          (crs-diagram-refresh)
+          (crs-test--await-renders)
+          (should (= (length (funcall mmdc-calls)) 2)))))))
+
+(ert-deftest crs-test-diagram-without-mmdc ()
+  "Without mmdc the buffer shows the source, and how to get mmdc."
+  (crs-test--with-fake-mmdc
+    (let ((mermaid-mmdc-location (expand-file-name "no-such-mmdc" mermaid-tmp-dir)))
+      (crs-test--in-diagram-buffer
+        (crs--ai-render buffer (crs-test--diagram-output))
+        (should (string-match-p "\\`%% mmdc could not draw the diagram:\n%%\n%% Could not run .*no-such-mmdc"
+                                (buffer-string)))
+        (should (string-match-p "npm install -g @mermaid-js/mermaid-cli" (buffer-string)))
+        (should (string-suffix-p (concat crs-test--diagram-source "\n") (buffer-string)))))))
+
+(ert-deftest crs-test-diagram-shows-the-source-without-images ()
+  "A frame that can't show images gets the diagram's source."
+  (crs-test--fresh-diagrams
+    (crs-test--with-fake-rpc
+        `(("RPCHandler.GetAIOutput"
+           . ((output . ((change-diagram . ,(crs-test--diagram-output)))))))
+      (crs-show-change-diagram "acme" "widgets" 42)
+      (let ((buffer (get-buffer (crs--diagram-buffer-name "acme" "widgets" 42))))
+        (unwind-protect
+            (progn
+              (should (equal (json-encode (cdar calls))
+                             "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,\"Feature\":\"change-diagram\"}]"))
+              (with-current-buffer buffer
+                (should (equal (buffer-string) (concat crs-test--diagram-source "\n")))
+                (should buffer-read-only)
+                (should crs-diagram-view-mode)
+                (should (derived-mode-p 'mermaid-mode))
+                (should (string-match-p "Change diagram: acme/widgets #42" header-line-format))
+                (should (string-match-p "Status: success" header-line-format))
+                (should (string-match-p "can't show images" header-line-format))
+                (should-not (string-match-p "changed since" header-line-format))))
+          (kill-buffer buffer))))))
+
+(ert-deftest crs-test-diagram-reopens-on-the-last-diagram ()
+  "Reopening a PR's diagram shows the last one at once, before the fetch."
+  (crs-test--with-fake-mmdc
+    (let ((buffer (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+                    (crs--diagram-open "acme" "widgets" 42))))
+      (crs--ai-render buffer (crs-test--diagram-output))
+      (crs-test--await-renders)
+      (kill-buffer buffer))
+    (let ((buffer (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+                    (crs--diagram-open "acme" "widgets" 42))))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (crs-test--shown-image))
+            (should (string-match-p "Status: success" header-line-format)))
+        (kill-buffer buffer)))))
+
+(ert-deftest crs-test-diagram-mmdc-args ()
+  "mmdc draws with `mermaid-flags', the config unless they give one, and the frame's colors."
+  (should (equal (crs--diagram-theme-args nil t "#102030") '("-t" "dark" "-b" "#102030")))
+  (should (equal (crs--diagram-theme-args nil nil nil) '("-t" "default")))
+  (should (equal (crs--diagram-theme-args '("-t" "forest") t "#000000") '("-b" "#000000")))
+  (should (equal (crs--diagram-theme-args '("--backgroundColor=red") t nil) '("-t" "dark")))
+  ;; A graphical frame shows any color as given; a terminal, white at least.
+  (should (equal (crs--diagram-hex-color "white" nil) "#ffffff"))
+  (should-not (crs--diagram-hex-color nil nil))
+  (crs-test--fresh-diagrams
+    (let* ((dir (make-temp-file "crs-test-diagrams-" t))
+           (mermaid-tmp-dir (file-name-as-directory dir))
+           (crs-diagram-match-theme nil))
       (unwind-protect
           (progn
-            ;; A current diagram needs no run.
-            (should (equal (mapcar #'car calls) '("RPCHandler.GetAIOutput")))
-            (should (equal (json-encode (cdar calls))
-                           "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,\"Feature\":\"change-diagram\"}]"))
-            (should-not timers)
-            (with-current-buffer buffer
-              (should (equal (buffer-string) (concat crs-test--diagram-source "\n")))
-              (should buffer-read-only)
-              (should crs-diagram-view-mode)
-              (if (fboundp 'mermaid-mode)
-                  (should (derived-mode-p 'mermaid-mode))
-                (should (eq major-mode 'fundamental-mode)))
-              (should (string-match-p "Change diagram: acme/widgets #42" header-line-format))
-              (should (string-match-p "Status: success" header-line-format))
-              (should-not (string-match-p "changed since" header-line-format))))
-        (kill-buffer buffer)))))
+            (let ((mermaid-flags "-s 2  -q"))
+              (should (equal (crs--diagram-mmdc-args (selected-frame))
+                             (list "-s" "2" "-q" "-c" (crs--diagram-config-file))))
+              (should (string-match-p "\"useMaxWidth\": false"
+                                      (with-temp-buffer
+                                        (insert-file-contents (crs--diagram-config-file))
+                                        (buffer-string)))))
+            ;; A config of the reader's own wins; -C is a CSS file.
+            (let ((mermaid-flags "-c mine.json"))
+              (should (equal (crs--diagram-mmdc-args (selected-frame)) '("-c" "mine.json"))))
+            (let ((mermaid-flags "-C style.css"))
+              (should (member "mermaid-config.json"
+                              (mapcar #'file-name-nondirectory
+                                      (crs--diagram-mmdc-args (selected-frame))))))
+            ;; Another drawing of the same source is another image.
+            (should-not (equal (crs--diagram-render-key "flowchart TD" '("-t" "dark"))
+                               (crs--diagram-render-key "flowchart TD" '("-t" "default")))))
+        (delete-directory dir t)))))
+
+(ert-deftest crs-test-diagram-mmdc-error ()
+  "mmdc's error is kept without its progress line and stack trace."
+  (should (equal (crs--diagram-mmdc-error
+                  (concat "Generating single mermaid chart\n\nError: Parse error on line 2:\n"
+                          "...wchart TD  a[x] -->> b(\n----------------------^\n"
+                          "Expecting 'AMP', got 'TAGEND'\n"
+                          "Parser.parseError (https://mermaid-cli-intercept.invalid/chunk.mjs:1636:21)\n"
+                          "    at #evaluate (file:///puppeteer/ExecutionContext.js:416:19)\n"))
+                 (concat "Error: Parse error on line 2:\n...wchart TD  a[x] -->> b(\n"
+                         "----------------------^\nExpecting 'AMP', got 'TAGEND'")))
+  (should (equal (crs--diagram-mmdc-error "\n") "mmdc failed without saying why.")))
 
 (ert-deftest crs-test-diagram-runs-when-never-drawn ()
   "A PR with no diagram yet asks for a run; the buffer stays Mermaid."
@@ -927,6 +1232,41 @@ the functions scheduled: nothing should poll, so a test expects none."
         (should (string-match-p "\\`%% Drawing the diagram" (buffer-string)))
         (should (string-match-p "Status: pending" header-line-format))))))
 
+(ert-deftest crs-test-diagram-never-drawn-shows-no-flash ()
+  "Opening a PR never drawn goes from loading to drawing, never by \"not drawn\"."
+  (let ((none '((body_type . "markdown") (body_content . "")))
+        (shown '()))
+    (crs-test--with-fake-rpc
+        `(("RPCHandler.GetAIOutput"
+           . ((output . ((change-diagram
+                          . ,(crs-test--diagram-output 'status "not-run" 'report nil
+                                                       'updated_at "" 'body none))))))
+          ("RPCHandler.RunAIFeature"
+           . ((okay . t) (outcome . "started")
+              (output . ,(crs-test--diagram-output 'status "pending" 'report nil
+                                                   'updated_at "" 'body none)))))
+      (crs-test--in-diagram-buffer
+        (advice-add 'crs--diagram-display :before
+                    (lambda (content) (push content shown)) '((name . crs-test-spy)))
+        (unwind-protect
+            (crs--ai-fetch buffer t)
+          (advice-remove 'crs--diagram-display 'crs-test-spy))
+        (should (equal (reverse shown)
+                       '((text "Drawing the diagram... this buffer refreshes when it lands."))))))))
+
+(ert-deftest crs-test-ai-run-that-fails-shows-what-it-held ()
+  "When the run a fetch asked for fails, the buffer shows what the fetch read."
+  (crs-test--with-fake-rpc
+      `(("RPCHandler.GetAIOutput"
+         . ((output . ((change-diagram
+                        . ,(crs-test--diagram-output 'status "not-run" 'report nil))))))
+        ("RPCHandler.RunAIFeature" . ((error . "no model configured"))))
+    (crs-test--in-diagram-buffer
+      (cl-letf (((symbol-function 'message) #'ignore))
+        (crs--ai-fetch buffer t))
+      (should (string-match-p "\\`%% No diagram for this PR yet" (buffer-string)))
+      (should (string-match-p "Status: not-run" header-line-format)))))
+
 (ert-deftest crs-test-diagram-rerun-forces ()
   "Re-running from the diagram buffer forces a fresh run of the diagram."
   (crs-test--with-fake-rpc
@@ -944,39 +1284,38 @@ the functions scheduled: nothing should poll, so a test expects none."
 (ert-deftest crs-test-diagram-without-a-diagram ()
   "Why there is no diagram is a Mermaid comment; staleness is in the header."
   (crs-test--in-diagram-buffer
-    (let ((inhibit-read-only t))
-      (erase-buffer)
-      (crs--insert-diagram
-       (crs-test--diagram-output
-        'status "error" 'report nil
-        'body '((body_content . "**Change diagram failed.**\n\nresponse contained no Mermaid diagram"))))
-      (should (equal (buffer-string)
-                     "%% **Change diagram failed.**\n%%\n%% response contained no Mermaid diagram\n"))
-      (erase-buffer)
-      (crs--insert-diagram (crs-test--diagram-output 'status "not-run" 'report nil))
-      (should (string-match-p "\\`%% No diagram for this PR yet" (buffer-string)))
-      (erase-buffer)
-      (crs--insert-diagram (crs-test--diagram-output 'stale t 'updated_at "100%"))
-      (should (string-match-p "R re-runs" header-line-format))
-      ;; A `%' in the header line is literal text, not a mode-line construct.
-      (should (string-match-p "Updated 100%%" header-line-format)))))
+    (crs--ai-render
+     buffer
+     (crs-test--diagram-output
+      'status "error" 'report nil
+      'body '((body_content . "**Change diagram failed.**\n\nresponse contained no Mermaid diagram"))))
+    (should (equal (buffer-string)
+                   "%% **Change diagram failed.**\n%%\n%% response contained no Mermaid diagram\n"))
+    (crs--ai-render buffer (crs-test--diagram-output 'status "not-run" 'report nil))
+    (should (string-match-p "\\`%% No diagram for this PR yet" (buffer-string)))
+    (crs--ai-render buffer (crs-test--diagram-output 'stale t 'updated_at "100%"))
+    (should (string-match-p "R re-runs" header-line-format))
+    ;; A `%' in the header line is literal text, not a mode-line construct.
+    (should (string-match-p "Updated 100%%" header-line-format))))
 
 (ert-deftest crs-test-diagram-from-the-ai-chooser ()
   "Choosing the change diagram from `crs-get-ai-output' opens its mermaid buffer."
   (let ((crs-ai-features (list `((id . ,crs-change-diagram-feature-id)
                                  (name . "Change diagram") (enabled . t)))))
-    (crs-test--with-fake-rpc
-        `(("RPCHandler.GetAIOutput"
-           . ((output . ((change-diagram . ,(crs-test--diagram-output)))))))
-      (with-temp-buffer
-        (rename-buffer (crs--review-buffer-name "acme" "widgets" 42) t)
-        (crs-get-ai-output))
-      (let ((buffer (get-buffer (crs--diagram-buffer-name "acme" "widgets" 42))))
-        (unwind-protect
-            (with-current-buffer buffer
-              (should crs-diagram-view-mode)
-              (should (equal (buffer-string) (concat crs-test--diagram-source "\n"))))
-          (kill-buffer buffer))))))
+    (crs-test--fresh-diagrams
+      (crs-test--with-fake-rpc
+          `(("RPCHandler.GetAIOutput"
+             . ((output . ((change-diagram . ,(crs-test--diagram-output)))))))
+        (with-temp-buffer
+          (rename-buffer (crs--review-buffer-name "acme" "widgets" 42) t)
+          (crs-get-ai-output))
+        (let ((buffer (get-buffer (crs--diagram-buffer-name "acme" "widgets" 42))))
+          (unwind-protect
+              (with-current-buffer buffer
+                (should crs-diagram-view-mode)
+                (should (eq crs--ai-render-function #'crs--diagram-show))
+                (should (equal crs--ai-output (crs-test--diagram-output))))
+            (kill-buffer buffer)))))))
 
 (ert-deftest crs-test-diagram-read-pr ()
   "The PR comes from the buffer, else the line at point."
@@ -994,9 +1333,15 @@ the functions scheduled: nothing should poll, so a test expects none."
   "The diagram is reachable from the review and list buffers, and navigable."
   (should (eq (lookup-key my-code-review-mode-map (kbd "M")) #'crs-show-change-diagram))
   (should (eq (lookup-key crs-list-mode-map (kbd "M")) #'crs-show-change-diagram))
-  (should (eq (lookup-key crs-diagram-view-mode-map (kbd "r")) #'crs-ai-refresh))
+  (should (eq (lookup-key crs-diagram-view-mode-map (kbd "s")) #'crs-diagram-toggle-source))
+  (should (eq (lookup-key crs-diagram-view-mode-map (kbd "r")) #'crs-diagram-refresh))
   (should (eq (lookup-key crs-diagram-view-mode-map (kbd "R")) #'crs-ai-rerun))
-  (should (eq (lookup-key crs-diagram-view-mode-map (kbd "q")) #'crs-quit-ai-output)))
+  (should (eq (lookup-key crs-diagram-view-mode-map (kbd "q")) #'crs-quit-ai-output))
+  ;; On the image, moving scrolls it, and the image's own keys still zoom.
+  (should (eq (lookup-key crs-diagram-image-map (kbd "j")) #'crs-diagram-next-line))
+  (should (eq (lookup-key crs-diagram-image-map (kbd "C-p")) #'crs-diagram-previous-line))
+  (should (eq (lookup-key crs-diagram-image-map (kbd "<right>")) #'crs-diagram-forward-hscroll))
+  (should (eq (lookup-key crs-diagram-image-map (kbd "i +")) #'image-increase-size)))
 
 (ert-deftest crs-test-diagram-redraws-when-the-run-lands ()
   "The diagram buffer redraws when the server announces the diagram's run."

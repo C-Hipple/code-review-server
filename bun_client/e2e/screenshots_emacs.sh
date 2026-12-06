@@ -1,8 +1,8 @@
 #!/bin/sh
 # Takes the Emacs client screenshots in docs/img (see screenshots.el): a
 # graphical Emacs under Xvfb, talking to the fake backend over the demo
-# fixtures. Needs emacs, markdown-mode, git-delta (`delta`), xvfb-run, ImageMagick's `import`,
-# the DejaVu fonts and bun.
+# fixtures. Needs emacs, markdown-mode, mermaid-mode, mmdc (the Mermaid CLI), git-delta (`delta`),
+# xvfb-run, ImageMagick's `import`, the DejaVu fonts and bun.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)

@@ -22,8 +22,8 @@
 ;; The features the server applies itself — file-ordering orders the diff,
 ;; review-ease tags the PR in the review list — have no report, and are
 ;; never offered here.  The change diagram is offered, but opens in the
-;; mermaid-mode buffer of crs-diagram.el, which renders through the same
-;; functions via `crs--ai-insert-function'.
+;; mermaid-mode buffer of crs-diagram.el, which is fetched and run through
+;; the same functions and draws the diagram via `crs--ai-render-function'.
 
 ;;; Code:
 
@@ -96,16 +96,20 @@ describes it, and no run is already in flight."
                           (replace-regexp-in-string
                            "\n" "\n  " (or (cdr (assq 'content annotation)) "")))))))))
 
+(defun crs--ai-render-report (output)
+  "Show OUTPUT as a report in this buffer, keeping point where the reader left it."
+  (let ((inhibit-read-only t)
+        (pos (point)))
+    (erase-buffer)
+    (crs--insert-ai-output output)
+    (goto-char (min pos (point-max)))))
+
 (defun crs--ai-render (buffer output)
-  "Render OUTPUT into BUFFER, keeping point where the reader left it.
-BUFFER's `crs--ai-insert-function' inserts it, by default as a report."
+  "Show OUTPUT in BUFFER, through BUFFER's `crs--ai-render-function'.
+By default as a report."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (let ((inhibit-read-only t)
-            (pos (point)))
-        (erase-buffer)
-        (funcall (or crs--ai-insert-function #'crs--insert-ai-output) output)
-        (goto-char (min pos (point-max))))
+      (funcall (or crs--ai-render-function #'crs--ai-render-report) output)
       (setq crs--ai-output output))))
 
 (defun crs--ai-args (&optional force)
@@ -140,29 +144,35 @@ With RUN-IF-NEEDED, start a run when there is no current result."
               (err (message "Could not load the AI report: %s" err))
               ((null output) (message "The server returned no output for %s." feature-id))
               (t
-               (crs--ai-render buffer output)
-               (when (and run-if-needed (crs--ai-should-run-p output))
-                 (crs--ai-run buffer nil)))))))))))
+               (let ((run (and run-if-needed (crs--ai-should-run-p output))))
+                 ;; A feature that never ran is about to, and the run's reply
+                 ;; shows it running: saying first that it never ran would
+                 ;; only flash by.
+                 (if (and run (equal (cdr (assq 'status output)) "not-run"))
+                     (crs--ai-run buffer nil output)
+                   (crs--ai-render buffer output)
+                   (when run
+                     (crs--ai-run buffer nil)))))))))))))
 
-(defun crs--ai-run (buffer force)
+(defun crs--ai-run (buffer force &optional held)
   "Ask the server to run BUFFER's feature for its PR.
 With FORCE, run even when the stored result covers the PR's inputs.  The
-server announces the run landing, and BUFFER reads it then."
+server announces the run landing, and BUFFER reads it then.  HELD is an
+output the caller didn't show, to show should the reply bring none."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (crs--send-request
        "RPCHandler.RunAIFeature"
        (crs--ai-args force)
        (lambda (result)
-         (let ((err (crs--ai-reply-error result))
-               (output (cdr (assq 'output result))))
+         (let* ((err (crs--ai-reply-error result))
+                (output (or (and (not err) (cdr (assq 'output result))) held)))
+           (when output
+             (crs--ai-render buffer output))
            (cond
             (err (message "Could not run the AI feature: %s" err))
-            (t
-             (when output
-               (crs--ai-render buffer output))
-             (unless (eq (cdr (assq 'okay result)) t)
-               (message "%s" (cdr (assq 'message result))))))))))))
+            ((not (eq (cdr (assq 'okay result)) t))
+             (message "%s" (cdr (assq 'message result)))))))))))
 
 (defun crs--ai-buffers (&optional owner repo number feature-id)
   "Live buffers showing an AI feature, or only FEATURE-ID's for OWNER/REPO #NUMBER.

@@ -540,8 +540,9 @@ Automatic = true    # optional: draw each PR's diagram as it arrives
 The server serves the **raw Mermaid source**; each client renders it. The web
 client draws it with the mermaid library in a modal that takes most of the
 screen, the Chrome extension draws it the same way inside the feature's card,
-and Emacs shows the source in a
-[`mermaid-mode`](https://github.com/abrochard/mermaid-mode) buffer.
+and Emacs draws it with `mmdc`, as
+[`mermaid-mode`](https://github.com/abrochard/mermaid-mode) does, in a buffer of
+its own.
 
 The model is sent the PR title, the list of changed files and the diff, cut at
 200 KB as for file-ordering, and asked for a flowchart of about 30 nodes at
@@ -717,10 +718,14 @@ The `report` is `{"rating": "easy" | "medium" | "hard"}`.
   aren't offered; review-ease shows as the headline tag in the reviews buffer.
   The change diagram has a dedicated command, `crs-show-change-diagram` (`M` in
   a review buffer or on a PR in the reviews buffer; with `M-x` elsewhere it asks
-  for a PR URL or `owner/repo#number`). It shows the raw Mermaid source alone in
-  a buffer of its own, in `mermaid-mode` when that is installed — so its
-  `C-c C-b` renders the diagram with `mmdc` — with the status in the header
-  line. The same `r`, `R` and `q` apply.
+  for a PR URL or `owner/repo#number`). It draws the diagram in a buffer of its
+  own with `mmdc`, run in the background as mermaid-mode runs it, the image
+  replacing what the buffer showed only once it is ready, so nothing flashes:
+  fitted to the window, in mermaid's dark theme on a dark frame, with the status
+  in the header line. The buffer's text is the Mermaid source, in `mermaid-mode`,
+  and `s` shows it in place of the image; where there can be no image (a
+  terminal, or `mmdc` missing or failing) the source shows instead. The same
+  `r`, `R` and `q` apply.
 - **Chrome extension.** On a GitHub pull request, the extension's PR view has a
   card per enabled feature with a report, showing its status, **Stale** and
   **Truncated** badges and when it last ran, and expanding to the report's body

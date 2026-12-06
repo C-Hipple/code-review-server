@@ -369,16 +369,60 @@ Nil until fetched.")
   "The feature (an alist from ListAIFeatures) an AI output buffer shows.")
 (defvar-local crs--ai-output nil
   "The last output the AI output buffer rendered, from GetAIOutput.")
-(defvar-local crs--ai-insert-function nil
-  "Function inserting an output into this AI buffer, or nil for a report.
-It takes one argument, the feature's entry of a GetAIOutput reply.  Nil
-means `crs--insert-ai-output'; the change-diagram buffer inserts the
-diagram's Mermaid source instead (crs-diagram.el).")
+(defvar-local crs--ai-render-function nil
+  "Function showing an output in this AI buffer, or nil for a report.
+It is called in the buffer with one argument, the feature's entry of a
+GetAIOutput reply.  Nil means `crs--ai-render-report'; the change-diagram
+buffer draws the diagram instead (`crs--diagram-show').")
 
 (defconst crs-change-diagram-feature-id "change-diagram"
   "ID of the server's change-diagram AI feature.
-Its report is a diagram, which `crs-show-change-diagram' shows in a
-mermaid-mode buffer of its own rather than as a markdown report.")
+Its report is a diagram, which `crs-show-change-diagram' draws in a
+mermaid-mode buffer of its own rather than showing a markdown report.")
+
+;; The change diagram (crs-diagram.el).
+(defcustom crs-diagram-match-theme t
+  "Whether the change diagram is drawn to suit the frame's colors.
+Non-nil draws it in mermaid's dark theme on a dark frame, its default
+theme on a light one, on the frame's background color, so it sits in
+the buffer as text does.  Either is left out when `mermaid-flags' sets
+it (-t, -b).  Nil draws it with `mermaid-flags' alone, as mermaid-mode
+does."
+  :type 'boolean
+  :group 'crs)
+
+(defcustom crs-diagram-render-timeout 60
+  "Seconds mmdc may take to draw a change diagram before it is stopped."
+  :type 'number
+  :group 'crs)
+
+(defvar crs--diagram-renders (make-hash-table :test 'equal)
+  "The diagram images mmdc has drawn or is drawing, by `crs--diagram-render-key'.
+Each value is (running . PROCESS), (done . FILE) or (failed . MESSAGE).
+Kept for the session, so a source is drawn once.")
+
+(defvar crs--diagram-directory nil
+  "The private directory diagram images are drawn into, once made.")
+
+(defvar crs--diagram-last-outputs (make-hash-table :test 'equal)
+  "The change-diagram output last shown for each PR, by \"OWNER/REPO#NUMBER\".
+A PR's diagram buffer opens on it, so the diagram shows at once.")
+
+(defvar-local crs--diagram-shown nil
+  "What the change-diagram buffer shows, as `crs--diagram-content' says it.")
+
+(defvar-local crs--diagram-show-source nil
+  "Non-nil when the change-diagram buffer shows its Mermaid source as text.")
+
+(defvar-local crs--diagram-image-plist nil
+  "The properties the diagram's image was put in the buffer with.
+They change when the reader zooms, rotates or flips the image.")
+
+(defvar-local crs--diagram-saved-view nil
+  "What the image's view settings replaced, to put back for text.")
+
+(defvar-local crs--diagram-refit-timer nil
+  "The timer fitting the diagram to its window again, after it changed.")
 
 ;; The review chat (crs-chat.el).
 (defcustom crs-chat-window-height 0.25

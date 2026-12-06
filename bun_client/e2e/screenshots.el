@@ -13,7 +13,8 @@
 (defvar crs-shot-client (getenv "CRS_SHOT_CLIENT"))
 
 (setq inhibit-startup-screen t)
-(dolist (dir (file-expand-wildcards "/usr/share/emacs/site-lisp/elpa/markdown-mode*"))
+(dolist (dir (append (file-expand-wildcards "/usr/share/emacs/site-lisp/elpa/markdown-mode*")
+                     (file-expand-wildcards "/usr/share/emacs/site-lisp/elpa/mermaid-mode*")))
   (add-to-list 'load-path dir))
 (when (require 'package nil t) (package-initialize))
 (add-to-list 'load-path crs-shot-client)
@@ -183,7 +184,7 @@ CROP, an ImageMagick geometry such as \"1600x400+0+0\", keeps only that part."
              (re-search-forward "^@@ -636")
              (recenter 1)
              (crs-shot "emacs-hunk-expansion")))
-   ;; The change diagram's Mermaid source.
+   ;; The change diagram, drawn by mmdc.
    (cons 0 (lambda ()
              (crs-shot-review-only)
              (crs-show-change-diagram "acme" "code-review-server" 315)))

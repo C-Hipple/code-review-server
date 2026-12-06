@@ -2,7 +2,7 @@
 
 ;; Author: Chris Hipple
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "25.1"))
+;; Package-Requires: ((emacs "25.1") (mermaid-mode "20200320"))
 
 ;; SPDX-License-Identifier: GPL-3.0+
 
@@ -124,9 +124,25 @@
   "q" #'crs-quit-ai-output)
 
 (define-keymap :keymap crs-diagram-view-mode-map
-  "r" #'crs-ai-refresh
+  "s" #'crs-diagram-toggle-source
+  "r" #'crs-diagram-refresh
   "R" #'crs-ai-rerun
   "q" #'crs-quit-ai-output)
+
+;; On the diagram's image, moving scrolls it, as in image-mode.  These are
+;; the image's text-property keys, so they hold in evil's states too, and
+;; only while the image shows: its source, shown with s, moves as text.
+(define-keymap :keymap crs-diagram-image-map
+  "C-n" #'crs-diagram-next-line
+  "<down>" #'crs-diagram-next-line
+  "j" #'crs-diagram-next-line
+  "C-p" #'crs-diagram-previous-line
+  "<up>" #'crs-diagram-previous-line
+  "k" #'crs-diagram-previous-line
+  "<right>" #'crs-diagram-forward-hscroll
+  "l" #'crs-diagram-forward-hscroll
+  "<left>" #'crs-diagram-backward-hscroll
+  "h" #'crs-diagram-backward-hscroll)
 
 ;; The chat buffer is editable below its line, so its keys are all C-c
 ;; ones, chosen to leave markdown-mode's useful ones alone: C-c C-f / C-c
@@ -298,9 +314,11 @@
     "R" #'crs-ai-rerun
     "q" #'crs-quit-ai-output)
   ;; crs-diagram-view-mode: a minor mode, since the diagram buffer's major
-  ;; mode is mermaid-mode.
+  ;; mode is mermaid-mode.  `i' on the image is the image's own prefix
+  ;; (`i +' / `i -' zoom), as on any image.
   (evil-define-minor-mode-key 'normal 'crs-diagram-view-mode
-    "r" #'crs-ai-refresh
+    "s" #'crs-diagram-toggle-source
+    "r" #'crs-diagram-refresh
     "R" #'crs-ai-rerun
     "q" #'crs-quit-ai-output)
   ;; crs-chat-mode: write in insert state, as in a comment buffer; the

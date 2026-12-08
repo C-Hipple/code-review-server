@@ -16,10 +16,14 @@
 // with this package. The llm package supplies the Gemini and OpenRouter
 // clients and the call log (~/.crs/llm_calls.log).
 //
-// Features reach a model through two seams: Provider for one-shot calls and
-// Agent for multi-turn work with tool callbacks. Neither seam names a backend.
-// Gemini, OpenRouter and a command-backed provider — any CLI agent the user
-// names — are peers, chosen per feature in config (config.AIProviderFor).
+// Features reach a model through three seams: Provider for one-shot calls,
+// Agent for multi-turn work with tool callbacks, and Decider for typed
+// questions a decisions API answers with calibrated probabilities (the
+// decisions package; review-ease is the first to ask one). None names a
+// backend. Gemini, OpenRouter and a command-backed provider — any CLI agent the
+// user names — are peers, chosen per feature in config (config.AIProviderFor);
+// the Decider is built from the same choice, for the providers with a
+// decisions API.
 package ai
 
 import (
@@ -164,6 +168,14 @@ type Request struct {
 	// built, its calls fail at stage client-init, so a feature that can answer
 	// without a model degrades instead of failing.
 	Model Provider
+	// Decider is the decisions seam, for a question with a fixed set of
+	// answers. Like Model it is never nil and is built on first use, from the
+	// same provider choice: when that provider has no decisions API (the
+	// command provider, or an API without a driver yet), its calls fail at
+	// stage client-init with an error matching
+	// decisions.ErrUnsupportedProvider, and a feature that can also answer
+	// through Model falls back to it.
+	Decider Decider
 	// Agent is the agentic seam, built on Model. Set only in agent mode.
 	Agent Agent
 	// ReadFile reads a file as of the PR head, for agent tools. Nil when the

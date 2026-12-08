@@ -355,7 +355,9 @@ Automatic = true   # rate each PR as it arrives, so the list shows it
 Opening a PR in a client asks for both whenever what is stored doesn't cover the
 PR's head commit; `Automatic = true` also computes them when a workflow fetches or
 updates a PR. Like any feature, each runs on the provider picked above — through
-OpenRouter, say, with `Provider = "openrouter"` and a `Model`. Results are stored
+OpenRouter, say, with `Provider = "openrouter"` and a `Model`. review-ease asks that
+provider's [decisions API](ai_features.md#decisions) where it has one (on `gemini`,
+`gemini-decision-1`), and its model otherwise. Results are stored
 per PR head SHA, so the model is asked at most once per PR revision, and every run
 is logged to `~/.crs/llm_calls.log` (respects `CRS_HOME`) — check it when a PR is
 missing its review-ease tag or its file order.

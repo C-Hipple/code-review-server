@@ -7,6 +7,7 @@ import (
 	"crs/database"
 	"crs/git_tools"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -147,6 +148,10 @@ func useAIRunner(t *testing.T, features ...ai.Feature) *ai.Runner {
 		reg.MustRegister(f)
 	}
 	r := ai.NewRunner(reg)
+	// A test that wants decisions says how they're answered: never the real API.
+	r.NewDecider = func(config.AIProviderChoice) (ai.Decider, error) {
+		return nil, errors.New("no decider in this test")
+	}
 	orig := aiRunner
 	aiRunner = r
 	t.Cleanup(func() { aiRunner = orig })

@@ -5,7 +5,10 @@ import (
 	"crs/ai"
 	"crs/config"
 	"crs/database"
+	"crs/decisions"
 	"crs/utils"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -316,6 +319,34 @@ func TestFileOrderingEndToEnd(t *testing.T) {
 	}
 }
 
+// recordingDecider answers each score question with the level named rating
+// (easy, medium or hard), as a decisions model sure of it would, and counts the
+// calls.
+type recordingDecider struct {
+	mu     sync.Mutex
+	rating string
+	calls  int
+}
+
+func (d *recordingDecider) Name() string  { return "fake-decisions" }
+func (d *recordingDecider) Model() string { return "fake-decision-model" }
+func (d *recordingDecider) Decide(_ context.Context, req decisions.Request) (*decisions.Response, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls++
+	level := slices.Index([]string{ai.EaseEasy, ai.EaseMedium, ai.EaseHard}, d.rating)
+	answers := map[string]decisions.Answer{}
+	for key, q := range req.Questions {
+		probs := map[string]float64{}
+		for i := range q.Levels {
+			probs[strconv.Itoa(i)] = 0
+		}
+		probs[strconv.Itoa(level)] = 1
+		answers[key] = decisions.Answer{Type: decisions.Score, Score: float64(level), Probabilities: probs, Confidence: 1}
+	}
+	return &decisions.Response{Answers: answers}, nil
+}
+
 func TestReviewEaseEndToEnd(t *testing.T) {
 	db := aiTestSetup(t, []config.AIFeature{{ID: ai.ReviewEaseID, Enabled: true}})
 	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
@@ -329,8 +360,11 @@ func TestReviewEaseEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := useAIRunner(t, ai.ReviewEase{})
+	decider := &recordingDecider{rating: ai.EaseEasy}
+	r.NewDecider = func(config.AIProviderChoice) (ai.Decider, error) { return decider, nil }
 	r.NewProvider = func(config.AIProviderChoice) (ai.Provider, error) {
-		return &recordingProvider{answer: "REVIEW_EASE: easy\n"}, nil
+		t.Error("review-ease asks the decider, not the model")
+		return nil, nil
 	}
 	h := &RPCHandler{}
 	args := &GetPRstructArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber}
@@ -350,6 +384,9 @@ func TestReviewEaseEndToEnd(t *testing.T) {
 	}
 	if second.Metadata.ReviewEase != "easy" {
 		t.Errorf("metadata review_ease = %q, want easy", second.Metadata.ReviewEase)
+	}
+	if decider.calls != 1 {
+		t.Errorf("expected one decision for the revision, got %d", decider.calls)
 	}
 	items, err := NewOrgRenderer(db).GetAllReviewItems()
 	if err != nil || len(items) != 1 || items[0].ReviewEase != "easy" {
@@ -378,9 +415,9 @@ func TestLegacyFlagRunsItsFeatureAutomatically(t *testing.T) {
 	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
 	r := useAIRunner(t, ai.ReviewEase{})
 	var choice config.AIProviderChoice
-	r.NewProvider = func(c config.AIProviderChoice) (ai.Provider, error) {
+	r.NewDecider = func(c config.AIProviderChoice) (ai.Decider, error) {
 		choice = c
-		return &recordingProvider{answer: "REVIEW_EASE: hard\n"}, nil
+		return &recordingDecider{rating: ai.EaseHard}, nil
 	}
 
 	dispatchAutomaticAIFeatures(aiOwner, aiRepo, aiNumber)

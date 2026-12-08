@@ -160,6 +160,27 @@ The `example_plugin` included in this repository demonstrates the interface and 
 
 Go plugins living in this repository share `cmd/internal/pluginkit`, which holds the response contract types, the diff line numbering that lets a model anchor annotations, and the model call the bundled LLM plugins make: `pluginkit.ModelFromEnv()` builds the backend `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL` name (see [Choosing a Model](#choosing-a-model)), and its `Generate` takes the prompt and an optional response schema. A plugin that wants a multi-turn tool loop instead starts a `Chat` with `Model.NewChat(system, tools)`: `AddUser` and `AddToolResults` extend the conversation, and `Next` asks for the model's next turn — text, tool calls, or both — optionally requiring a named tool. `Chat` speaks each backend's native tool calling and keeps the transcript in the backend's own shape, so what a model hands back with its calls (Gemini's thought signatures, OpenRouter's reasoning) is resent untouched; the loop itself — which tools to run, when to stop — is the plugin's. `style_guidelines` is the worked example.
 
+A plugin whose question has a fixed set of answers — is this PR only a dependency bump? which area of the codebase does it touch? how risky is it to deploy? — can ask a **decisions API** instead of prompting a model and parsing the reply. `pluginkit.DecisionsFromEnv()` builds the client for the plugin's `CRS_LLM_PROVIDER`: Gemini's Decisions API (`gemini-decision-1`, with `GEMINI_API_KEY`) when it names none or `gemini`; a provider with no decisions API yet, such as `openrouter`, is an error. Its `Decide` takes typed questions about one input — yes/no, a choice of options, a score on ordered levels — and returns calibrated probabilities, with no text to parse; the types are the `decisions` package's, shared with the server's [AI features](ai_features.md#decisions):
+
+```go
+client, err := pluginkit.DecisionsFromEnv()
+if err != nil {
+    // print err as the plugin's output and exit
+}
+resp, err := client.Decide(ctx, decisions.Request{
+    Input: []decisions.Part{decisions.Text(*diff)},
+    Questions: map[string]decisions.Question{
+        "dependency_bump": decisions.NewYesNo("Does this diff only bump dependency versions?"),
+        "risk": decisions.NewScore("How risky is this diff to deploy?",
+            "Low: docs, tests or config", "Medium: application code", "High: data migrations, auth or payments"),
+    },
+})
+bump, err := resp.Answer("dependency_bump", decisions.YesNo) // bump.Yes is P(yes); errs on a refusal
+risk, err := resp.Answer("risk", decisions.Score)            // risk.Level() is the likeliest level
+```
+
+`Answer` fails closed — a question missing from the response, refused, or answered as another type is an error, never a default answer — so a plugin that gates on a decision doesn't treat silence as "no". What the plugin prints is its own: a markdown body saying what was decided, say, with the confidence beside it.
+
 When your plugin runs, its standard output (stdout) is captured and stored in the database. Clients can then retrieve and display this output when you are reviewing a PR. For example, in the web client, plugin outputs appear in a dedicated "Plugins" section for each PR.
 
 ## Plugin Response Contract

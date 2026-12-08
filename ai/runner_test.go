@@ -61,6 +61,9 @@ func testRunner(t *testing.T, entries []config.AIFeature, features ...Feature) (
 	r.NewProvider = func(config.AIProviderChoice) (Provider, error) {
 		return nil, errors.New("no provider in this test")
 	}
+	r.NewDecider = func(config.AIProviderChoice) (Decider, error) {
+		return nil, errors.New("no decider in this test")
+	}
 	return r, db, crsHome
 }
 

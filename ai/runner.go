@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -36,6 +37,8 @@ type Runner struct {
 	registry *Registry
 	// NewProvider builds the provider a run's config chose. Tests replace it.
 	NewProvider func(choice config.AIProviderChoice) (Provider, error)
+	// NewDecider builds the decider for the same choice. Tests replace it.
+	NewDecider func(choice config.AIProviderChoice) (Decider, error)
 
 	// OnChange, when set, is told each time a feature's output for a PR
 	// changes as a read of it would see: a run is claimed (pending, queued
@@ -52,6 +55,7 @@ func NewRunner(registry *Registry) *Runner {
 	return &Runner{
 		registry:    registry,
 		NewProvider: NewProvider,
+		NewDecider:  NewDecider,
 		slots:       make(chan struct{}, MaxAutomaticRuns),
 	}
 }
@@ -204,6 +208,7 @@ func (r *Runner) execute(c claim) {
 
 	start := time.Now()
 	model := &lazyProvider{build: func() (Provider, error) { return r.NewProvider(c.provider) }}
+	decider := &lazyDecider{build: func() (Decider, error) { return r.NewDecider(c.provider) }}
 	sha, digest := job.SHA, job.Digest
 
 	var result Result
@@ -216,6 +221,7 @@ func (r *Runner) execute(c claim) {
 		req.Trigger = job.Trigger
 		req.Mode = c.mode
 		req.Model = model
+		req.Decider = decider
 		if c.mode == config.AIModeAgent {
 			req.Agent = NewProviderAgent(model)
 		}
@@ -249,8 +255,6 @@ func (r *Runner) execute(c claim) {
 		SHA:             sha,
 		Trigger:         string(job.Trigger),
 		Purpose:         fmt.Sprintf("ai:%s (%s)", c.feature.ID(), c.mode),
-		Provider:        model.Name(),
-		Model:           model.Model(),
 		Input:           runLog.Input,
 		Duration:        duration,
 		ResponseBytes:   model.responseBytes,
@@ -258,15 +262,8 @@ func (r *Runner) execute(c claim) {
 		Parsed:          runLog.Parsed,
 		ResponseSnippet: runLog.ResponseSnippet,
 	}
-	if model.built && model.buildErr != nil {
-		entry.Provider, entry.Model = c.provider.Provider, "unavailable: "+model.buildErr.Error()
-	}
-	if model.calls == 0 {
-		entry.Call = fmt.Sprintf("no model call, took %s", duration.Round(time.Millisecond))
-	} else {
-		entry.Call = fmt.Sprintf("%d model call(s), took %s, %d-byte response(s)",
-			model.calls, duration.Round(time.Millisecond), model.responseBytes)
-	}
+	entry.Provider, entry.Model = whatAnswered(c.provider, model, decider)
+	entry.Call = describeCalls(model, decider, duration)
 	switch {
 	case err != nil:
 		entry.Stage, entry.Err = StageFeature, err
@@ -280,12 +277,51 @@ func (r *Runner) execute(c claim) {
 	llm.AppendCallReport(entry)
 
 	attrs := []any{"feature", c.feature.ID(), "repo", job.Repo, "pr", job.Number, "trigger", job.Trigger,
-		"status", status, "sha", sha, "model_calls", model.calls, "duration_ms", duration.Milliseconds()}
+		"status", status, "sha", sha, "model_calls", model.calls, "decision_calls", decider.calls,
+		"duration_ms", duration.Milliseconds()}
 	if err != nil {
 		slog.Error("AI feature run failed", append(attrs, "stage", entry.Stage, "error", err)...)
 		return
 	}
 	slog.Info("AI feature run finished", attrs...)
+}
+
+// whatAnswered names the provider and model for a run's call log entry: the
+// one that answered — the model, else the decider — or, when neither could be
+// built, the configured provider and why. A decider whose provider simply has
+// no decisions API isn't a failure when the model stood in for it.
+func whatAnswered(choice config.AIProviderChoice, model *lazyProvider, decider *lazyDecider) (provider, name string) {
+	unavailable := func(err error) (string, string) { return choice.Provider, "unavailable: " + err.Error() }
+	switch {
+	case model.calls > 0:
+		return model.Name(), model.Model()
+	case decider.calls > 0:
+		return decider.Name(), decider.Model()
+	case model.built && model.buildErr != nil:
+		return unavailable(model.buildErr)
+	case decider.built && decider.buildErr != nil:
+		return unavailable(decider.buildErr)
+	}
+	return "", ""
+}
+
+// describeCalls is the call log's Call line: the model and decisions calls a
+// run made, how long it took, and what came back.
+func describeCalls(model *lazyProvider, decider *lazyDecider, duration time.Duration) string {
+	took := duration.Round(time.Millisecond)
+	if model.calls == 0 && decider.calls == 0 {
+		return fmt.Sprintf("no model call, took %s", took)
+	}
+	var calls, sizes []string
+	if model.calls > 0 {
+		calls = append(calls, fmt.Sprintf("%d model call(s)", model.calls))
+		sizes = append(sizes, fmt.Sprintf("%d-byte response(s)", model.responseBytes))
+	}
+	if decider.calls > 0 {
+		calls = append(calls, fmt.Sprintf("%d decision call(s)", decider.calls))
+		sizes = append(sizes, fmt.Sprintf("%d input token(s)", decider.inputTokens))
+	}
+	return fmt.Sprintf("%s, took %s, %s", strings.Join(calls, " and "), took, strings.Join(sizes, ", "))
 }
 
 // buildRequest runs the job's Build, turning a panic into an error: it runs on

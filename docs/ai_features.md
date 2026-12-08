@@ -17,7 +17,8 @@ already shows, so there is no report to open.
 - **[file-ordering](#file-ordering)** orders the files of a PR's diff so the
   PR reads top to bottom.
 - **[review-ease](#review-ease)** rates how easy the PR is to review: `easy`,
-  `medium` or `hard`.
+  `medium` or `hard`. It asks a [decisions](#decisions) model rather than
+  prompting for an answer to parse.
 
 They sit beside [plugins](plugins.md) rather than on top of them: plugins
 remain separate binaries with their own config, table and RPCs, and the two
@@ -77,7 +78,9 @@ A feature reaches a model through a provider. There are three, and none is
 privileged:
 
 - **`gemini` — a hosted API.** The server itself calls Google's Gemini API
-  (`gemini-flash-latest`) over HTTPS with the key in `GEMINI_API_KEY`.
+  (`gemini-flash-latest`) over HTTPS with the key in `GEMINI_API_KEY`, and for
+  a feature that asks [decisions](#decisions), Gemini's Decisions API
+  (`gemini-decision-1`) with the same key.
 - **`openrouter` — any model OpenRouter serves.** The server itself calls
   [OpenRouter](https://openrouter.ai)'s chat completions API over HTTPS with
   the key in `OPENROUTER_API_KEY`, asking for the model the feature's `Model`
@@ -199,9 +202,34 @@ say — doesn't fail a
 feature that can manage without one: comments-addressed still produces its
 deterministic report, and feature-flags still settles the files its path rules
 decide; each leaves what it needed the model for unclear, and says why.
-change-diagram, file-ordering and review-ease need the model: without one their
-run fails at `client-init`, so there is no diagram, the diff keeps its default
-order and the list gets no new rating.
+change-diagram, file-ordering and review-ease need the model (review-ease, its
+decisions API where it has one): without one their run fails at `client-init`,
+so there is no diagram, the diff keeps its default order and the list gets no
+new rating.
+
+### Decisions
+
+Some questions have a fixed set of answers — yes or no, one of a few options,
+a level on a scale. For those a feature asks a **decisions API** instead of
+prompting a model and parsing its reply: it sends one input and typed
+questions, and gets back calibrated probabilities to branch on, with no text
+to parse and no output tokens to pay for. review-ease is the first feature to
+ask one.
+
+The decisions call goes to the provider the feature resolved to above, so
+there is nothing more to configure:
+
+| Provider     | Decisions                                                                                                    |
+|--------------|--------------------------------------------------------------------------------------------------------------|
+| `gemini`     | Gemini's [Decisions API](https://aistudio.google.com/docs/decisions-api), `gemini-decision-1`, with `GEMINI_API_KEY` |
+| `openrouter` | None yet: OpenRouter's [Decisions API](https://openrouter.ai/docs/guides/features/decisions) is the next driver  |
+| `command`    | None: a program answers prompts, not typed questions                                                         |
+
+On a provider with none, a feature that can also answer through the model
+does — review-ease asks for a `REVIEW_EASE:` line, as it did before it asked
+decisions — and the call log names the model that answered. Gemini's
+decisions model is pinned, like its generative one; a feature's `Model` names
+a generative model, and never reaches a decisions call.
 
 ## Modes
 
@@ -682,11 +710,28 @@ the web client's list (whose sidebar can narrow the list to one or more
 levels), and a tag such as `:easy:` on the PR's headline in the org content. After a push, a PR keeps its latest rating until the new head's
 is stored.
 
-The model is sent the same input as for file-ordering and answers with a
+It is a [decision](#decisions): one `score` question placing the PR on three
+levels — easy, medium, hard, each described as above — about the same input
+file-ordering sends (the list of files, then the diff, cut at 200 KB). The
+rating is the likeliest level. The score itself is the probability-weighted
+mean of the levels, so it can sit between them: an even split between easy and
+hard averages to medium, though neither model nor reviewer thinks it is, which
+is why the rating isn't the score rounded. A refused question, or an answer
+with no level, fails at stage `parse`.
+
+On a provider with no decisions API (`command`, and `openrouter` for now), the
+model is sent the same input as a prompt and answers with a
 `REVIEW_EASE: <rating>` line. An answer without a usable rating fails at stage
 `parse`, its raw text in the call log.
 
-The `report` is `{"rating": "easy" | "medium" | "hard"}`.
+The `report` is `{"rating": "easy" | "medium" | "hard"}`, and from a decision
+also `score` (0 for easy to 2 for hard), `confidence` (the rating's
+probability) and `probabilities` (each rating's):
+
+```json
+{"rating": "medium", "score": 1.12, "confidence": 0.83,
+ "probabilities": {"easy": 0.03, "medium": 0.83, "hard": 0.14}}
+```
 
 ## Clients
 
@@ -752,7 +797,8 @@ stale; the extension runs one only when asked.
 Every run appends an `=== AI Feature Run ===` entry to `~/.crs/llm_calls.log`
 (respects `CRS_HOME`), whether or not it needed the model: the PR, trigger,
 feature and mode, the provider and model (or why none could be built), what
-the feature worked from, how many model calls it made, and the outcome —
+the feature worked from, how many model and [decisions](#decisions) calls it
+made (and their response bytes or input tokens), and the outcome —
 `SUCCESS`, `PARTIAL` (the model was unavailable or its answer unreadable;
 the raw response is included), `INSUFFICIENT-INPUT` with what was missing, or
 `FAILURE` at a stage: `input` (the PR's inputs couldn't be assembled),
@@ -804,7 +850,8 @@ type Feature interface {
 (for a result the server applies itself, rather than a report) are optional. The
 `Request` carries the PR's diff, raw comments JSON, metadata, review threads,
 the server's partition of the discussion, and the two seams:
-`req.Model.Generate` for one-shot calls and, in agent mode, `req.Agent.Run`
+`req.Model.Generate` for one-shot calls, `req.Decider.Decide` for typed
+questions (see [Decisions](#decisions)) and, in agent mode, `req.Agent.Run`
 with the tools the feature offers — built from `req.ReadFile` and
 `req.SearchCode` where the server can provide them. The `Result` is
 the plugin response contract (a body and annotations) plus an optional typed
@@ -824,6 +871,31 @@ should fall back to `req.Diff`. A feature that reads it is not keyed by it: its
 result is keyed by the head SHA and discussion digest as usual, and a new review
 moves the baseline without moving the head, so a feature that depends on the
 range should say which `BaseSHA` its report covers.
+
+A question with a fixed set of answers goes to `req.Decider`. The request
+and answer types are the `decisions` package's own, so a feature is written
+once for every provider with a decisions API:
+
+```go
+resp, err := req.Decider.Decide(ctx, decisions.Request{
+    Input: []decisions.Part{decisions.Text(diff)},
+    Questions: map[string]decisions.Question{
+        "touches_auth": decisions.NewYesNo("Does this diff change authentication or authorization?"),
+        "risk": decisions.NewScore("How risky is this change to deploy?",
+            "Low: docs or tests", "Medium: internal code", "High: data, auth or payments"),
+    },
+})
+auth, err := resp.Answer("touches_auth", decisions.YesNo) // auth.Yes: P(yes)
+risk, err := resp.Answer("risk", decisions.Score)         // risk.Level(): likeliest level
+```
+
+`decisions.NewChoice` picks one of a map of options, and a `Part` can be a
+file (an image, audio, video or a PDF) as well as text. `Answer` fails closed:
+a question missing from the response, refused, or answered as another type is
+an error matching `decisions.ErrNotAnswered`, never a default answer. On a
+provider with no decisions API, `Decide` fails at `client-init` with an error
+matching `decisions.ErrUnsupportedProvider`, so a feature that can also answer
+through `req.Model` checks for that and falls back, as review-ease does.
 
 ## Decisions on the design's open questions
 
@@ -850,6 +922,14 @@ range should say which `BaseSHA` its report covers.
   the server does whenever a client opens the PR; a workflow warming a PR runs
   it only when it is `Automatic`, so it queues behind the automatic-run cap like
   any other fan-out work.
+- **Decisions.** A question with a fixed set of answers goes to a decisions
+  API (`req.Decider`) rather than a prompt whose answer is parsed. The
+  `decisions` package has its own request and answer types and one driver per
+  provider (Gemini's first), and imports nothing else from the module, so
+  plugins share it through `pluginkit.DecisionsFromEnv`. The decider is built
+  from the feature's provider choice rather than a setting of its own; Gemini's
+  decisions model is pinned, and a provider whose decisions models are picked by
+  name will need a setting that isn't the generative `Model`.
 - **Code-only keys.** A feature that reads only the code declares it
   (`CodeOnlyFeature`) rather than the digest growing per-feature inputs: the
   runner and `GetAIOutput` swap in `code-only` for its digest, so the table and

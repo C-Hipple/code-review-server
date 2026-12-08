@@ -151,7 +151,8 @@ type AISettings struct {
 	DefaultCommand string `toml:"DefaultCommand,omitempty"`
 	// DefaultModel is the model the openrouter provider asks for, as OpenRouter
 	// names it, e.g. "anthropic/claude-sonnet-4.5". Only that provider reads it:
-	// Gemini stays on gemini-flash-latest, and a command picks its own model.
+	// Gemini stays on gemini-flash-latest (and its decisions on
+	// gemini-decision-1), and a command picks its own model.
 	DefaultModel string `toml:"DefaultModel,omitempty"`
 }
 

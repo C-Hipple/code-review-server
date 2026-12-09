@@ -48,6 +48,13 @@ type RawWorkflow struct {
 	// anyway; one that runs on its own gets that run in place of its automatic
 	// one. See SectionPlugins.
 	AlwaysRunPlugins []string `toml:"AlwaysRunPlugins,omitempty"`
+	// RankPrompt, when set, ranks the PRs in this workflow's section in the
+	// order to review them: after each cycle a decisions API places every open
+	// PR there on a scale of review priority, guided by this text (what matters
+	// to you, e.g. "PRs blocking a release first, then small ones"), and the
+	// section lists them highest first. Leave it out for the usual ordering.
+	// See SectionRankPrompts.
+	RankPrompt string `toml:"RankPrompt,omitempty"`
 }
 
 // RepoConfig holds per-repository configuration settings.
@@ -91,6 +98,24 @@ func (c Config) SectionPlugins() map[string][]string {
 		}
 	}
 	return sections
+}
+
+// SectionRankPrompts maps each section title to the prompt its PRs are
+// ranked by: the RankPrompt of the workflows writing into it (validation
+// rejects two that differ; here the first in file order wins). Sections no
+// workflow ranks are left out, so an empty map means nothing is ranked.
+func (c Config) SectionRankPrompts() map[string]string {
+	prompts := map[string]string{}
+	for _, wf := range c.RawWorkflows {
+		prompt := strings.TrimSpace(wf.RankPrompt)
+		if prompt == "" {
+			continue
+		}
+		if _, ok := prompts[wf.SectionTitle]; !ok {
+			prompts[wf.SectionTitle] = prompt
+		}
+	}
+	return prompts
 }
 
 // LLM backends a [[Plugins]] entry can name. A plugin is itself a command, so

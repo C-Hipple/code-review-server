@@ -87,6 +87,7 @@ func (r *OrgRenderer) collectSections() ([]sectionView, error) {
 	}
 
 	sectionSorting := config.C().SectionSorting
+	rankings := loadSectionRanks(r.db)
 	views := make([]sectionView, 0, len(sections))
 	for _, section := range sections {
 		items := itemsBySection[section.ID]
@@ -99,6 +100,11 @@ func (r *OrgRenderer) collectSections() ([]sectionView, error) {
 		}
 		sortMethod, configured := sectionSorting[section.SectionName]
 		sortEntries(entries, sortMethod, configured)
+		// A ranked section (a workflow's RankPrompt) lists its ranked PRs
+		// first, in the order to review them; the rest follow as sorted.
+		if order, ok := rankings[section.SectionName]; ok {
+			applyRanking(entries, order)
+		}
 		views = append(views, sectionView{section: section, entries: entries})
 	}
 	return views, nil
@@ -233,6 +239,13 @@ type ReviewItem struct {
 	// fills; false until GitHub has answered for the PR's current head, and
 	// always for a closed or merged PR.
 	MergeConflicts bool `json:"merge_conflicts"`
+	// Rank is the PR's place, from 1, in its section's ranking: the order to
+	// review it in, when a workflow writing into the section has a
+	// RankPrompt. 0 when the section isn't ranked or the PR isn't yet.
+	Rank int `json:"rank,omitempty"`
+	// RankScore is the expected review-priority level behind Rank, from 0
+	// (can wait) to 4 (review first). Absent with Rank.
+	RankScore *float64 `json:"rank_score,omitempty"`
 }
 
 // GetAllReviewItems returns structured review items from all sections

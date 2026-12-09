@@ -46,6 +46,31 @@ func SetPRUpdatedHook(fn func(owner, repo string, number int)) {
 	prUpdatedHook.Store(&fn)
 }
 
+// cycleEndHook is called once each cycle has written and pruned its sections,
+// outside membershipMu. The server registers server.RankSections, which ranks
+// the sections a workflow's RankPrompt asks for. It runs on the manager's
+// goroutine and the next cycle waits for it, so it bounds its own time. Nil
+// when nothing is registered.
+var cycleEndHook atomic.Pointer[func()]
+
+// SetCycleEndHook registers the callback invoked once each cycle ends. Call it
+// during startup, before the manager runs. A nil fn clears any registered
+// hook.
+func SetCycleEndHook(fn func()) {
+	if fn == nil {
+		cycleEndHook.Store(nil)
+		return
+	}
+	cycleEndHook.Store(&fn)
+}
+
+// notifyCycleEnded runs the cycle-end hook, if one is registered.
+func notifyCycleEnded() {
+	if hook := cycleEndHook.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
 // sectionPluginsHook is called for each PR an item change writes into a
 // section that always runs some plugins (a workflow's AlwaysRunPlugins). The
 // server registers server.RunSectionPlugins, which runs those that haven't had
@@ -849,6 +874,7 @@ func (ms *ManagerService) Run() {
 		pruneOrphanedItems()
 		pruneRetiredSections()
 		pruneWorkflowActionLog()
+		notifyCycleEnded()
 	} else {
 		cycle_count := 0
 		for {
@@ -915,6 +941,10 @@ func (ms *ManagerService) Run() {
 			if err := db.LogWorkflowCycle(); err != nil {
 				slog.Error("Failed to log workflow cycle completion", "error", err)
 			}
+			// Rank the sections that ask for it, now that they hold what this
+			// cycle found. Outside membershipMu: it waits on an API, and a
+			// webhook delivery needn't wait on that.
+			notifyCycleEnded()
 
 			time.Sleep(ms.sleepTime)
 			cycle_count++

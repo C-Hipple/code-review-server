@@ -332,6 +332,31 @@ describe('validateDraft', () => {
         expect(problems[0].message).toContain('duplicates');
     });
 
+    test('rejects two rank prompts for one section', () => {
+        const draft = baseDraft();
+        draft.Workflows[0].RankPrompt = 'Releases first.';
+        draft.Workflows.push({ ...draft.Workflows[0], Name: 'Same prompt' });
+        draft.Workflows.push({ ...draft.Workflows[0], Name: 'No prompt', RankPrompt: '' });
+        draft.Workflows.push({
+            ...draft.Workflows[0],
+            Name: 'Elsewhere',
+            SectionTitle: 'Other',
+            RankPrompt: 'Small first.',
+        });
+        expect(validate(draft)).toEqual([]);
+
+        draft.Workflows.push({
+            ...draft.Workflows[0],
+            Name: 'Other prompt',
+            RankPrompt: 'Small first.',
+        });
+        const problems = validate(draft);
+        expect(problems).toHaveLength(1);
+        expect(problems[0].workflow).toBe(4);
+        expect(problems[0].field).toBe('RankPrompt');
+        expect(problems[0].message).toContain('same section');
+    });
+
     test('rejects unknown workflow types', () => {
         const draft = baseDraft();
         draft.Workflows[0].WorkflowType = 'MagicWorkflow';

@@ -99,6 +99,11 @@ func main() {
 	)
 	ms.Initialize()
 
+	// Rank the sections a workflow's RankPrompt asks for once each cycle has
+	// written them. It runs before the next cycle starts (and before a
+	// --oneoff run exits), so it suits either mode.
+	workflows.SetCycleEndHook(server.RankSections)
+
 	if *serverFlag {
 		// Compute plugin results and the automatic AI features off the back of
 		// the workflow cycle that added or refreshed a PR, so opening a review

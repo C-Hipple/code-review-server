@@ -97,6 +97,7 @@ func Validate(cfg *Config) []ValidationError {
 		}
 		problems = append(problems, validateAlwaysRunPlugins(cfg, i, wf)...)
 	}
+	problems = append(problems, validateRankPrompts(cfg)...)
 
 	problems = append(problems, validateLegacyLLM(cfg)...)
 	problems = append(problems, validatePlugins(cfg)...)
@@ -346,6 +347,31 @@ func validateAlwaysRunPlugins(cfg *Config, index int, wf RawWorkflow) []Validati
 		if !slices.ContainsFunc(cfg.Plugins, func(p Plugin) bool { return p.Name == name }) {
 			problems = append(problems, workflowError(index, "AlwaysRunPlugins",
 				"%q is not the Name of a [[Plugins]] entry", name))
+		}
+	}
+	return problems
+}
+
+// validateRankPrompts checks that the workflows writing into one section
+// don't ask for it to be ranked two ways: the ranking belongs to the section,
+// so their RankPrompts must agree (or all but one be left out).
+func validateRankPrompts(cfg *Config) []ValidationError {
+	var problems []ValidationError
+	first := map[string]int{}
+	for i, wf := range cfg.RawWorkflows {
+		prompt := strings.TrimSpace(wf.RankPrompt)
+		if prompt == "" {
+			continue
+		}
+		j, ok := first[wf.SectionTitle]
+		if !ok {
+			first[wf.SectionTitle] = i
+			continue
+		}
+		if strings.TrimSpace(cfg.RawWorkflows[j].RankPrompt) != prompt {
+			problems = append(problems, workflowError(i, "RankPrompt",
+				"differs from the RankPrompt of workflow %d, which writes into the same section %q; a section is ranked one way, so give them the same prompt or leave it out of one",
+				j, wf.SectionTitle))
 		}
 	}
 	return problems

@@ -52,6 +52,18 @@ func TestValidateAcceptsAlwaysRunningAnyPlugin(t *testing.T) {
 	}
 }
 
+func TestValidateAcceptsOneRankPromptPerSection(t *testing.T) {
+	cfg := validConfig()
+	cfg.RawWorkflows[0].RankPrompt = "Releases first."
+	cfg.RawWorkflows = append(cfg.RawWorkflows,
+		RawWorkflow{WorkflowType: "WaitingOnMeWorkflow", Name: "Waiting", SectionTitle: "My PRs", RankPrompt: " Releases first. "},
+		RawWorkflow{WorkflowType: "WaitingOnMeWorkflow", Name: "Quiet", SectionTitle: "My PRs"},
+		RawWorkflow{WorkflowType: "WaitingOnMeWorkflow", Name: "Elsewhere", SectionTitle: "Other", RankPrompt: "Small ones first."})
+	if problems := Validate(cfg); len(problems) != 0 {
+		t.Errorf("expected no problems, got %v", problems)
+	}
+}
+
 func TestValidate(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -116,6 +128,17 @@ func TestValidate(t *testing.T) {
 			},
 			wantField:   "AlwaysRunPlugins",
 			wantMessage: "[[Plugins]]",
+		},
+		{
+			name: "two ways to rank one section",
+			mutate: func(c *Config) {
+				c.RawWorkflows[0].RankPrompt = "Releases first."
+				c.RawWorkflows = append(c.RawWorkflows, RawWorkflow{
+					WorkflowType: "WaitingOnMeWorkflow", Name: "Waiting", SectionTitle: "My PRs", RankPrompt: "Small ones first.",
+				})
+			},
+			wantField:   "RankPrompt",
+			wantMessage: "same section",
 		},
 		{
 			// The capitalized spelling is the likely mistake: it is how the

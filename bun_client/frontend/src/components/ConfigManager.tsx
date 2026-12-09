@@ -755,6 +755,16 @@ function WorkflowCard({
                 )}
             </div>
 
+            {shows('RankPrompt') && (
+                <TextArea
+                    label="Rank prompt (ranks the section in the order to review its PRs; blank leaves it unranked)"
+                    rows={3}
+                    value={workflow.RankPrompt ?? ''}
+                    onChange={e => onChange({ RankPrompt: e.target.value })}
+                    placeholder="Anything blocking a release first, then small PRs that are quick to unblock. Drafts and failing CI can wait."
+                />
+            )}
+
             {shows('IncludeDiff') && (
                 <Checkbox
                     label="Include the full diff in the section body"

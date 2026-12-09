@@ -84,7 +84,9 @@ As with plugins, a client that (re)subscribes reads `GetAIOutput` once to catch 
 
 ### `Server.PRUpdated`
 
-Sent when a [GitHub webhook](webhooks.md) delivery has changed what the server holds for a PR: once the delivery is applied to the caches, for each PR it rewrote anything for, and again when the check that follows rewrites the PR's [section rows](webhooks.md#sections-follow-deliveries). Nothing is sent for a delivery about a PR the server doesn't hold, or one that found nothing cached to patch. Without `[Webhooks]` none is ever sent.
+Sent when a [GitHub webhook](webhooks.md) delivery has changed what the server holds for a PR: once the delivery is applied to the caches, for each PR it rewrote anything for, and again when the check that follows rewrites the PR's [section rows](webhooks.md#sections-follow-deliveries). Nothing is sent for a delivery about a PR the server doesn't hold, or one that found nothing cached to patch. Without `[Webhooks]` none comes from a delivery.
+
+It is also sent, with `event` `ranking` and `changes` `["sections"]`, for each PR whose place changed when a [ranked section](configuration.md#ranking-a-section) is ranked again at the end of a workflow cycle: only the PR's row moved, so a client listing it reads the list again and one showing the PR has nothing to refetch.
 
 The notification says what changed, not what it changed to: a client showing the PR fetches it again with `GetPR` (or the list with `GetAllReviews`), which the delivery's changes are already cached for, so the refetch never waits on GitHub.
 
@@ -97,7 +99,7 @@ The notification says what changed, not what it changed to: a client showing the
 | `owner`    | string   | The PR's owner, as GitHub spells it (compare case-insensitively with the config's spelling) |
 | `repo`     | string   | The repository's short name, as `GetPR` takes it |
 | `number`   | int      | The PR number |
-| `event`    | string   | The delivery's event and action (`pull_request.synchronize`, `issue_comment.created`, `check_run.completed`, `status.success`, ...), or `sections` for a change to the PR's section rows |
+| `event`    | string   | The delivery's event and action (`pull_request.synchronize`, `issue_comment.created`, `check_run.completed`, `status.success`, ...), `sections` for a change to the PR's section rows, or `ranking` for a move in its section's ranking |
 | `changes`  | string[] | What was rewritten: `head` (the head or base moved and the PR was fetched again in full, diff included), `pr` (title, description, state, draft, labels, assignees, review requests, and the list rows built from them), the cache fields a delivery patched (`reviews`, `comments`, `review_threads`, `ci_status`, `metadata`, `requested_reviewers`, `team_reviews`), or `sections` (the PR joined, left or had its rows rewritten in a section). Never empty |
 | `head_sha` | string   | The PR's head as the delivery saw it; omitted when the delivery carries no PR (a conversation comment, a check run, a commit status) |
 | `actor`    | string   | Who did it, from the delivery's sender; omitted for CI and `sections` |
@@ -211,6 +213,8 @@ when that feature has one — e.g. `** TODO Fix overflow    :gadgets:conflict:ha
 | `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing. Empty until a workflow cycle has resolved them |
 | `comment_count`    | int    | Conversation plus review comments on the PR, the number GitHub's pull request list shows, less the authors the review view hides. Counted from the server's comment cache, never from GitHub, so it is `0` until a workflow cycle has fetched the PR's comments |
 | `merge_conflicts`  | bool   | GitHub reports that the PR's branch conflicts with its base, so it can't merge until they are resolved. Only ever true for an open or draft PR. Read from the server's cache, which each workflow cycle refreshes for the PRs it lists, so it is `false` until GitHub has answered for the PR's current head |
+| `rank`             | int    | The PR's place, from 1, in its section's ranking — the order to review it in — when a workflow writing into the section has a `RankPrompt` (see [Ranking a Section](configuration.md#ranking-a-section)). Absent when the section isn't ranked, or the PR hasn't been yet. Items are already listed in this order |
+| `rank_score`       | float  | The expected review-priority level behind `rank`, from `0` (can wait) to `4` (review first). Absent with `rank` |
 
 #### TeamReviewStatus Object
 
@@ -1341,6 +1345,7 @@ Field names match the TOML keys. See [Configuration](configuration.md) for what 
 | `GithubUsername`       | string    | Per-workflow username; inherits the root-level one when empty             |
 | `DesktopNotifications` | bool/null | Per-workflow override; `null` inherits the global setting                 |
 | `AlwaysRunPlugins`     | []string  | Plugins run on every PR in the section as an explicit run, deferred (`OnlyOnDemand`) ones included (see [Plugins](plugins.md#always-running-a-plugin-in-a-section)) |
+| `RankPrompt`           | string    | How to rank the section's PRs in the order to review them; empty leaves it unranked (see [Ranking a Section](configuration.md#ranking-a-section)) |
 
 #### `WorkflowTypeInfo` Object
 

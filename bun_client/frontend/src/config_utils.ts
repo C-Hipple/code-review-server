@@ -26,6 +26,11 @@ export interface WorkflowEntry {
     Teams?: string[] | null;
     /** null / undefined means "inherit the global setting". */
     DesktopNotifications?: boolean | null;
+    /**
+     * How to rank the section's PRs in the order to review them, by a
+     * decisions model after each cycle; empty leaves the section unranked.
+     */
+    RankPrompt?: string;
 }
 
 export interface PluginEntry {
@@ -368,6 +373,7 @@ export function cleanDraft(draft: ConfigDraft): ConfigDraft {
             SectionTitle: workflow.SectionTitle?.trim() ?? '',
             Repo: workflow.Repo?.trim(),
             JiraEpic: workflow.JiraEpic?.trim(),
+            RankPrompt: workflow.RankPrompt?.trim(),
             Repos: cleanList(workflow.Repos),
             Teams: cleanList(workflow.Teams),
             Filters: cleanList(workflow.Filters).map(entry => {
@@ -533,8 +539,36 @@ export function validateDraft(
         }
     });
 
+    problems.push(...validateRankPrompts(draft.Workflows));
     problems.push(...validatePlugins(draft.Plugins));
     problems.push(...validateAI(draft.AI, draft.AIFeatures, aiFeatures));
+    return problems;
+}
+
+/**
+ * A section is ranked one way: the workflows writing into it must give the
+ * same RankPrompt, or leave it out. Checked the way the server does.
+ */
+function validateRankPrompts(workflows: WorkflowEntry[]): ConfigValidationError[] {
+    const problems: ConfigValidationError[] = [];
+    const first = new Map<string, number>();
+    workflows.forEach((workflow, index) => {
+        const prompt = workflow.RankPrompt?.trim() ?? '';
+        if (!prompt) return;
+        const section = workflow.SectionTitle ?? '';
+        const earlier = first.get(section);
+        if (earlier === undefined) {
+            first.set(section, index);
+        } else if ((workflows[earlier].RankPrompt?.trim() ?? '') !== prompt) {
+            problems.push(
+                workflowError(
+                    index,
+                    'RankPrompt',
+                    `differs from the rank prompt of workflow ${earlier + 1}, which writes into the same section; give them the same prompt or leave it out of one`
+                )
+            );
+        }
+    });
     return problems;
 }
 

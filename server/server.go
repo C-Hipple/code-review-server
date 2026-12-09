@@ -1365,6 +1365,7 @@ func normalizeWorkflows(wfs *[]config.RawWorkflow) *[]config.RawWorkflow {
 		wf.Filters = trimList(wf.Filters)
 		wf.Teams = trimList(wf.Teams)
 		wf.AlwaysRunPlugins = trimList(wf.AlwaysRunPlugins)
+		wf.RankPrompt = strings.TrimSpace(wf.RankPrompt)
 		cleaned = append(cleaned, wf)
 	}
 	return &cleaned

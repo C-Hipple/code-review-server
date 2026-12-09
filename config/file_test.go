@@ -58,6 +58,7 @@ func TestUpdateRenderReplacesWorkflowsAndKeepsEverythingElse(t *testing.T) {
 		Filters:          []string{"FilterNotDraft", "FilterByLabel:bug"},
 		Teams:            []string{"my-team"},
 		AlwaysRunPlugins: []string{"Style"},
+		RankPrompt:       "Releases first.",
 	}}
 	data, cfg, err := Update{Workflows: &newWorkflows}.Render()
 	if err != nil {
@@ -69,6 +70,9 @@ func TestUpdateRenderReplacesWorkflowsAndKeepsEverythingElse(t *testing.T) {
 	}
 	if got := cfg.RawWorkflows[0].AlwaysRunPlugins; len(got) != 1 || got[0] != "Style" {
 		t.Errorf("AlwaysRunPlugins did not round-trip: %v", got)
+	}
+	if got := cfg.RawWorkflows[0].RankPrompt; got != "Releases first." {
+		t.Errorf("RankPrompt did not round-trip: %q", got)
 	}
 	if len(cfg.Repos) != 1 || cfg.Repos[0] != "owner/repo" {
 		t.Errorf("Repos should be untouched, got %v", cfg.Repos)

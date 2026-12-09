@@ -102,6 +102,7 @@ Plugins and AI features:
 
 - A plugin is missing its `Name` or `Command`, two plugins share a `Name`, a plugin's `Provider` is not `gemini` or `openrouter`, or it names `openrouter` without a `Model`.
 - A workflow's `AlwaysRunPlugins` names a plugin that isn't configured.
+- Two workflows writing into the same section have different `RankPrompt`s (see [Ranking a Section](#ranking-a-section)).
 - See [AI Features](ai_features.md#enabling-a-feature) for what an `[AI]` table or an `[[AIFeatures]]` entry is rejected for.
 
 ## Workflows
@@ -119,6 +120,7 @@ IncludeDiff: bool
 Teams: list[str]
 DesktopNotifications: bool [optional]
 AlwaysRunPlugins: list[str] [optional]
+RankPrompt: str [optional]
 Forge: str [optional]
 ```
 
@@ -130,6 +132,8 @@ The `GithubUsername` can be set at the top level of the config file. If a workfl
 
 `AlwaysRunPlugins` names plugins to run on every PR in the workflow's section as though you had clicked Run on each (`--call-type explicit`): a deferred plugin (`OnlyOnDemand = true`) runs there anyway, and one that runs on its own gets an explicit run there instead of an automatic one — see [Always running a plugin in a section](plugins.md#always-running-a-plugin-in-a-section).
 
+`RankPrompt` ranks the workflow's section in the order you should review its PRs, guided by what you write — see [Ranking a Section](#ranking-a-section).
+
 ### Workflow Types
 
 The WorkflowType is one of the following strings:
@@ -139,6 +143,31 @@ The WorkflowType is one of the following strings:
 - `SingleRepoSyncReviewRequestsWorkflow` (deprecated, use `SyncReviewRequestsWorkflow` with single-element `Repos`)
 - `ListMyPRsWorkflow` (deprecated, use `SyncReviewRequestsWorkflow` with `FilterMyPRs` in filters)
 - `ProjectListWorkflow`
+
+### Ranking a Section
+
+Give a workflow a `RankPrompt` and its section lists its PRs in the order to review them, as a decisions model judges it from what you wrote. Leave it out and the section is ordered as usual (`SectionSorting`, or open PRs newest first).
+
+```toml
+[[Workflows]]
+WorkflowType = "MyReviewRequestsWorkflow"
+Name = "Review requests"
+SectionTitle = "Needs My Review"
+RankPrompt = """
+Anything blocking a release, or labelled urgent, comes first.
+Then PRs from my own team over other teams'.
+Prefer small PRs that are quick to unblock over large ones,
+and leave drafts and PRs with failing CI for last.
+"""
+```
+
+At the end of every workflow cycle, the server asks a decisions API one question per open or draft PR in the section — how soon should you review it, from *can wait* to *review first* — with the prompt and every PR in the section in front of it, so each PR is judged against the others. What it sees of each PR is what the server has cached: title, author, labels, size, whether it is a draft, CI, conflicts, who approved or asked for changes and whose review is still requested, the comment count, the [review-ease](ai_features.md#review-ease) rating when that feature has one, when the PR entered your list, and the start of its description. The section then lists its PRs by the answer's expected level, highest first; closed and merged PRs, and any PR that arrived since the last ranking (from a webhook delivery, say), follow in the usual order. Clients get the rank as `rank` and `rank_score` on each review item (see [Protocol](protocol.md#reviewitem-object)), and a subscribed client is told about each PR that moved, so the web client's list reorders itself.
+
+A section is ranked again only when something it was asked about changed — a PR added or gone, a PR's details, the prompt, or the date — so a quiet list costs no calls. If a ranking fails, the section keeps its last order and the next cycle tries again; the reason is in the server's log.
+
+The ranking uses the decisions API of the `[AI]` table's `DefaultProvider` when it has one, and Gemini's (`gemini-decision-1`, which needs `GEMINI_API_KEY`) otherwise — the `command` provider has none. Up to 200 PRs in a section are ranked.
+
+The ranking belongs to the section, so when several workflows write into one, give them the same `RankPrompt` or leave it out of all but one; two that differ are rejected by validation.
 
 ### IncludeDiff
 

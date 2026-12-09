@@ -260,6 +260,18 @@ func (db *DB) initSchema() error {
 		UNIQUE(owner, repo, pr_number, base_sha, head_sha)
 	);
 
+	-- The order a ranked section's PRs are to be reviewed in (see
+	-- section_rankings.go): one row per section, replaced whole. Additive,
+	-- like AIResults.
+	CREATE TABLE IF NOT EXISTS SectionRankings (
+		section_name TEXT PRIMARY KEY,
+		digest TEXT NOT NULL DEFAULT '',
+		provider TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT '',
+		ranking_json TEXT NOT NULL DEFAULT '[]',
+		ranked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+
 	CREATE TABLE IF NOT EXISTS DiffFileOrderingCache (
 		pr_number INTEGER NOT NULL,
 		repo TEXT NOT NULL,

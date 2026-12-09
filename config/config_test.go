@@ -316,3 +316,38 @@ SectionTitle = "My PRs"
 		t.Errorf("expected no problems, got %v", problems)
 	}
 }
+
+func TestSectionRankPromptsNamesEachRankedSection(t *testing.T) {
+	got, err := parseConfig([]byte(`
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Team PRs"
+SectionTitle = "Team"
+RankPrompt = """
+Anything blocking a release first.
+Then the smallest."""
+
+[[Workflows]]
+WorkflowType = "WaitingOnMeWorkflow"
+Name = "Team PRs waiting on me"
+SectionTitle = "Team"
+
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Mine"
+SectionTitle = "My PRs"
+RankPrompt = "   "
+`))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	// One workflow's prompt ranks the section all of them write into; a
+	// blank one ranks nothing.
+	want := map[string]string{"Team": "Anything blocking a release first.\nThen the smallest."}
+	if prompts := got.SectionRankPrompts(); !maps.Equal(prompts, want) {
+		t.Errorf("SectionRankPrompts() = %q, want %q", prompts, want)
+	}
+	if problems := Validate(got); len(problems) != 0 {
+		t.Errorf("expected no problems, got %v", problems)
+	}
+}

@@ -44,7 +44,7 @@ func TestOrgItem_RepoAndIdentifier(t *testing.T) {
 			expectedIdentifier: "-789",
 		},
 		{
-			name: "Empty details",
+			name:               "Empty details",
 			details:            []string{},
 			expectedRepo:       "",
 			expectedID:         "",

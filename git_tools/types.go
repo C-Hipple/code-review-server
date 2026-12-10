@@ -1,8 +1,8 @@
 package git_tools
 
 import (
-	"time"
 	"github.com/google/go-github/v74/github"
+	"time"
 )
 
 type CommentJSON struct {
@@ -43,9 +43,9 @@ type PRMetadata struct {
 	Milestone          string   `json:"milestone"`
 	Labels             []string `json:"labels"`
 	Assignees          []string `json:"assignees"`
-	Reviewers          []string `json:"reviewers"`           // Requested individual reviewers
-	RequestedTeams     []string `json:"requested_teams"`     // Requested team reviewers
-	ApprovedBy         []string `json:"approved_by"`         // Logins of users who approved
+	Reviewers          []string `json:"reviewers"`            // Requested individual reviewers
+	RequestedTeams     []string `json:"requested_teams"`      // Requested team reviewers
+	ApprovedBy         []string `json:"approved_by"`          // Logins of users who approved
 	ChangesRequestedBy []string `json:"changes_requested_by"` // Logins of users who requested changes
 	CommentedBy        []string `json:"commented_by"`         // Logins of users who commented (non-approval/non-request)
 	Draft              bool     `json:"draft"`
@@ -59,8 +59,8 @@ type PRMetadata struct {
 }
 
 type PRDetails struct {
-	Metadata PRMetadata    `json:"metadata"`
-	Diff     string        `json:"diff"`
+	Metadata         PRMetadata    `json:"metadata"`
+	Diff             string        `json:"diff"`
 	Comments         []CommentJSON `json:"comments"`
 	OutdatedComments []CommentJSON `json:"outdated_comments"`
 	Reviews          []ReviewJSON  `json:"reviews"`

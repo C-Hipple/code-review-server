@@ -15,6 +15,15 @@ const MERGED_STATE_DIFF = readFileSync(
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 60 * 60 * 1000).toISOString();
 
+/** A commit of the demo PR, by its author. */
+const demoCommit = (sha: string, message: string, date: string) => ({
+    sha: sha.padEnd(40, '0'),
+    message,
+    author: 'Alice Liddell',
+    date,
+    url: `https://github.com/acme/code-review-server/commit/${sha.padEnd(40, '0')}`,
+});
+
 function item(fields: Partial<ReviewItem> & Pick<ReviewItem, 'title' | 'repo' | 'number'>) {
     const owner = fields.owner ?? 'acme';
     return {
@@ -44,6 +53,22 @@ function position(diff: string, path: string, line: string): string {
     const header = lines.findIndex((l, i) => i > start && l.startsWith('@@'));
     for (let i = header + 1; i < lines.length && !lines[i].startsWith('diff --git '); i++) {
         if (lines[i] === line) return String(i - header);
+    }
+    throw new Error(`demo fixture: ${line} is not in ${path}'s diff`);
+}
+
+/**
+ * The diff hunk GitHub sends with a review comment on the first line of
+ * `path`'s diff that is exactly `line`: its hunk's header and every line of
+ * the hunk down to that one.
+ */
+function hunkUpTo(diff: string, path: string, line: string): string {
+    const lines = diff.split('\n');
+    const start = lines.indexOf(`diff --git a/${path} b/${path}`);
+    let header = -1;
+    for (let i = start + 1; i < lines.length && !lines[i].startsWith('diff --git '); i++) {
+        if (lines[i].startsWith('@@')) header = i;
+        if (lines[i] === line && header >= 0) return lines.slice(header, i + 1).join('\n');
     }
     throw new Error(`demo fixture: ${line} is not in ${path}'s diff`);
 }
@@ -198,6 +223,16 @@ export function buildFixtures(): PRFixture[] {
                 'PR as CLOSED in red. `GetPRDetails` now sends `"merged"` for a closed PR that',
                 "was merged (`merged`, or `merged_at` for a listing's PR object), which the",
                 "web client's header already draws in purple.",
+                '',
+                '## What changed',
+                '',
+                '- `prState` reports a closed PR that was merged as `merged`.',
+                '- `PRMetadata.State` is filled from it, so every client sees the same value.',
+                "- Open PRs and drafts keep GitHub's state untouched.",
+                '',
+                '## Testing',
+                '',
+                '`TestPRState` covers single-PR objects and listings (which leave `merged` out).',
             ].join('\n'),
             baseRef: 'main',
             headRef: 'alice/merged-state',
@@ -276,13 +311,48 @@ export function buildFixtures(): PRFixture[] {
             // This checkout, so the review finds the repo locally.
             repoPath: resolve(import.meta.dirname, '../../..'),
             diff,
+            commits: [
+                demoCommit(
+                    '3f9c2e1',
+                    "Report a merged PR's state as merged\n\nGitHub only says open or closed; a closed PR that was merged now reads as merged.",
+                    hoursAgo(3.4)
+                ),
+                demoCommit('8d41b7a', 'Add TestPRState', hoursAgo(3.3)),
+                demoCommit('c27e90f', "Cover a listing's PR objects in TestPRState", hoursAgo(1.3)),
+            ],
             comments: [
+                comment({
+                    id: '9001',
+                    author: 'dave',
+                    body: 'Does this need a note in the changelog? The header colour changes for everyone.',
+                    created_at: hoursAgo(2.6),
+                    html_url:
+                        'https://github.com/acme/code-review-server/pull/315#issuecomment-9001',
+                }),
+                comment({
+                    id: '9002',
+                    author: 'alice',
+                    body: "I'll add one with the release — it's a fix, not a new feature.",
+                    created_at: hoursAgo(2.4),
+                    html_url:
+                        'https://github.com/acme/code-review-server/pull/315#issuecomment-9002',
+                    reactions: [
+                        {
+                            content: '+1',
+                            emoji: '👍',
+                            users: ['dave'],
+                            count: 1,
+                            viewer_reacted: false,
+                        },
+                    ],
+                }),
                 comment({
                     id: '9101',
                     author: 'bob',
                     body: "Could a closed PR have `merged: false` but a `merged_at`? I'd expect GitHub to keep them in step.",
                     path: renderer,
                     position: position(diff, renderer, stateLine),
+                    diff_hunk: hunkUpTo(diff, renderer, stateLine),
                     review_id: 801,
                     created_at: hoursAgo(2),
                     thread_id: 'PRRT_demo1',
@@ -293,7 +363,9 @@ export function buildFixtures(): PRFixture[] {
                     body: "They are for a single-PR fetch, but a listing's PR objects leave `merged` out entirely, so `merged_at` is the only sign there.",
                     path: renderer,
                     position: position(diff, renderer, stateLine),
+                    diff_hunk: hunkUpTo(diff, renderer, stateLine),
                     in_reply_to: 9101,
+                    review_id: 803,
                     created_at: hoursAgo(1.5),
                     thread_id: 'PRRT_demo1',
                 }),
@@ -303,6 +375,7 @@ export function buildFixtures(): PRFixture[] {
                     body: 'Nice — the Emacs header can pick this up too.',
                     path: renderer,
                     position: position(diff, renderer, callLine),
+                    diff_hunk: hunkUpTo(diff, renderer, callLine),
                     review_id: 802,
                     created_at: hoursAgo(1),
                     thread_id: 'PRRT_demo2',
@@ -321,6 +394,18 @@ export function buildFixtures(): PRFixture[] {
                         'https://github.com/acme/code-review-server/pull/315#pullrequestreview-801',
                     reactions: [],
                 },
+                // Alice's reply to bob's thread, which GitHub records as a
+                // review of its own holding only the reply.
+                {
+                    id: 803,
+                    user: 'alice',
+                    body: '',
+                    state: 'COMMENTED',
+                    submitted_at: hoursAgo(1.5),
+                    html_url:
+                        'https://github.com/acme/code-review-server/pull/315#pullrequestreview-803',
+                    reactions: [],
+                },
                 {
                     id: 802,
                     user: 'carol',
@@ -329,6 +414,17 @@ export function buildFixtures(): PRFixture[] {
                     submitted_at: hoursAgo(1),
                     html_url:
                         'https://github.com/acme/code-review-server/pull/315#pullrequestreview-802',
+                    reactions: [],
+                },
+                // An approval with nothing to say.
+                {
+                    id: 804,
+                    user: 'erin',
+                    body: '',
+                    state: 'APPROVED',
+                    submitted_at: hoursAgo(0.4),
+                    html_url:
+                        'https://github.com/acme/code-review-server/pull/315#pullrequestreview-804',
                     reactions: [],
                 },
             ],

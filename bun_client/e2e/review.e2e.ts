@@ -1,18 +1,31 @@
 import { diffRow, expect, modal, openReview, PR42, test, tray, trayThread } from './harness/test';
 
 test.describe('review view', () => {
-    test('renders the PR header, discussion and diff', async ({ page, backend }) => {
+    test('renders the PR overview, its timeline and the diff', async ({ page, backend }) => {
         await openReview(page);
 
         await expect(page).toHaveTitle('Add greeting helper (#42)');
         await expect(page.getByText('#42', { exact: true })).toBeVisible();
         await expect(page.getByText('Closes #12.')).toBeVisible();
 
-        // Bob's review sits in the discussion panel, which starts collapsed.
-        const discussion = page.getByRole('button', { name: /Discussion/ });
-        await expect(discussion).toHaveAttribute('aria-expanded', 'false');
-        await discussion.click();
-        await expect(page.getByText('A couple of questions.')).toBeVisible();
+        // The Conversation starts open: the description, then the commits,
+        // then bob's review with the thread it opened, oldest first.
+        const conversation = page.getByRole('button', { name: /^Conversation/ });
+        await expect(conversation).toHaveAttribute('aria-expanded', 'true');
+        await expect(conversation).toContainText('2 commits');
+        await expect(conversation).toContainText('1 unresolved thread');
+        const timeline = page.getByRole('list', { name: 'Timeline' });
+        const events = timeline.locator(':scope > li');
+        await expect(events.nth(0)).toContainText('Closes #12.');
+        await expect(events.nth(1)).toContainText('Add formatGreeting');
+        await expect(events.nth(1)).toContainText('Use formatGreeting from the CLI');
+        await expect(events.nth(2)).toContainText('A couple of questions.');
+        await expect(events.nth(2)).toContainText('Should punctuation have a default?');
+        await expect(events.nth(2)).toContainText('Callers always pass one today, so no.');
+
+        // The sidebar lists each reviewer once.
+        const details = page.getByRole('complementary', { name: 'Pull request details' });
+        await expect(details).toContainText('bob');
 
         // Every file in the diff gets a header row, in diff order.
         const files = page.locator('.diff-file-row');
@@ -26,6 +39,39 @@ test.describe('review view', () => {
 
         const [getPR] = await backend.calls('GetPR');
         expect(getPR.params).toEqual({ Owner: 'acme', Repo: 'widgets', Number: 42 });
+    });
+
+    test('folds the conversation away, and remembers it', async ({ page }) => {
+        await openReview(page);
+
+        const conversation = page.getByRole('button', { name: /^Conversation/ });
+        await conversation.click();
+        await expect(conversation).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByText('A couple of questions.')).toHaveCount(0);
+        // Folded, the title line still says what the PR is.
+        await expect(page.getByRole('heading', { name: 'Add greeting helper' })).toBeVisible();
+
+        await page.reload();
+        await expect(page.getByRole('button', { name: /^Conversation/ })).toHaveAttribute(
+            'aria-expanded',
+            'false'
+        );
+        await expect(page.getByText('A couple of questions.')).toHaveCount(0);
+
+        await page.getByRole('button', { name: /^Conversation/ }).click();
+        await expect(page.getByText('A couple of questions.')).toBeVisible();
+    });
+
+    test('a thread in the timeline opens in the comment tray', async ({ page }) => {
+        await openReview(page);
+        await expect(tray(page)).toHaveCount(0);
+
+        await page
+            .getByRole('list', { name: 'Timeline' })
+            .getByRole('button', { name: 'src/greet.ts' })
+            .click();
+        const thread = trayThread(page, 'Should punctuation have a default?');
+        await expect(thread).toHaveAttribute('aria-current', 'true');
     });
 
     test('opens a line’s thread in the comment tray beside the diff', async ({ page }) => {
@@ -242,10 +288,9 @@ test.describe('review view', () => {
             page.getByRole('button', { name: 'Submit Review', exact: true })
         ).toBeEnabled();
 
-        // The reply is the refreshed PR: the review is in the discussion and
+        // The reply is the refreshed PR: the review is in the timeline and
         // the comment now belongs to the reviewer rather than being local.
-        await page.getByRole('button', { name: /Discussion/ }).click();
-        await expect(page.getByText('LGTM')).toBeVisible();
+        await expect(page.getByRole('list', { name: 'Timeline' })).toContainText('LGTM');
         await expect(trayThread(page, 'Nice helper.')).toContainText('e2e-reviewer');
         await expect(trayThread(page, 'Nice helper.')).not.toContainText('Pending');
         await expect(page.getByTitle('Delete local comment')).toHaveCount(0);
@@ -305,7 +350,7 @@ test.describe('review view', () => {
         await expect(page.getByRole('heading', { name: 'Refactor build scripts' })).toBeVisible();
         await expect(page.getByText('Work in progress.')).toBeVisible();
         await expect(page.getByText('Closes #12.')).toHaveCount(0);
-        await expect(page.getByRole('button', { name: /Discussion/ })).toHaveCount(0);
+        await expect(page.getByText('A couple of questions.')).toHaveCount(0);
     });
 
     test('syncs and reports whether anything changed', async ({ page, backend }) => {

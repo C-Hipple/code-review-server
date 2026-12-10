@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1348,26 +1347,16 @@ func fetchAuxDataForPR(f forge.Forge,
 			auxData.Comments = prComments
 			auxData.CommentsCount = len(prComments)
 
-			// Also fetch issue comments for DB cache (GetPRDetails expects both)
-			combined := make([]*github.PullRequestComment, len(prComments))
-			copy(combined, prComments)
+			// Also fetch issue comments for DB cache (GetPRDetails expects
+			// both). Without them the cache is left as it is: the review
+			// comments alone would drop the conversation from the review view.
 			apiCalls.IssueComments.Add(1)
 			issueComments, err := f.IssueComments(context.Background(), key.Owner, key.Repo, key.Number)
-			if err == nil {
-				for _, ic := range issueComments {
-					combined = append(combined, convertIssueToPRComment(ic))
-				}
+			if err != nil {
+				slog.Warn("Failed to fetch conversation comments; keeping the cached comments", "pr", key.Number, "repo", key.Repo, "error", err)
+				return
 			}
-			sort.Slice(combined, func(i, j int) bool {
-				if combined[i].CreatedAt == nil {
-					return true
-				}
-				if combined[j].CreatedAt == nil {
-					return false
-				}
-				return combined[i].CreatedAt.Before(combined[j].CreatedAt.Time)
-			})
-			allCommentsForDB = combined
+			allCommentsForDB = combineComments(prComments, issueComments)
 		}()
 	}
 
@@ -1870,6 +1859,10 @@ func buildAndCacheMetadata(db *database.DB, key PRKey,
 		URL                string   `json:"url"`
 		WorktreePath       string   `json:"worktree_path"`
 		ReleaseStatus      string   `json:"release_status"`
+		CreatedAt          string   `json:"created_at,omitempty"`
+		MergedAt           string   `json:"merged_at,omitempty"`
+		ClosedAt           string   `json:"closed_at,omitempty"`
+		MergedBy           string   `json:"merged_by,omitempty"`
 	}{
 		Number:             pr.GetNumber(),
 		Title:              pr.GetTitle(),
@@ -1892,6 +1885,10 @@ func buildAndCacheMetadata(db *database.DB, key PRKey,
 		URL:                pr.GetHTMLURL(),
 		WorktreePath:       worktreePath,
 		ReleaseStatus:      existingReleaseStatus,
+		CreatedAt:          timestampString(pr.CreatedAt),
+		MergedAt:           timestampString(pr.MergedAt),
+		ClosedAt:           timestampString(pr.ClosedAt),
+		MergedBy:           pr.GetMergedBy().GetLogin(),
 	}
 
 	metadataWritten := false
@@ -1924,6 +1921,15 @@ func buildAndCacheMetadata(db *database.DB, key PRKey,
 	}
 
 	return metadataWritten
+}
+
+// timestampString is a GitHub timestamp as RFC 3339, or "" when there is none,
+// as server.PRMetadata keeps them.
+func timestampString(t *github.Timestamp) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // ciSummary is the metadata's CI status line — "failure (3/5 checks passed)",

@@ -1,0 +1,419 @@
+import { describe, expect, test } from 'bun:test';
+import type { Comment, CommitInfo, PRMetadata, ReviewData } from './components/review/types';
+import {
+    buildPRTimeline,
+    commitBody,
+    commitTitle,
+    foldTimeline,
+    hunkTail,
+    loadConversationCollapsed,
+    reviewerStandings,
+    saveConversationCollapsed,
+    shortSha,
+    summarizeTimeline,
+    type CommitsEvent,
+    type ReviewEvent,
+    type TimelineEvent,
+} from './pr_timeline';
+
+const comment = (over: Partial<Comment> & { id: string }): Comment => ({
+    author: 'alice',
+    body: 'body',
+    path: 'src/a.ts',
+    position: '5',
+    in_reply_to: 0,
+    created_at: '2026-01-02T00:00:00Z',
+    outdated: false,
+    diff_hunk: '',
+    ...over,
+});
+
+// A conversation comment: no file, no review.
+const talk = (over: Partial<Comment> & { id: string }): Comment =>
+    comment({ path: '', position: '', review_id: 0, ...over });
+
+const review = (over: Partial<ReviewData> & { id: number }): ReviewData => ({
+    user: 'bob',
+    body: '',
+    state: 'COMMENTED',
+    submitted_at: '2026-01-02T00:00:00Z',
+    html_url: '',
+    ...over,
+});
+
+const commit = (sha: string, date: string, over: Partial<CommitInfo> = {}): CommitInfo => ({
+    sha,
+    message: `commit ${sha}`,
+    author: 'Alice',
+    date,
+    url: `https://github.com/acme/w/commit/${sha}`,
+    ...over,
+});
+
+const metadata = (over: Partial<PRMetadata> = {}): PRMetadata => ({
+    number: 7,
+    title: 'Add widgets',
+    author: 'alice',
+    base_ref: 'main',
+    head_ref: 'alice/widgets',
+    state: 'open',
+    milestone: '',
+    labels: [],
+    assignees: [],
+    reviewers: [],
+    requested_teams: [],
+    approved_by: [],
+    changes_requested_by: [],
+    commented_by: [],
+    draft: false,
+    ci_status: '',
+    ci_failures: [],
+    body: 'The description.',
+    url: 'https://github.com/acme/w/pull/7',
+    repo_path: '',
+    worktree_path: '',
+    created_at: '2026-01-01T00:00:00Z',
+    ...over,
+});
+
+const kinds = (events: TimelineEvent[]) => events.map(e => e.kind);
+
+describe('buildPRTimeline', () => {
+    test('opens with the description, then everything in the order it happened', () => {
+        const events = buildPRTimeline({
+            metadata: metadata(),
+            reviews: [review({ id: 1, body: 'Looks close', submitted_at: '2026-01-03T00:00:00Z' })],
+            comments: [talk({ id: '10', created_at: '2026-01-02T00:00:00Z', body: 'ping' })],
+            commits: [commit('aaa', '2026-01-04T00:00:00Z')],
+        });
+        expect(kinds(events)).toEqual(['opened', 'comment', 'review', 'commits']);
+        expect(events[0]).toMatchObject({ author: 'alice', body: 'The description.' });
+    });
+
+    // Commits written before the PR was opened still come after it.
+    test('keeps the description first even when commits predate it', () => {
+        const events = buildPRTimeline({
+            metadata: metadata({ created_at: '2026-01-05T00:00:00Z' }),
+            reviews: [],
+            comments: [],
+            commits: [commit('aaa', '2026-01-01T00:00:00Z')],
+        });
+        expect(kinds(events)).toEqual(['opened', 'commits']);
+    });
+
+    // A bare approval used to be dropped as bookkeeping.
+    test('keeps a review with no text and no comments', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [review({ id: 1, state: 'APPROVED' })],
+            comments: [],
+        });
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ kind: 'review', state: 'APPROVED', author: 'bob' });
+    });
+
+    // Replying to a thread on GitHub makes a review of its own holding just
+    // the reply; it used to vanish from the timeline.
+    test('shows a reply with the later review that made it, and in its thread', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [
+                review({ id: 1, user: 'bob', submitted_at: '2026-01-02T00:00:00Z' }),
+                review({ id: 2, user: 'alice', submitted_at: '2026-01-03T00:00:00Z' }),
+            ],
+            comments: [
+                comment({ id: '10', author: 'bob', review_id: 1, body: 'why?' }),
+                comment({
+                    id: '11',
+                    author: 'alice',
+                    review_id: 2,
+                    in_reply_to: 10,
+                    body: 'because',
+                    created_at: '2026-01-03T00:00:00Z',
+                }),
+            ],
+        });
+        expect(events.map(e => e.key)).toEqual(['review-1', 'review-2']);
+        const [opener, replier] = events as ReviewEvent[];
+        expect(opener.threads[0].comments.map(c => c.id)).toEqual(['10', '11']);
+        expect(replier.threads).toEqual([]);
+        expect(replier.replies).toHaveLength(1);
+        expect(replier.replies[0].comment.body).toBe('because');
+        expect(replier.replies[0].parent?.id).toBe('10');
+        expect(replier.replies[0].thread.rootId).toBe('10');
+    });
+
+    test('a reply in the review that opened its thread stays only in the thread', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [review({ id: 1 })],
+            comments: [
+                comment({ id: '10', review_id: 1 }),
+                comment({ id: '11', review_id: 1, in_reply_to: 10 }),
+            ],
+        });
+        expect(events).toHaveLength(1);
+        expect((events[0] as ReviewEvent).replies).toEqual([]);
+    });
+
+    test('gives a reply whose review never came back a slot of its own', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [review({ id: 1 })],
+            comments: [
+                comment({ id: '10', review_id: 1 }),
+                comment({
+                    id: '11',
+                    author: 'dana',
+                    review_id: 99,
+                    in_reply_to: 10,
+                    created_at: '2026-01-05T00:00:00Z',
+                }),
+            ],
+        });
+        expect(events.map(e => e.key)).toEqual(['review-1', 'review-99']);
+        expect(events[1]).toMatchObject({ author: 'dana', timestamp: '2026-01-05T00:00:00Z' });
+    });
+
+    test('shows every conversation comment on its own', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [],
+            comments: [
+                talk({ id: '1', author: 'carol', body: 'first' }),
+                talk({
+                    id: '2',
+                    author: 'dana',
+                    body: 'second',
+                    created_at: '2026-01-03T00:00:00Z',
+                }),
+            ],
+        });
+        expect(kinds(events)).toEqual(['comment', 'comment']);
+        expect(events.map(e => (e.kind === 'comment' ? e.comment.body : ''))).toEqual([
+            'first',
+            'second',
+        ]);
+    });
+
+    test('merges outdated comments into the review they came with', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [review({ id: 1, body: 'look' })],
+            comments: [comment({ id: '1', review_id: 1 })],
+            outdatedComments: [comment({ id: '2', review_id: 1, path: 'gone.ts', outdated: true })],
+        });
+        const e = events[0] as ReviewEvent;
+        expect(e.threads).toHaveLength(2);
+        expect(e.threads.some(t => t.outdated)).toBe(true);
+    });
+
+    test('leaves out unsubmitted local comments', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [],
+            comments: [comment({ id: '1', author: 'local' }), talk({ id: '2', author: 'local' })],
+        });
+        expect(events).toEqual([]);
+    });
+
+    test('dates a review without a submit time from its comments', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [review({ id: 7, submitted_at: '0001-01-01T00:00:00Z', body: 'x' })],
+            comments: [comment({ id: '1', review_id: 7, created_at: '2026-05-05T00:00:00Z' })],
+        });
+        expect(events[0].timestamp).toBe('2026-05-05T00:00:00Z');
+    });
+
+    test('an inline comment outside any review reads as its own review', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [],
+            comments: [comment({ id: '5', review_id: 0, author: 'erin' })],
+        });
+        expect(events[0]).toMatchObject({ kind: 'review', author: 'erin' });
+        expect((events[0] as ReviewEvent).threads).toHaveLength(1);
+    });
+
+    test('groups commits pushed together, and splits them around a comment', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [],
+            comments: [talk({ id: '1', created_at: '2026-01-03T00:00:00Z' })],
+            commits: [
+                commit('a', '2026-01-01T00:00:00Z'),
+                commit('b', '2026-01-02T00:00:00Z'),
+                commit('c', '2026-01-04T00:00:00Z'),
+            ],
+        });
+        expect(kinds(events)).toEqual(['commits', 'comment', 'commits']);
+        expect((events[0] as CommitsEvent).commits.map(c => c.sha)).toEqual(['a', 'b']);
+        expect((events[2] as CommitsEvent).commits.map(c => c.sha)).toEqual(['c']);
+    });
+
+    test('ends with the merge', () => {
+        const events = buildPRTimeline({
+            metadata: metadata({
+                state: 'merged',
+                merged_at: '2026-01-05T00:00:00Z',
+                closed_at: '2026-01-05T00:00:00Z',
+                merged_by: 'carol',
+            }),
+            reviews: [],
+            // Its author date can be after the merge (a rebase-merge, a clock).
+            comments: [],
+            commits: [commit('a', '2026-01-06T00:00:00Z')],
+        });
+        expect(kinds(events)).toEqual(['opened', 'commits', 'merged']);
+        expect(events[2]).toMatchObject({ author: 'carol', baseRef: 'main' });
+    });
+
+    test('ends a PR closed without merging with the close', () => {
+        const events = buildPRTimeline({
+            metadata: metadata({ state: 'closed', closed_at: '2026-01-05T00:00:00Z' }),
+            reviews: [],
+            comments: [],
+        });
+        expect(kinds(events)).toEqual(['opened', 'closed']);
+    });
+
+    test('an open PR has no end', () => {
+        const events = buildPRTimeline({ metadata: metadata(), reviews: [], comments: [] });
+        expect(kinds(events)).toEqual(['opened']);
+    });
+});
+
+describe('summarizeTimeline', () => {
+    test('counts commits, comments, reviews and open threads', () => {
+        const events = buildPRTimeline({
+            metadata: metadata(),
+            reviews: [
+                review({ id: 1, state: 'CHANGES_REQUESTED' }),
+                review({ id: 2, state: 'APPROVED' }),
+            ],
+            comments: [
+                talk({ id: '1' }),
+                comment({ id: '2', review_id: 1, resolved: true }),
+                comment({ id: '3', review_id: 1, in_reply_to: 2, resolved: true }),
+                comment({ id: '4', review_id: 1, path: 'b.ts' }),
+            ],
+            outdatedComments: [comment({ id: '5', review_id: 1, path: 'c.ts', outdated: true })],
+            commits: [commit('a', '2026-01-01T00:00:00Z'), commit('b', '2026-01-01T01:00:00Z')],
+        });
+        expect(summarizeTimeline(events)).toEqual({
+            commits: 2,
+            comments: 5,
+            reviews: 2,
+            threads: 3,
+            openThreads: 2,
+            openOutdatedThreads: 1,
+        });
+    });
+});
+
+describe('foldTimeline', () => {
+    const events = (n: number): TimelineEvent[] =>
+        Array.from({ length: n }, (_, i) => ({ kind: 'closed', key: `e${i}`, timestamp: '' }));
+
+    test('shows a short timeline whole', () => {
+        const folded = foldTimeline(events(14));
+        expect(folded.head).toHaveLength(14);
+        expect(folded.hidden).toEqual([]);
+    });
+
+    test('keeps the description and the newest events of a long one', () => {
+        const folded = foldTimeline(events(20));
+        expect(folded.head.map(e => e.key)).toEqual(['e0']);
+        expect(folded.hidden).toHaveLength(11);
+        expect(folded.tail.map(e => e.key)).toEqual([
+            'e12',
+            'e13',
+            'e14',
+            'e15',
+            'e16',
+            'e17',
+            'e18',
+            'e19',
+        ]);
+    });
+});
+
+describe('reviewerStandings', () => {
+    test('one line per reviewer, at their weightiest standing', () => {
+        const standings = reviewerStandings(
+            metadata({
+                commented_by: ['bob', 'carol'],
+                approved_by: ['carol'],
+                changes_requested_by: ['dana'],
+                reviewers: ['bob', 'erin'],
+                requested_teams: ['core'],
+            })
+        );
+        const byLogin = Object.fromEntries(
+            standings.map(s => [(s.team ? 'team:' : '') + s.login, s.state])
+        );
+        expect(byLogin).toEqual({
+            // Asked again after commenting: the old review is stale.
+            bob: 'requested',
+            carol: 'approved',
+            dana: 'changes_requested',
+            erin: 'requested',
+            'team:core': 'requested',
+        });
+    });
+
+    test('leaves out the author answering their own threads', () => {
+        expect(reviewerStandings(metadata({ commented_by: ['alice'] }))).toEqual([]);
+    });
+});
+
+describe('commit helpers', () => {
+    test('split a message into its title and body', () => {
+        const message = 'Fix the thing\n\nIt was broken.\nNow it is not.';
+        expect(commitTitle(message)).toBe('Fix the thing');
+        expect(commitBody(message)).toBe('It was broken.\nNow it is not.');
+        expect(commitBody('Just a title')).toBe('');
+        expect(shortSha('0123456789abcdef')).toBe('0123456');
+    });
+});
+
+describe('hunkTail', () => {
+    test('quotes the last lines of a hunk, without its header', () => {
+        const hunk = '@@ -1,5 +1,6 @@\n a\n b\n-c\n+C\n+D\n e\n';
+        expect(hunkTail(hunk)).toEqual([
+            { kind: 'deletion', text: 'c' },
+            { kind: 'addition', text: 'C' },
+            { kind: 'addition', text: 'D' },
+            { kind: 'context', text: 'e' },
+        ]);
+        expect(hunkTail('')).toEqual([]);
+        expect(hunkTail('@@ -1 +1 @@\n+x\n\\ No newline at end of file', 2)).toEqual([
+            { kind: 'addition', text: 'x' },
+        ]);
+    });
+});
+
+describe('the Conversation fold', () => {
+    test('is remembered', () => {
+        const store = new Map<string, string>();
+        const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            value: {
+                getItem: (k: string) => store.get(k) ?? null,
+                setItem: (k: string, v: string) => void store.set(k, v),
+            },
+        });
+        try {
+            expect(loadConversationCollapsed()).toBe(false);
+            saveConversationCollapsed(true);
+            expect(loadConversationCollapsed()).toBe(true);
+            saveConversationCollapsed(false);
+            expect(loadConversationCollapsed()).toBe(false);
+        } finally {
+            if (original) Object.defineProperty(globalThis, 'localStorage', original);
+            else delete (globalThis as { localStorage?: unknown }).localStorage;
+        }
+    });
+});

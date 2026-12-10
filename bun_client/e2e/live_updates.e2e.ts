@@ -34,7 +34,6 @@ test.describe('live updates', () => {
         });
 
         await expect(toast(page)).toHaveText('carol commented');
-        await page.getByRole('button', { name: /Discussion/ }).click();
         await expect(page.getByText('Ship it once CI is green.')).toBeVisible();
         await expect(fileOnly).toBeVisible();
 

@@ -335,6 +335,10 @@ AI annotations come from [`GetAIOutput`](#rpchandlergetaioutput).
 | `changed_files`        | int      | Number of files changed by the PR                         |
 | `additions`            | int      | Lines added by the PR                                     |
 | `deletions`            | int      | Lines removed by the PR                                   |
+| `created_at`           | string   | When the PR was opened (RFC 3339). Absent from metadata cached before it was kept |
+| `merged_at`            | string   | When the PR was merged (RFC 3339); absent unless it was    |
+| `closed_at`            | string   | When the PR was closed, merged or not (RFC 3339); absent while it is open |
+| `merged_by`            | string   | Who merged it; only known after a single-PR fetch, since GitHub's PR listings leave it out |
 
 #### Using the Worktree
 

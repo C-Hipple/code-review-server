@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Reactions, { reactionTooltip } from './components/review/Reactions';
 import type { Comment, Reaction, ReviewData } from './components/review/types';
-import { buildDiscussionTimeline } from './discussion_utils';
+import { buildPRTimeline, type CommentEvent, type ReviewEvent } from './pr_timeline';
 
 const reaction = (over: Partial<Reaction> = {}): Reaction => ({
     content: '+1',
@@ -79,44 +79,38 @@ describe('Reactions', () => {
     });
 });
 
-describe('buildDiscussionTimeline reactions', () => {
-    test('carries a review body reactions onto its timeline entry', () => {
-        const entries = buildDiscussionTimeline(
+describe('timeline reactions', () => {
+    const timeline = (reviews: ReviewData[], comments: Comment[]) =>
+        buildPRTimeline({ metadata: null, reviews, comments });
+
+    test('carries a review body reactions onto its event', () => {
+        const events = timeline(
             [review({ id: 900, reactions: [reaction({ content: 'hooray', emoji: '🎉' })] })],
-            [],
             []
         );
-        expect(entries).toHaveLength(1);
-        expect(entries[0].reactions?.[0].content).toBe('hooray');
+        expect(events).toHaveLength(1);
+        expect((events[0] as ReviewEvent).reactions?.[0].content).toBe('hooray');
     });
 
-    test('carries a standalone comment reactions onto its entry', () => {
-        const entries = buildDiscussionTimeline(
+    test('keeps a conversation comment reactions on the comment', () => {
+        const events = timeline(
             [],
-            [comment({ id: '1', reactions: [reaction({ users: ['bob'] })] })],
-            []
+            [comment({ id: '1', reactions: [reaction({ users: ['bob'] })] })]
         );
-        expect(entries).toHaveLength(1);
-        expect(entries[0].reactions?.[0].users).toEqual(['bob']);
+        expect(events).toHaveLength(1);
+        expect((events[0] as CommentEvent).comment.reactions?.[0].users).toEqual(['bob']);
     });
 
     // An inline thread renders its comments individually, each with its own
-    // chips, so the entry wrapping it must not repeat the root's.
-    test('leaves an inline thread entry without entry-level reactions', () => {
-        const entries = buildDiscussionTimeline(
+    // chips, so the event wrapping it must not repeat the root's.
+    test('leaves an inline thread event without event-level reactions', () => {
+        const events = timeline(
             [],
-            [
-                comment({
-                    id: '1',
-                    path: 'src/a.ts',
-                    position: '3',
-                    reactions: [reaction()],
-                }),
-            ],
-            []
+            [comment({ id: '1', path: 'src/a.ts', position: '3', reactions: [reaction()] })]
         );
-        expect(entries).toHaveLength(1);
-        expect(entries[0].reactions).toBeUndefined();
-        expect(entries[0].threads[0].comments[0].reactions?.[0].content).toBe('+1');
+        expect(events).toHaveLength(1);
+        const e = events[0] as ReviewEvent;
+        expect(e.reactions).toBeUndefined();
+        expect(e.threads[0].comments[0].reactions?.[0].content).toBe('+1');
     });
 });

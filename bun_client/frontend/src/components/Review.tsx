@@ -51,6 +51,7 @@ import {
     saveTrayWidth,
     type TrayThread,
 } from '../comment_tray_utils';
+import { loadConversationCollapsed, saveConversationCollapsed } from '../pr_timeline';
 import {
     dockViewer as dockViewerState,
     undockTab as undockTabState,
@@ -78,13 +79,13 @@ import FilteredDiffBanner from './review/FilteredDiffBanner';
 import MobileReviewBar from './review/MobileReviewBar';
 import OutdatedCommentsPanel from './review/OutdatedCommentsPanel';
 import PluginsPanel from './review/PluginsPanel';
-import PRHeader from './review/PRHeader';
-import PRDiscussion from './review/PRDiscussion';
+import PROverview from './review/PROverview';
 import ReviewSubmitModal from './review/ReviewSubmitModal';
 import { buildDiffTheme } from './review/diff_theme';
 import {
     slugify,
     type Comment,
+    type CommitInfo,
     type PRAnnotation,
     type PRMetadata,
     type PRResponse,
@@ -162,6 +163,7 @@ export default function Review({
     const [comments, setComments] = useState<Comment[]>([]);
     const [outdatedComments, setOutdatedComments] = useState<Comment[]>([]);
     const [reviews, setReviews] = useState<PRResponse['reviews']>([]);
+    const [commits, setCommits] = useState<CommitInfo[]>([]);
     const [metadata, setMetadata] = useState<PRMetadata | null>(null);
     // Loaded when the PR opens, and read again as the server announces plugins
     // starting and finishing.
@@ -211,8 +213,15 @@ export default function Review({
         });
     };
     const [activeOutdatedFile, setActiveOutdatedFile] = useState<string | null>(null);
-    // Description starts expanded — it's the context for everything below it.
-    const [descCollapsed, setDescCollapsed] = useState(false);
+    // The Conversation (description and timeline) starts open — it's the
+    // context for everything below it — unless the reader folded it away last
+    // time, which is remembered across PRs.
+    const [conversationCollapsed, setConversationCollapsed] = useState(loadConversationCollapsed);
+    const toggleConversation = () =>
+        setConversationCollapsed(c => {
+            saveConversationCollapsed(!c);
+            return !c;
+        });
     // On phones, wrap long diff lines by default so they read without
     // horizontal scrolling; keep `pre` (scroll) as the default on desktop where
     // column alignment matters more.
@@ -526,6 +535,7 @@ export default function Review({
         setComments(res.comments || []);
         setOutdatedComments(res.outdated_comments || []);
         setReviews(res.reviews || []);
+        setCommits(res.commits || []);
         setMetadata(res.metadata || null);
         setFeedbackBody(res.feedback || '');
     };
@@ -627,6 +637,7 @@ export default function Review({
         setComments(unlessSame(res.comments || []));
         setOutdatedComments(unlessSame(res.outdated_comments || []));
         setReviews(unlessSame(res.reviews || []));
+        setCommits(unlessSame(res.commits || []));
         setMetadata(unlessSame<PRMetadata | null>(res.metadata || null));
         // Comments and a push can change what the AI features' results cover,
         // which no AI change event reports. The plugins a push re-runs
@@ -1304,6 +1315,14 @@ export default function Review({
         revealThreadInDiff(thread.rootId, thread.path);
     };
 
+    // A thread's file in the timeline: open it in the tray and take the diff
+    // to its line. On a phone the tray would cover the diff it scrolled to.
+    const openThreadFromTimeline = (rootId: string, path: string) => {
+        setSelectedThreadId(rootId);
+        if (!isMobile) setTrayOpen(true);
+        revealThreadInDiff(rootId, path);
+    };
+
     // A commented row's badge: open the tray on the row's first thread, or
     // close it when it is already showing one of them.
     const openThreadsInTray = (rootIds: string[]) => {
@@ -1438,22 +1457,20 @@ export default function Review({
 
     return (
         <div className="review-container" style={isMobile ? { paddingBottom: '72px' } : undefined}>
-            {/* PR Header Section */}
+            {/* The PR's title, then its Conversation: the description and
+                every commit, comment and review since, beside its reviewers */}
             {metadata && (
-                <PRHeader
+                <PROverview
                     metadata={metadata}
-                    descCollapsed={descCollapsed}
-                    onToggleDescCollapsed={() => setDescCollapsed(c => !c)}
+                    reviews={reviews}
+                    comments={comments}
+                    outdatedComments={outdatedComments}
+                    commits={commits}
+                    collapsed={conversationCollapsed}
+                    onToggleCollapsed={toggleConversation}
+                    onOpenThread={openThreadFromTimeline}
                 />
             )}
-
-            {/* PR discussion: reviews and their comment threads, chronologically */}
-            <PRDiscussion
-                reviews={reviews}
-                comments={comments}
-                outdatedComments={outdatedComments}
-                onJumpToFile={scrollToFile}
-            />
 
             {/* Toolbar */}
             <div

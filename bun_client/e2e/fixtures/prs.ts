@@ -58,6 +58,15 @@ export interface ReviewJSON {
     reactions: unknown[];
 }
 
+// server/renderer.go CommitJSON.
+export interface CommitJSON {
+    sha: string;
+    message: string;
+    author: string;
+    date: string;
+    url: string;
+}
+
 export interface PRFixture {
     item: ReviewItem;
     body: string;
@@ -67,6 +76,11 @@ export interface PRFixture {
     diff: string;
     comments: CommentJSON[];
     reviews: ReviewJSON[];
+    // The PR's commits, oldest first; none when left out.
+    commits?: CommitJSON[];
+    // When it was merged, and by whom: a DONE PR with one reads as merged.
+    mergedAt?: string;
+    mergedBy?: string;
     plugins: Record<string, unknown>;
     // The PR's labels; ['e2e'] when left out.
     labels?: string[];
@@ -259,6 +273,22 @@ export function buildFixtures(): PRFixture[] {
                     position: '3',
                     in_reply_to: 5001,
                 }),
+            ],
+            commits: [
+                {
+                    sha: 'c0ffee1a2b3c4d5e6f708192a3b4c5d6e7f80912',
+                    message: 'Add formatGreeting\n\nOne place to build the greeting.',
+                    author: 'Alice',
+                    date: created(0.9),
+                    url: 'https://github.com/acme/widgets/commit/c0ffee1a2b3c4d5e6f708192a3b4c5d6e7f80912',
+                },
+                {
+                    sha: 'beef2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b',
+                    message: 'Use formatGreeting from the CLI',
+                    author: 'Alice',
+                    date: created(0.8),
+                    url: 'https://github.com/acme/widgets/commit/beef2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b',
+                },
             ],
             reviews: [
                 {

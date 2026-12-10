@@ -96,6 +96,27 @@ export interface PRMetadata {
     url: string;
     repo_path: string;
     worktree_path: string;
+    // The PR's size, as GitHub counts it. Absent from metadata a cycle cached.
+    changed_files?: number;
+    additions?: number;
+    deletions?: number;
+    // When the PR was opened, merged and closed (RFC 3339), and who merged it:
+    // the start and end of the timeline. Absent when unknown — metadata cached
+    // before the server kept them, or a merger only a single-PR fetch names.
+    created_at?: string;
+    merged_at?: string;
+    closed_at?: string;
+    merged_by?: string;
+}
+
+// One of the PR's commits, oldest first as GitHub lists them. `author` is the
+// commit's author name (not a login) and `date` its author date.
+export interface CommitInfo {
+    sha: string;
+    message: string;
+    author: string;
+    date: string;
+    url: string;
 }
 
 export interface PRResponse {
@@ -104,6 +125,8 @@ export interface PRResponse {
     comments: Comment[];
     outdated_comments: Comment[];
     reviews: ReviewData[];
+    // Absent from a reply that doesn't carry the PR (and from older servers).
+    commits?: CommitInfo[];
     metadata: PRMetadata;
     feedback: string;
     // Annotations from every plugin that has already run for this PR, each

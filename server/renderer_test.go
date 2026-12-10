@@ -1426,3 +1426,30 @@ func TestPRState(t *testing.T) {
 		}
 	}
 }
+
+func TestPRMetadataTimelineTimes(t *testing.T) {
+	opened := github.Timestamp{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("x", 3600))}
+	if got := timestampString(&opened); got != "2026-01-02T02:04:05Z" {
+		t.Errorf("timestampString = %q, want UTC RFC 3339", got)
+	}
+	if got := timestampString(nil); got != "" {
+		t.Errorf("timestampString(nil) = %q, want empty", got)
+	}
+	if got := timestampString(&github.Timestamp{}); got != "" {
+		t.Errorf("timestampString(zero) = %q, want empty", got)
+	}
+
+	// An open PR's metadata says nothing about merging or closing.
+	data, err := json.Marshal(PRMetadata{Number: 1, CreatedAt: "2026-01-02T02:04:05Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"created_at":"2026-01-02T02:04:05Z"`) {
+		t.Errorf("created_at missing: %s", data)
+	}
+	for _, key := range []string{`"merged_at"`, `"closed_at"`, `"merged_by"`} {
+		if strings.Contains(string(data), key) {
+			t.Errorf("an open PR's metadata has %s: %s", key, data)
+		}
+	}
+}

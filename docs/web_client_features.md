@@ -252,7 +252,7 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
 - **URL-driven state** — `?owner=&repo=&number=` opens the review view;
   `&view=plugins` opens the plugin view and `&view=ai` the AI view. Set via
   `history.pushState`, and a `popstate` listener makes browser back/forward work.
-- **Deep links** — any review is a shareable URL; the PR header has a Copy URL button.
+- **Deep links** — any review is a shareable URL; the PR overview has a Copy URL button.
 - **Modifier-aware links** — list rows and the home link are real `<a>` elements;
   ctrl/cmd/shift/alt clicks fall through to normal browser behavior, plain clicks are
   intercepted for SPA navigation.
@@ -268,56 +268,64 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
   by `--topbar-height`); static in the review view, whose own sticky toolbar measures
   itself against the viewport top.
 
-### 3.3 PR header (`PRHeader.tsx`)
+### 3.3 PR overview (`PROverview.tsx`)
 
-Rendered from `GetPR`'s `metadata`:
+The top of a review, built from one `GetPR` payload (`metadata`, `reviews`,
+`comments`, `outdated_comments`, `commits`); the client makes no extra request for
+it.
 
-- State pill (open / closed / merged, or a Draft badge) and PR number.
-- Info grid: base ← head branch, author, CI status (color-coded by
-  success / pending / failure), requested reviewers and requested teams,
-  approved-by, changes-requested-by, commented-by.
-- Labels, assignees, milestone row.
-- Collapsible markdown description, with HTML comments stripped (PR templates are
-  full of them) and embedded images rendered — see
-  [3.6](#36-comments). Expanded by default.
-- CI failure list when `ci_failures` is non-empty.
-- Links out: GitHub button and Copy URL button.
+- **Title line** — the title and number, GitHub and Copy URL buttons, and one line
+  saying what the PR is: state pill (Open / Draft / Merged / Closed),
+  `alice wants to merge 3 commits into main from alice/branch · opened 3 hours ago`,
+  its size (`changed_files`, `+additions`, `−deletions`) and whether its checks pass.
+- **Conversation bar** — folds the rest away to leave the diff, remembered across
+  PRs (`crs.conversationCollapsed` in localStorage). While folded it still says what
+  is there: commits, comments and reviews counted, unresolved threads, approvals,
+  and whether changes were requested.
+- **Sidebar** — every reviewer once, at their weightiest standing
+  (`reviewerStandings`: a pending re-request outranks changes requested, which
+  outranks an approval, which outranks a comment; the author answering their own
+  threads is left out), requested teams, checks with their failures, assignees,
+  labels and milestone. Below 1000px it moves above the timeline.
 
-### 3.4 PR discussion (`PRDiscussion.tsx`, `discussion_utils.ts`)
+### 3.4 PR timeline (`pr_timeline.ts`, `discussion_utils.ts`)
 
-The PR's conversation history, collapsed by default so the diff stays near the top.
-Where the earlier version only listed review bodies, this joins `reviews[]` to the
-comments each review was submitted with — via `review_id` — and lays them out
-chronologically, the way GitHub's review UI does:
+The Conversation is the PR's history as GitHub's Conversation tab tells it, oldest
+first (`buildPRTimeline`):
 
-- **One row per timeline entry**, oldest first: a submitted review with its threads,
-  or a standalone comment belonging to no review. The row header reads
-  `@author · requested changes · with 4 comments · 2 resolved · 2 open (1 outdated) · yesterday`.
-- **Reviews the API didn't return still appear**, reconstructed from their comments'
-  `review_id`, rather than their threads being dropped.
-- **Empty bookkeeping reviews are hidden** — GitHub creates a bodiless review row
-  behind a single inline comment, which is noise in a timeline.
-- **Threads are collapsible and state-badged**; resolved ones start folded, since
-  that is what resolving them meant. Clicking a thread's file path jumps the diff to
-  that file.
-- `comments` and `outdated_comments` are merged before grouping, because a single
-  review's threads routinely span both.
+- **The description leads**, as a card like any comment, with HTML comments stripped
+  (PR templates are full of them) and embedded images rendered — see
+  [3.6](#36-comments). A long one is cut off with a fade and opened in place, not
+  scrolled inside a box.
+- **Commits** (`commits[]`) pushed together are one event — `Alice added 2 commits`
+  — each with its title, its full message on request, and its short SHA linking to
+  GitHub. `author` is the commit's author name, not a login.
+- **Conversation comments** (no file, no review) are cards of their own.
+- **Reviews** read as GitHub writes them — approved these changes, requested
+  changes, reviewed — with their body and each thread they opened: its file (a click
+  opens the thread in the comment tray and takes the diff to its line), the last
+  lines of its `diff_hunk`, and the conversation, indented by reply. Resolved threads
+  start folded. `comments` and `outdated_comments` are merged before grouping,
+  because one review's threads routinely span both.
+- **Nothing said on the PR is left out.** A bare approval is a one-line event. A
+  reply submitted with a later review (GitHub makes a review of its own for a reply)
+  shows with that review, at its time, quoting what it answered — as well as in its
+  thread. A review the API didn't return is rebuilt from its comments' `review_id`.
+  Only unsubmitted local comments are left out: they aren't on the PR yet.
+- **It ends with the merge or close**, from `merged_at` / `closed_at` /
+  `merged_by`.
+- **A long timeline folds its middle** (`foldTimeline`): past 14 events it keeps the
+  description and the newest eight, with the rest behind a button.
 
 Counting rule, which is easy to get wrong: **resolved and outdated overlap.** A
-thread can be both, so the summary treats resolved/open as the partition and reports
-outdated only against the open threads — an outdated thread you already resolved
-needs nothing from you. Individual threads still show both badges. See
-`summarizeDiscussion` in `discussion_utils.ts`, which exposes
-`unresolvedOutdatedThreads` alongside the `outdatedThreads` total.
+thread can be both, so the bar counts unresolved threads, and outdated only among
+those (`summarizeTimeline`); individual threads still show both chips.
 
 Reactions are rendered as chips under the body they belong to — a review summary, a
-standalone comment, or each comment inside a thread — with the reactors' logins in
+conversation comment, or each comment inside a thread — with the reactors' logins in
 the hover text and your own reaction outlined in the accent colour. A 👍 from the
 author is an acknowledgement that never arrives as a reply, which is the whole
 reason they are shown.
-
-All of this is derived from one `GetPR` payload; the client makes no extra request
-for it.
 
 ### 3.5 Diff rendering (`DiffView.tsx`, `diff_utils.ts`)
 
@@ -942,8 +950,8 @@ basics:
   [3.10](#310-plugin-annotations-in-the-diff-annotation_utilsts)), but this field is
   there for clients that don't read plugin output separately.
 - [`comments[].review_id`](protocol.md#comment-object-commentjson) — ties a comment
-  to the review that submitted it, which is what makes the discussion timeline in
-  [3.4](#34-pr-discussion-prdiscussiontsx-discussion_utilsts) possible.
+  to the review that submitted it, which is what makes the timeline in
+  [3.4](#34-pr-timeline-pr_timelinets-discussion_utilsts) possible.
 - [`comments[].resolved` / `resolved_by` / `thread_id`](protocol.md#review-thread-resolution)
   — review-thread resolution. The server fetches this from GitHub's GraphQL API
   (REST has no equivalent) and folds it into the same payload, so a client gets it

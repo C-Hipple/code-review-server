@@ -337,7 +337,9 @@ func (prb PRToOrgBridge) Details() []string {
 		// Format pre-fetched comments
 		comments_count, comments = formatComments(auxData.Comments)
 	} else {
-		comments_count, comments = getComments(*prb.PR.Base.Repo.Owner.Login, *prb.PR.Head.Repo.Name, *prb.PR.Number)
+		// The base repo: a fork's head repo can have another name, and the
+		// comments live on (and are cached under) the base.
+		comments_count, comments = getComments(prb.PR.Base.Repo.Owner.GetLogin(), prb.PR.Base.Repo.GetName(), prb.PR.GetNumber())
 	}
 	if len(comments) != 0 {
 		details = append(details, fmt.Sprintf("*** Comments [%v]\n", comments_count))
@@ -455,25 +457,58 @@ func removePRBodySections(body *string) string {
 	return cleaned
 }
 
+// getComments fetches the PR's review comments for its section entry, and
+// refreshes the PRComments cache on the way.
+//
+// That cache holds the conversation's comments too, since GetPRDetails reads
+// both kinds from it, so it is only rewritten once those have been fetched
+// as well: writing the review comments alone, as this used to, dropped every
+// conversation comment from the review view at each cycle that didn't warm
+// the PR. If the conversation's can't be fetched the cache is left as it is.
 func getComments(owner string, repo string, number int) (int, []string) {
-	comments, err := forge.ForRepo(owner, repo).ReviewComments(context.Background(), owner, repo, number)
+	f := forge.ForRepo(owner, repo)
+	ctx := context.Background()
+	comments, err := f.ReviewComments(ctx, owner, repo, number)
 	if err != nil {
 		slog.Error("Error getting Comments", "pr", number, "repo", repo, "error", err)
 		return 0, []string{}
 	}
 
-	// Store the result in the database
-	commentsJSON, marshalErr := json.Marshal(comments)
-	if marshalErr != nil {
-		slog.Error("Error marshaling comments for storage", "pr", number, "repo", repo, "error", marshalErr)
+	issueComments, err := f.IssueComments(ctx, owner, repo, number)
+	if err != nil {
+		slog.Warn("Error getting conversation comments; keeping the cached comments", "pr", number, "repo", repo, "error", err)
 	} else {
-		if err := config.C().DB.UpsertPRComments(number, repo, string(commentsJSON)); err != nil {
-			slog.Error("Error storing PR comments in database", "pr", number, "repo", repo, "error", err)
-			// Continue even if storage fails
-		}
+		cacheAllComments(config.C().DB, number, repo, combineComments(comments, issueComments))
 	}
 
 	return formatComments(comments)
+}
+
+// combineComments is what the PRComments cache holds: the review comments and
+// the conversation's comments (as PullRequestComments), oldest first.
+func combineComments(reviewComments []*github.PullRequestComment, issueComments []*github.IssueComment) []*github.PullRequestComment {
+	combined := make([]*github.PullRequestComment, 0, len(reviewComments)+len(issueComments))
+	combined = append(combined, reviewComments...)
+	for _, ic := range issueComments {
+		combined = append(combined, convertIssueToPRComment(ic))
+	}
+	sortCommentsByCreation(combined)
+	return combined
+}
+
+// cacheAllComments writes a combineComments result to the PRComments cache,
+// and reports whether it landed.
+func cacheAllComments(db *database.DB, number int, repo string, comments []*github.PullRequestComment) bool {
+	commentsJSON, err := json.Marshal(comments)
+	if err != nil {
+		slog.Error("Error marshaling comments for storage", "pr", number, "repo", repo, "error", err)
+		return false
+	}
+	if err := db.UpsertPRComments(number, repo, string(commentsJSON)); err != nil {
+		slog.Error("Error storing PR comments in database", "pr", number, "repo", repo, "error", err)
+		return false
+	}
+	return true
 }
 
 // formatComments formats pre-fetched PR comments into display strings

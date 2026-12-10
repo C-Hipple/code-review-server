@@ -23,9 +23,11 @@ right away instead of at the next background cycle. A PR drops out of a
 "needs review" section the moment its filters stop matching, and appears in
 any section whose filters now match it.
 
-In the web client, a review opens on the PR's header and diff; comment threads
-live in a tray down the right edge, and each commented line carries a badge that
-opens its thread there.
+In the web client, a review opens on the PR's title and its Conversation — the
+description, then every commit, comment and review in order, beside who is
+reviewing it — which folds away to leave the diff. Comment threads live in a tray
+down the right edge, and each commented line carries a badge that opens its
+thread there.
 
 ![Web client review with the comment tray](img/bun-review.png)
 

@@ -1,0 +1,890 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { authorHue, authorInitials } from '../../comment_tray_utils';
+import {
+    buildReplyTree,
+    flattenReplyTree,
+    relativeTime,
+    type ThreadSummary,
+} from '../../discussion_utils';
+import {
+    buildPRTimeline,
+    commitBody,
+    commitTitle,
+    foldTimeline,
+    hunkTail,
+    reviewerStandings,
+    shortSha,
+    summarizeTimeline,
+    type CommitsEvent,
+    type ReviewerStanding,
+    type ReviewEvent,
+    type TimelineEvent,
+    type TimelineReply,
+} from '../../pr_timeline';
+import GitHubMarkdown from '../GitHubMarkdown';
+import Reactions from './Reactions';
+import {
+    type Comment,
+    type CommitInfo,
+    type PRMetadata,
+    type ReviewData,
+    stripHtmlComments,
+} from './types';
+
+interface PROverviewProps {
+    metadata: PRMetadata;
+    reviews: ReviewData[];
+    comments: Comment[];
+    outdatedComments: Comment[];
+    commits: CommitInfo[];
+    // The Conversation (timeline and sidebar) is folded away; the title and
+    // its one-line summary stay.
+    collapsed: boolean;
+    onToggleCollapsed: () => void;
+    // Take the diff to a thread's line and open it in the comment tray.
+    onOpenThread: (rootId: string, path: string) => void;
+}
+
+const fullTime = (iso: string): string | undefined =>
+    iso && !iso.startsWith('0001') ? new Date(iso).toLocaleString() : undefined;
+
+function Time({ iso }: { iso: string }) {
+    const rel = relativeTime(iso);
+    if (!rel) return null;
+    return (
+        <time className="tl-time" dateTime={iso} title={fullTime(iso)}>
+            {rel}
+        </time>
+    );
+}
+
+function Avatar({ login, size = 32 }: { login: string; size?: number }) {
+    return (
+        <span
+            className="ct-avatar tl-avatar"
+            style={
+                {
+                    '--ct-hue': authorHue(login),
+                    width: size,
+                    height: size,
+                    fontSize: Math.round(size * 0.4),
+                } as React.CSSProperties
+            }
+            aria-hidden="true"
+        >
+            {authorInitials(login)}
+        </span>
+    );
+}
+
+// A body as people wrote it. HTML comments (templates' hidden prompts, bots'
+// bookkeeping) are taken out, as GitHub hides them.
+function Body({ text }: { text: string }) {
+    return (
+        <div className="pr-description tl-markdown">
+            <GitHubMarkdown>{stripHtmlComments(text)}</GitHubMarkdown>
+        </div>
+    );
+}
+
+const STATE_LABEL: Record<string, { label: string; icon: string }> = {
+    open: { label: 'Open', icon: '○' },
+    draft: { label: 'Draft', icon: '◌' },
+    merged: { label: 'Merged', icon: '⑂' },
+    closed: { label: 'Closed', icon: '✕' },
+};
+
+function stateKey(metadata: PRMetadata): string {
+    const state = (metadata.state || '').toLowerCase();
+    if (state === 'merged' || metadata.merged_at) return 'merged';
+    if (state === 'closed') return 'closed';
+    return metadata.draft ? 'draft' : 'open';
+}
+
+function ciKind(status: string): 'success' | 'failure' | 'pending' | 'neutral' {
+    const s = status.toLowerCase();
+    if (s.startsWith('success') || s.startsWith('passed')) return 'success';
+    if (s.startsWith('failure') || s.startsWith('failed') || s.startsWith('error'))
+        return 'failure';
+    if (s.startsWith('pending') || s.startsWith('running')) return 'pending';
+    return 'neutral';
+}
+
+const CI_ICON = { success: '✓', failure: '✗', pending: '●', neutral: '○' } as const;
+
+function CopyLink({ url }: { url: string }) {
+    const [copied, setCopied] = useState(false);
+    return (
+        <button
+            type="button"
+            className="pro-btn"
+            onClick={() =>
+                navigator.clipboard.writeText(url).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                })
+            }
+            title="Copy the PR's URL"
+        >
+            {copied ? '✓ Copied' : '⎘ Copy URL'}
+        </button>
+    );
+}
+
+// ── Timeline events ─────────────────────────────────────────────────────────
+
+// The description: a card like every comment, so it reads as the first thing
+// said on the PR. A long one is cut off with a fade and opened in place,
+// rather than scrolled inside a box.
+function OpenedItem({
+    author,
+    timestamp,
+    body,
+    htmlUrl,
+}: {
+    author: string;
+    timestamp: string;
+    body: string;
+    htmlUrl: string;
+}) {
+    const [expanded, setExpanded] = useState(false);
+    const [overflows, setOverflows] = useState(false);
+    const bodyRef = useRef<HTMLDivElement | null>(null);
+    const text = stripHtmlComments(body).trim();
+    useLayoutEffect(() => {
+        const el = bodyRef.current;
+        if (!el) return;
+        const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 4);
+        measure();
+        const ro = new ResizeObserver(measure);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, [text]);
+    return (
+        <li className="tl-item">
+            <span className="tl-marker">
+                <Avatar login={author} />
+            </span>
+            <div className="tl-card tl-card-opened">
+                <div className="tl-card-head">
+                    <span className="tl-head-text">
+                        <span className="tl-author">{author}</span>
+                        <span>opened this pull request</span>
+                        <Time iso={timestamp} />
+                    </span>
+                    {htmlUrl && (
+                        <a
+                            className="tl-head-link"
+                            href={htmlUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open on GitHub"
+                        >
+                            ↗
+                        </a>
+                    )}
+                </div>
+                {text ? (
+                    <>
+                        <div
+                            ref={bodyRef}
+                            className={
+                                'tl-card-body tl-description' +
+                                (expanded ? ' is-expanded' : overflows ? ' is-clamped' : '')
+                            }
+                        >
+                            <Body text={body} />
+                        </div>
+                        {(overflows || expanded) && (
+                            <button
+                                type="button"
+                                className="tl-more"
+                                onClick={() => setExpanded(e => !e)}
+                                aria-expanded={expanded}
+                            >
+                                {expanded ? 'Show less' : 'Show the full description'}
+                            </button>
+                        )}
+                    </>
+                ) : (
+                    <div className="tl-card-body tl-empty">No description provided.</div>
+                )}
+            </div>
+        </li>
+    );
+}
+
+function CommentItem({ comment }: { comment: Comment }) {
+    return (
+        <li className="tl-item">
+            <span className="tl-marker">
+                <Avatar login={comment.author} />
+            </span>
+            <div className="tl-card">
+                <div className="tl-card-head">
+                    <span className="tl-head-text">
+                        <span className="tl-author">{comment.author}</span>
+                        <span>commented</span>
+                        <Time iso={comment.created_at} />
+                    </span>
+                    {comment.html_url && (
+                        <a
+                            className="tl-head-link"
+                            href={comment.html_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open on GitHub"
+                        >
+                            ↗
+                        </a>
+                    )}
+                </div>
+                <div className="tl-card-body">
+                    <Body text={comment.body} />
+                    <Reactions reactions={comment.reactions} />
+                </div>
+            </div>
+        </li>
+    );
+}
+
+function CommitRow({ commit, showAuthor }: { commit: CommitInfo; showAuthor: boolean }) {
+    const [open, setOpen] = useState(false);
+    const body = commitBody(commit.message);
+    return (
+        <li className="tl-commit">
+            <span className="tl-commit-dot" aria-hidden="true" />
+            <div className="tl-commit-main">
+                <div className="tl-commit-line">
+                    <span className="tl-commit-title" title={commit.message}>
+                        {commitTitle(commit.message)}
+                    </span>
+                    {body && (
+                        <button
+                            type="button"
+                            className="tl-commit-expand"
+                            onClick={() => setOpen(o => !o)}
+                            aria-expanded={open}
+                            title={open ? 'Hide the commit message' : 'Show the commit message'}
+                        >
+                            …
+                        </button>
+                    )}
+                    {showAuthor && <span className="tl-commit-author">{commit.author}</span>}
+                    {commit.url ? (
+                        <a
+                            className="tl-sha"
+                            href={commit.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={commit.sha}
+                        >
+                            {shortSha(commit.sha)}
+                        </a>
+                    ) : (
+                        <code className="tl-sha" title={commit.sha}>
+                            {shortSha(commit.sha)}
+                        </code>
+                    )}
+                </div>
+                {open && <pre className="tl-commit-body">{body}</pre>}
+            </div>
+        </li>
+    );
+}
+
+function CommitsItem({ event }: { event: CommitsEvent }) {
+    const authors = Array.from(new Set(event.commits.map(c => c.author).filter(Boolean)));
+    const n = event.commits.length;
+    const what = `${n} commit${n === 1 ? '' : 's'}`;
+    return (
+        <li className="tl-item tl-event">
+            <span className="tl-marker">
+                <span className="tl-icon tl-icon-commit" aria-hidden="true" />
+            </span>
+            <div className="tl-event-main">
+                <div className="tl-event-line">
+                    {authors.length === 1 ? (
+                        <>
+                            <span className="tl-author">{authors[0]}</span> added {what}
+                        </>
+                    ) : (
+                        <>{what} added</>
+                    )}
+                    <Time iso={event.timestamp} />
+                </div>
+                <ul className="tl-commits">
+                    {event.commits.map(c => (
+                        <CommitRow key={c.sha} commit={c} showAuthor={authors.length > 1} />
+                    ))}
+                </ul>
+            </div>
+        </li>
+    );
+}
+
+function HunkQuote({ hunk }: { hunk: string }) {
+    const lines = hunkTail(hunk);
+    if (lines.length === 0) return null;
+    return (
+        <div className="tl-hunk">
+            {lines.map((l, i) => (
+                <div key={i} className={`tl-hunk-line is-${l.kind}`}>
+                    <span className="tl-hunk-sign" aria-hidden="true">
+                        {l.kind === 'addition' ? '+' : l.kind === 'deletion' ? '−' : ' '}
+                    </span>
+                    <code>{l.text || ' '}</code>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+function ThreadChips({ thread }: { thread: ThreadSummary }) {
+    return (
+        <>
+            {thread.outdated && (
+                <span
+                    className="ct-chip ct-chip-outdated"
+                    title="These lines are no longer in the current diff"
+                >
+                    Outdated
+                </span>
+            )}
+            {thread.resolved && (
+                <span
+                    className="ct-chip ct-chip-resolved"
+                    title={
+                        thread.resolvedBy
+                            ? `Resolved by ${thread.resolvedBy}`
+                            : 'Conversation resolved'
+                    }
+                >
+                    ✓ Resolved
+                </span>
+            )}
+        </>
+    );
+}
+
+function ThreadComment({ comment, depth }: { comment: Comment; depth: number }) {
+    return (
+        <div className="tl-thread-comment" style={{ marginLeft: Math.min(depth, 3) * 20 }}>
+            <Avatar login={comment.author} size={22} />
+            <div className="tl-thread-comment-main">
+                <div className="tl-thread-comment-meta">
+                    <span className="tl-author">{comment.author}</span>
+                    <Time iso={comment.created_at} />
+                </div>
+                <Body text={comment.body} />
+                <Reactions reactions={comment.reactions} compact />
+            </div>
+        </div>
+    );
+}
+
+function ThreadHead({
+    thread,
+    onOpenThread,
+    children,
+}: {
+    thread: ThreadSummary;
+    onOpenThread: (rootId: string, path: string) => void;
+    children?: React.ReactNode;
+}) {
+    return (
+        <div className="tl-thread-head">
+            <button
+                type="button"
+                className="tl-path"
+                onClick={() => onOpenThread(thread.rootId, thread.path)}
+                title={`Show ${thread.path} in the diff, with this thread in the comment tray`}
+            >
+                {thread.path || 'general comment'}
+            </button>
+            <ThreadChips thread={thread} />
+            {children}
+        </div>
+    );
+}
+
+// A review thread as GitHub quotes it in the timeline: its file, the lines it
+// was left on, and the conversation. A resolved one starts folded.
+function TimelineThread({
+    thread,
+    onOpenThread,
+}: {
+    thread: ThreadSummary;
+    onOpenThread: (rootId: string, path: string) => void;
+}) {
+    const [open, setOpen] = useState(!thread.resolved);
+    const nodes = useMemo(() => flattenReplyTree(buildReplyTree(thread.comments)), [thread]);
+    const root = thread.comments[0];
+    return (
+        <div className={'tl-thread' + (thread.resolved ? ' is-resolved' : '')}>
+            <ThreadHead thread={thread} onOpenThread={onOpenThread}>
+                {!open && <span className="tl-thread-who">{thread.participants.join(', ')}</span>}
+                <button
+                    type="button"
+                    className="tl-thread-toggle"
+                    onClick={() => setOpen(o => !o)}
+                    aria-expanded={open}
+                >
+                    {open
+                        ? 'Hide'
+                        : `Show ${thread.comments.length === 1 ? 'comment' : `${thread.comments.length} comments`}`}
+                </button>
+            </ThreadHead>
+            {open && (
+                <>
+                    <HunkQuote hunk={root.diff_hunk} />
+                    <div className="tl-thread-comments">
+                        {nodes.map(({ comment, depth }) => (
+                            <ThreadComment key={comment.id} comment={comment} depth={depth} />
+                        ))}
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}
+
+// A reply made in this review to a thread opened earlier: what it answered,
+// then the reply.
+function ReplyCard({
+    reply,
+    onOpenThread,
+}: {
+    reply: TimelineReply;
+    onOpenThread: (rootId: string, path: string) => void;
+}) {
+    const { comment, parent, thread } = reply;
+    const quoted = parent && stripHtmlComments(parent.body).replace(/\s+/g, ' ').trim();
+    return (
+        <div className={'tl-thread' + (thread.resolved ? ' is-resolved' : '')}>
+            <ThreadHead thread={thread} onOpenThread={onOpenThread} />
+            {parent && (
+                <div className="tl-reply-to" title={quoted}>
+                    in reply to <span className="tl-author">{parent.author}</span>: {quoted}
+                </div>
+            )}
+            <div className="tl-thread-comments">
+                <ThreadComment comment={comment} depth={0} />
+            </div>
+        </div>
+    );
+}
+
+const REVIEW_VERB: Record<string, { verb: string; icon: string; tone: string }> = {
+    APPROVED: { verb: 'approved these changes', icon: '✓', tone: 'success' },
+    CHANGES_REQUESTED: { verb: 'requested changes', icon: '±', tone: 'danger' },
+    DISMISSED: { verb: 'left a review, since dismissed', icon: '⊘', tone: 'muted' },
+    PENDING: { verb: 'has a review in progress', icon: '…', tone: 'muted' },
+    COMMENTED: { verb: 'reviewed', icon: '👁', tone: 'muted' },
+};
+
+function reviewVerb(event: ReviewEvent) {
+    const v = REVIEW_VERB[event.state] ?? REVIEW_VERB.COMMENTED;
+    // A review that only answered other threads reads as a reply.
+    if (
+        event.state === 'COMMENTED' &&
+        !event.body.trim() &&
+        event.threads.length === 0 &&
+        event.replies.length > 0
+    ) {
+        return { ...v, verb: 'replied', icon: '↩' };
+    }
+    return v;
+}
+
+function ReviewItem({
+    event,
+    onOpenThread,
+}: {
+    event: ReviewEvent;
+    onOpenThread: (rootId: string, path: string) => void;
+}) {
+    const v = reviewVerb(event);
+    const body = stripHtmlComments(event.body).trim();
+    const hasContent = body || event.threads.length > 0 || event.replies.length > 0;
+    return (
+        <li className={'tl-item tl-event' + (hasContent ? ' has-content' : '')}>
+            <span className="tl-marker">
+                <span className={`tl-icon tl-icon-${v.tone}`} aria-hidden="true">
+                    {v.icon}
+                </span>
+            </span>
+            <div className="tl-event-main">
+                <div className="tl-event-line">
+                    <Avatar login={event.author} size={20} />
+                    <span className="tl-author">{event.author}</span> {v.verb}
+                    <Time iso={event.timestamp} />
+                    {event.htmlUrl && (
+                        <a
+                            className="tl-head-link"
+                            href={event.htmlUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open on GitHub"
+                        >
+                            ↗
+                        </a>
+                    )}
+                </div>
+                {body && (
+                    <div className={`tl-card tl-review-body is-${v.tone}`}>
+                        <div className="tl-card-body">
+                            <Body text={event.body} />
+                            <Reactions reactions={event.reactions} />
+                        </div>
+                    </div>
+                )}
+                {event.threads.map(t => (
+                    <TimelineThread key={t.rootId} thread={t} onOpenThread={onOpenThread} />
+                ))}
+                {event.replies.map(r => (
+                    <ReplyCard key={r.comment.id} reply={r} onOpenThread={onOpenThread} />
+                ))}
+            </div>
+        </li>
+    );
+}
+
+function EndItem({ event }: { event: Extract<TimelineEvent, { kind: 'merged' | 'closed' }> }) {
+    const merged = event.kind === 'merged';
+    return (
+        <li className="tl-item tl-event tl-end">
+            <span className="tl-marker">
+                <span
+                    className={`tl-icon ${merged ? 'tl-icon-merged' : 'tl-icon-danger'}`}
+                    aria-hidden="true"
+                >
+                    {merged ? '⑂' : '✕'}
+                </span>
+            </span>
+            <div className="tl-event-main">
+                <div className="tl-event-line">
+                    {merged ? (
+                        event.author ? (
+                            <>
+                                <span className="tl-author">{event.author}</span> merged this into{' '}
+                                <code className="tl-ref">{event.baseRef}</code>
+                            </>
+                        ) : (
+                            <>
+                                Merged into <code className="tl-ref">{event.baseRef}</code>
+                            </>
+                        )
+                    ) : (
+                        <>Closed without merging</>
+                    )}
+                    <Time iso={event.timestamp} />
+                </div>
+            </div>
+        </li>
+    );
+}
+
+function EventItem({
+    event,
+    onOpenThread,
+}: {
+    event: TimelineEvent;
+    onOpenThread: (rootId: string, path: string) => void;
+}) {
+    switch (event.kind) {
+        case 'opened':
+            return (
+                <OpenedItem
+                    author={event.author}
+                    timestamp={event.timestamp}
+                    body={event.body}
+                    htmlUrl={event.htmlUrl}
+                />
+            );
+        case 'comment':
+            return <CommentItem comment={event.comment} />;
+        case 'commits':
+            return <CommitsItem event={event} />;
+        case 'review':
+            return <ReviewItem event={event} onOpenThread={onOpenThread} />;
+        case 'merged':
+        case 'closed':
+            return <EndItem event={event} />;
+    }
+}
+
+function Timeline({
+    events,
+    onOpenThread,
+}: {
+    events: TimelineEvent[];
+    onOpenThread: (rootId: string, path: string) => void;
+}) {
+    const [showAll, setShowAll] = useState(false);
+    const folded = foldTimeline(events);
+    const visible = showAll || folded.hidden.length === 0;
+    return (
+        <ol className="tl" aria-label="Timeline">
+            {(visible ? events : folded.head).map(e => (
+                <EventItem key={e.key} event={e} onOpenThread={onOpenThread} />
+            ))}
+            {!visible && (
+                <li className="tl-item tl-fold">
+                    <span className="tl-marker" />
+                    <button type="button" className="tl-fold-btn" onClick={() => setShowAll(true)}>
+                        Show {folded.hidden.length} earlier event
+                        {folded.hidden.length === 1 ? '' : 's'}
+                    </button>
+                </li>
+            )}
+            {!visible &&
+                folded.tail.map(e => (
+                    <EventItem key={e.key} event={e} onOpenThread={onOpenThread} />
+                ))}
+        </ol>
+    );
+}
+
+// ── Sidebar ─────────────────────────────────────────────────────────────────
+
+const STANDING: Record<ReviewerStanding['state'], { icon: string; title: string; tone: string }> = {
+    approved: { icon: '✓', title: 'Approved', tone: 'success' },
+    changes_requested: { icon: '±', title: 'Requested changes', tone: 'danger' },
+    commented: { icon: '💬', title: 'Left review comments', tone: 'muted' },
+    requested: { icon: '●', title: 'Review requested — awaiting their review', tone: 'warning' },
+};
+
+function Sidebar({ metadata }: { metadata: PRMetadata }) {
+    const reviewers = reviewerStandings(metadata);
+    const ci = metadata.ci_status ? ciKind(metadata.ci_status) : null;
+    return (
+        <aside className="pro-side" aria-label="Pull request details">
+            <section className="pro-side-section">
+                <h3>Reviewers</h3>
+                {reviewers.length === 0 ? (
+                    <div className="pro-side-empty">No reviews yet</div>
+                ) : (
+                    <ul className="pro-reviewers">
+                        {reviewers.map(r => {
+                            const s = STANDING[r.state];
+                            return (
+                                <li key={(r.team ? 'team:' : '') + r.login}>
+                                    {r.team ? (
+                                        <span className="pro-team-icon" aria-hidden="true">
+                                            ⚇
+                                        </span>
+                                    ) : (
+                                        <Avatar login={r.login} size={20} />
+                                    )}
+                                    <span className="pro-reviewer-name">
+                                        {r.team ? `team ${r.login}` : r.login}
+                                    </span>
+                                    <span
+                                        className={`pro-standing is-${s.tone}`}
+                                        title={s.title}
+                                        aria-label={s.title}
+                                    >
+                                        {s.icon}
+                                    </span>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+            </section>
+            {ci && (
+                <section className="pro-side-section">
+                    <h3>Checks</h3>
+                    <div className={`pro-ci is-${ci}`}>
+                        {CI_ICON[ci]} {metadata.ci_status}
+                    </div>
+                    {metadata.ci_failures?.length > 0 && (
+                        <ul className="pro-ci-failures">
+                            {metadata.ci_failures.map((f, i) => (
+                                <li key={i}>{f}</li>
+                            ))}
+                        </ul>
+                    )}
+                </section>
+            )}
+            {metadata.assignees?.length > 0 && (
+                <section className="pro-side-section">
+                    <h3>Assignees</h3>
+                    <ul className="pro-reviewers">
+                        {metadata.assignees.map(a => (
+                            <li key={a}>
+                                <Avatar login={a} size={20} />
+                                <span className="pro-reviewer-name">{a}</span>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            )}
+            {metadata.labels?.length > 0 && (
+                <section className="pro-side-section">
+                    <h3>Labels</h3>
+                    <div className="pro-labels">
+                        {metadata.labels.map(l => (
+                            <span key={l} className="pro-label">
+                                {l}
+                            </span>
+                        ))}
+                    </div>
+                </section>
+            )}
+            {metadata.milestone && (
+                <section className="pro-side-section">
+                    <h3>Milestone</h3>
+                    <div className="pro-side-text">{metadata.milestone}</div>
+                </section>
+            )}
+        </aside>
+    );
+}
+
+// ── The overview ────────────────────────────────────────────────────────────
+
+// The top of a review: the PR's title and one line saying what it is, then
+// its Conversation — the description and everything since, in order, beside
+// who is reviewing it — which folds away to leave the diff.
+export default function PROverview({
+    metadata,
+    reviews,
+    comments,
+    outdatedComments,
+    commits,
+    collapsed,
+    onToggleCollapsed,
+    onOpenThread,
+}: PROverviewProps) {
+    const events = useMemo(
+        () => buildPRTimeline({ metadata, reviews, comments, outdatedComments, commits }),
+        [metadata, reviews, comments, outdatedComments, commits]
+    );
+    const summary = useMemo(() => summarizeTimeline(events), [events]);
+    const state = stateKey(metadata);
+    const { label, icon } = STATE_LABEL[state];
+    const ci = metadata.ci_status ? ciKind(metadata.ci_status) : null;
+    const merged = state === 'merged';
+    const nCommits = commits.length;
+    const commitsText = nCommits > 0 ? `${nCommits} commit${nCommits === 1 ? '' : 's'}` : '';
+    const approvals = metadata.approved_by?.length ?? 0;
+    const changesRequested = metadata.changes_requested_by?.length ?? 0;
+
+    const counts = [
+        summary.commits > 0 && `${summary.commits} commit${summary.commits === 1 ? '' : 's'}`,
+        summary.comments > 0 && `${summary.comments} comment${summary.comments === 1 ? '' : 's'}`,
+        summary.reviews > 0 && `${summary.reviews} review${summary.reviews === 1 ? '' : 's'}`,
+    ].filter(Boolean);
+
+    return (
+        <section className="pr-overview">
+            <header className="pro-head">
+                <div className="pro-title-row">
+                    <h1 className="pro-title">
+                        {metadata.title} <span className="pro-number">#{metadata.number}</span>
+                    </h1>
+                    <div className="pro-actions">
+                        <a
+                            className="pro-btn"
+                            href={metadata.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            ↗ GitHub
+                        </a>
+                        <CopyLink url={metadata.url} />
+                    </div>
+                </div>
+                <div className="pro-meta">
+                    <span className={`pro-state is-${state}`}>
+                        <span aria-hidden="true">{icon}</span> {label}
+                    </span>
+                    <span className="pro-meta-text">
+                        <span className="tl-author">{metadata.author}</span>{' '}
+                        {merged ? 'merged' : 'wants to merge'} {commitsText && `${commitsText} `}
+                        into <code className="tl-ref">{metadata.base_ref}</code> from{' '}
+                        <code className="tl-ref">{metadata.head_ref}</code>
+                        {metadata.created_at && (
+                            <>
+                                {' '}
+                                · opened <Time iso={metadata.created_at} />
+                            </>
+                        )}
+                    </span>
+                    {(metadata.changed_files ?? 0) > 0 && (
+                        <span className="pro-size" title="Files changed, lines added and removed">
+                            {metadata.changed_files} file{metadata.changed_files === 1 ? '' : 's'}{' '}
+                            <span className="pro-add">+{metadata.additions ?? 0}</span>{' '}
+                            <span className="pro-del">−{metadata.deletions ?? 0}</span>
+                        </span>
+                    )}
+                    {ci && (
+                        <span
+                            className={`pro-ci-chip is-${ci}`}
+                            title={`Checks: ${metadata.ci_status}`}
+                        >
+                            {CI_ICON[ci]}{' '}
+                            {ci === 'success'
+                                ? 'Checks pass'
+                                : ci === 'failure'
+                                  ? 'Checks fail'
+                                  : ci === 'pending'
+                                    ? 'Checks running'
+                                    : metadata.ci_status}
+                        </span>
+                    )}
+                </div>
+            </header>
+
+            <button
+                type="button"
+                className="pro-bar"
+                onClick={onToggleCollapsed}
+                aria-expanded={!collapsed}
+                title={
+                    collapsed ? 'Show the description and timeline' : 'Fold the conversation away'
+                }
+            >
+                <span
+                    className={'pro-caret' + (collapsed ? ' is-collapsed' : '')}
+                    aria-hidden="true"
+                >
+                    ▾
+                </span>
+                <span className="pro-bar-title">Conversation</span>
+                <span className="pro-bar-counts">{counts.join(' · ')}</span>
+                {summary.openThreads > 0 && (
+                    <span
+                        className="ct-chip ct-chip-outdated"
+                        title={
+                            `${summary.openThreads} of ${summary.threads} review threads are unresolved` +
+                            (summary.openOutdatedThreads > 0
+                                ? `, ${summary.openOutdatedThreads} of them on lines no longer in the diff`
+                                : '')
+                        }
+                    >
+                        {summary.openThreads} unresolved thread
+                        {summary.openThreads === 1 ? '' : 's'}
+                    </span>
+                )}
+                {approvals > 0 && (
+                    <span className="ct-chip ct-chip-resolved">
+                        ✓ {approvals} approval{approvals === 1 ? '' : 's'}
+                    </span>
+                )}
+                {changesRequested > 0 && (
+                    <span className="ct-chip pro-chip-danger">± changes requested</span>
+                )}
+            </button>
+
+            {!collapsed && (
+                <div className="pro-body">
+                    <Timeline events={events} onOpenThread={onOpenThread} />
+                    <Sidebar metadata={metadata} />
+                </div>
+            )}
+        </section>
+    );
+}

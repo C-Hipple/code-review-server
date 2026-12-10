@@ -3391,3 +3391,923 @@ canvas {
     stroke: var(--accent) !important;
     stroke-width: 2.5px !important;
 }
+
+/* ── The review's overview (PROverview.tsx): the PR's title and summary line,
+   then its Conversation — a timeline of the description, commits, comments
+   and reviews as GitHub's Conversation tab shows them — beside a sidebar of
+   who is reviewing it. ──────────────────────────────────────────────────── */
+
+.pr-overview {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin-bottom: 16px;
+    overflow: hidden;
+}
+
+.pro-head {
+    padding: 18px 20px 14px;
+}
+
+.pro-title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+}
+
+.pro-title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.pro-number {
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
+.pro-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.pro-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-decoration: none;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.pro-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--text-tertiary);
+}
+
+.pro-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.pro-meta-text {
+    min-width: 0;
+    line-height: 1.6;
+}
+
+.pro-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 11px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--success);
+}
+
+.pro-state.is-draft {
+    background: var(--text-tertiary);
+}
+
+.pro-state.is-merged {
+    background: #8250df;
+}
+
+.pro-state.is-closed {
+    background: var(--danger);
+}
+
+.pro-size {
+    white-space: nowrap;
+}
+
+.pro-add {
+    color: var(--text-success);
+    font-weight: 600;
+}
+
+.pro-del {
+    color: var(--text-danger);
+    font-weight: 600;
+}
+
+.pro-ci-chip {
+    white-space: nowrap;
+    font-weight: 500;
+}
+
+.pro-ci-chip.is-success,
+.pro-ci.is-success {
+    color: var(--text-success);
+}
+
+.pro-ci-chip.is-failure,
+.pro-ci.is-failure {
+    color: var(--text-danger);
+}
+
+.pro-ci-chip.is-pending,
+.pro-ci.is-pending {
+    color: var(--text-warning);
+}
+
+.tl-ref {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    color: var(--accent);
+    background: var(--bg-info-dim);
+}
+
+.tl-author {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.tl-time {
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+/* The fold: a full-width bar between the title and the conversation. */
+.pro-bar {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 9px 20px;
+    border: none;
+    border-top: 1px solid var(--border);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.pro-bar:hover .pro-bar-title {
+    color: var(--accent);
+}
+
+.pro-bar .ct-chip {
+    font-size: 11px;
+}
+
+.pro-caret {
+    display: inline-block;
+    font-size: 11px;
+    transition: transform 0.15s ease;
+}
+
+.pro-caret.is-collapsed {
+    transform: rotate(-90deg);
+}
+
+.pro-bar-title {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.pro-bar-counts {
+    color: var(--text-secondary);
+}
+
+.pro-chip-danger {
+    color: var(--text-danger);
+    background: var(--bg-danger-dim);
+    border-color: var(--border-danger-dim);
+}
+
+.pro-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 240px;
+    gap: 28px;
+    padding: 20px 20px 8px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-primary);
+}
+
+/* ── Sidebar ── */
+
+.pro-side {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    font-size: 13px;
+    align-self: start;
+    position: sticky;
+    top: var(--review-sticky-top, 80px);
+}
+
+.pro-side-section {
+    padding: 0 0 14px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+}
+
+.pro-side-section:last-child {
+    border-bottom: none;
+}
+
+.pro-side-section h3 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.pro-side-empty,
+.pro-side-text {
+    color: var(--text-secondary);
+}
+
+.pro-reviewers {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.pro-reviewers li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.pro-reviewer-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+}
+
+.pro-team-icon {
+    width: 20px;
+    text-align: center;
+    color: var(--text-secondary);
+}
+
+.pro-standing {
+    flex-shrink: 0;
+    font-weight: 700;
+    width: 18px;
+    text-align: center;
+}
+
+.pro-standing.is-success {
+    color: var(--text-success);
+}
+
+.pro-standing.is-danger {
+    color: var(--text-danger);
+}
+
+.pro-standing.is-warning {
+    color: var(--text-warning);
+    font-size: 10px;
+}
+
+.pro-standing.is-muted {
+    font-size: 12px;
+}
+
+.pro-ci {
+    font-weight: 500;
+}
+
+.pro-ci-failures {
+    margin: 6px 0 0;
+    padding-left: 16px;
+    color: var(--text-danger);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.pro-labels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.pro-label {
+    padding: 1px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-merged);
+    background: var(--bg-merged-dim);
+    border: 1px solid var(--border-merged-dim);
+}
+
+/* ── Timeline ── */
+
+.tl {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+}
+
+.tl-item {
+    position: relative;
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
+    column-gap: 12px;
+    padding-bottom: 18px;
+}
+
+/* The rail down the left, through every marker. */
+.tl-item::before {
+    content: '';
+    position: absolute;
+    left: 19px;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--border);
+}
+
+.tl-item:first-child::before {
+    top: 16px;
+}
+
+.tl-item:last-child::before {
+    bottom: auto;
+    height: 16px;
+}
+
+.tl-item:only-child::before {
+    display: none;
+}
+
+.tl-marker {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+}
+
+.tl-avatar {
+    box-shadow: 0 0 0 3px var(--bg-primary);
+}
+
+.tl-event .tl-marker {
+    padding-top: 2px;
+}
+
+.tl-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    background: var(--bg-tertiary);
+    border: 2px solid var(--bg-primary);
+}
+
+.tl-icon-success {
+    color: #fff;
+    background: var(--success);
+}
+
+.tl-icon-danger {
+    color: #fff;
+    background: var(--danger);
+}
+
+.tl-icon-merged {
+    color: #fff;
+    background: #8250df;
+}
+
+.tl-icon-commit::after {
+    content: '';
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 2px solid var(--text-secondary);
+    background: var(--bg-tertiary);
+}
+
+.tl-event-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.tl-event-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    min-height: 32px;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.tl-event-line .tl-avatar {
+    box-shadow: none;
+}
+
+/* Who did what, and when: wraps as one line of text, beside the link. */
+.tl-head-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.tl-head-text > * + * {
+    margin-left: 6px;
+}
+
+.tl-head-link {
+    margin-left: auto;
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    text-decoration: none;
+    padding: 0 4px;
+}
+
+.tl-head-link:hover {
+    color: var(--accent);
+}
+
+/* Cards: the description, conversation comments, review bodies. */
+.tl-card {
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-primary);
+    overflow: hidden;
+}
+
+.tl-card-head {
+    display: flex;
+    align-items: baseline;
+    gap: 4px 6px;
+    padding: 8px 14px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border);
+}
+
+.tl-card-opened {
+    border-color: var(--border-info-dim);
+}
+
+.tl-card-opened .tl-card-head {
+    background: var(--bg-info-dim);
+    border-bottom-color: var(--border-info-dim);
+}
+
+.tl-card-body {
+    padding: 12px 16px;
+}
+
+.tl-empty {
+    color: var(--text-secondary);
+    font-style: italic;
+    font-size: 13px;
+}
+
+.tl-markdown {
+    font-size: 14px;
+    line-height: 1.65;
+    color: var(--text-primary);
+}
+
+.tl-markdown > :first-child {
+    margin-top: 0;
+}
+
+.tl-markdown > :last-child {
+    margin-bottom: 0;
+}
+
+.tl-markdown img {
+    max-width: 100%;
+}
+
+/* A long description is cut off with a fade, and opened in place. */
+.tl-description {
+    max-height: 420px;
+    overflow: hidden;
+    position: relative;
+}
+
+.tl-description.is-expanded {
+    max-height: none;
+}
+
+.tl-description.is-clamped::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 64px;
+    background: linear-gradient(transparent, var(--bg-primary));
+    pointer-events: none;
+}
+
+.tl-more {
+    display: block;
+    width: 100%;
+    padding: 8px;
+    border: none;
+    border-top: 1px solid var(--border);
+    background: var(--bg-secondary);
+    color: var(--accent);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.tl-more:hover {
+    text-decoration: underline;
+}
+
+.tl-review-body.is-success {
+    border-left: 3px solid var(--success);
+}
+
+.tl-review-body.is-danger {
+    border-left: 3px solid var(--danger);
+}
+
+/* Commits */
+.tl-commits {
+    list-style: none;
+    margin: -4px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.tl-commit {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+    padding: 3px 0;
+}
+
+.tl-commit-dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    margin-top: 6px;
+    border-radius: 50%;
+    border: 2px solid var(--text-tertiary);
+}
+
+.tl-commit-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.tl-commit-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+}
+
+.tl-commit-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+}
+
+.tl-commit-expand {
+    flex-shrink: 0;
+    padding: 0 5px;
+    line-height: 14px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.tl-commit-author {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.tl-sha {
+    margin-left: auto;
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-decoration: none;
+}
+
+a.tl-sha:hover {
+    color: var(--accent);
+    text-decoration: underline;
+}
+
+.tl-commit-body {
+    margin: 6px 0 4px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* Review threads, as GitHub quotes them under the review. */
+.tl-thread {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-primary);
+    overflow: hidden;
+}
+
+.tl-thread-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 7px 12px;
+    background: var(--bg-secondary);
+    font-size: 12px;
+}
+
+.tl-thread-head .ct-chip {
+    font-size: 10px;
+}
+
+.tl-path {
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.tl-path:hover {
+    text-decoration: underline;
+}
+
+.tl-thread-who {
+    color: var(--text-secondary);
+}
+
+.tl-thread-toggle {
+    margin-left: auto;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.tl-thread-toggle:hover {
+    color: var(--accent);
+}
+
+.tl-hunk {
+    border-top: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    overflow-x: auto;
+}
+
+.tl-hunk-line {
+    display: flex;
+    gap: 8px;
+    padding: 0 12px;
+    white-space: pre;
+}
+
+.tl-hunk-line code {
+    background: none;
+    padding: 0;
+    font-size: inherit;
+    color: var(--text-primary);
+}
+
+.tl-hunk-line.is-addition {
+    background: var(--diff-add-bg);
+}
+
+.tl-hunk-line.is-deletion {
+    background: var(--diff-del-bg);
+}
+
+.tl-hunk-line.is-addition .tl-hunk-sign {
+    color: var(--text-success);
+}
+
+.tl-hunk-line.is-deletion .tl-hunk-sign {
+    color: var(--text-danger);
+}
+
+.tl-hunk-line:last-child {
+    box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.tl-hunk-sign {
+    color: var(--text-secondary);
+    user-select: none;
+}
+
+.tl-reply-to {
+    padding: 6px 12px;
+    border-top: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tl-thread-comments {
+    display: flex;
+    flex-direction: column;
+}
+
+.tl-thread-comment {
+    display: flex;
+    gap: 10px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+    min-width: 0;
+}
+
+.tl-thread-comment .tl-avatar {
+    box-shadow: none;
+}
+
+.tl-thread-comment-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.tl-thread-comment-meta {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 12px;
+    margin-bottom: 4px;
+    line-height: 22px;
+}
+
+.tl-thread-comment .tl-markdown {
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+/* A folded long timeline. */
+.tl-fold .tl-marker::after {
+    content: '⋯';
+    color: var(--text-secondary);
+    background: var(--bg-primary);
+    line-height: 28px;
+}
+
+.tl-fold-btn {
+    justify-self: start;
+    padding: 5px 12px;
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    background: var(--bg-secondary);
+    color: var(--accent);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.tl-fold-btn:hover {
+    border-style: solid;
+}
+
+@media (max-width: 1000px) {
+    .pro-body {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+    }
+
+    /* Who is reviewing comes first, laid out across, then the timeline. */
+    .pro-side {
+        order: -1;
+        position: static;
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 12px 28px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--border);
+    }
+
+    .pro-side-section {
+        padding: 0;
+        margin: 0;
+        border: none;
+        min-width: 140px;
+    }
+}
+
+@media (max-width: 768px) {
+    .pro-head {
+        padding: 14px 14px 12px;
+    }
+
+    .pro-title {
+        font-size: 18px;
+    }
+
+    .pro-title-row {
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .pro-bar {
+        padding: 9px 14px;
+    }
+
+    .pro-body {
+        padding: 14px 12px 4px;
+    }
+
+    .tl-item {
+        grid-template-columns: 32px minmax(0, 1fr);
+        column-gap: 8px;
+    }
+
+    .tl-item::before {
+        left: 15px;
+    }
+
+    .tl-card-body {
+        padding: 10px 12px;
+    }
+
+    /* Inline controls keep the line they sit on; the global tap-target
+       height would make each row of the timeline a button tall. */
+    .tl-commit-expand {
+        min-height: 0;
+        padding: 2px 8px;
+    }
+
+    .tl-path,
+    .tl-thread-toggle {
+        min-height: 0;
+        padding: 6px 0;
+    }
+}

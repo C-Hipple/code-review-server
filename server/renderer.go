@@ -672,6 +672,22 @@ type PRMetadata struct {
 	ChangedFiles int    `json:"changed_files"`
 	Additions    int    `json:"additions"`
 	Deletions    int    `json:"deletions"`
+	// When the PR was opened, merged and closed (RFC 3339), and who merged
+	// it, for the start and end of the clients' timelines. Empty when GitHub
+	// gave none — a PR still open, or metadata cached before they were kept.
+	// MergedBy comes only from a single-PR fetch: a listing leaves it out.
+	CreatedAt string `json:"created_at,omitempty"`
+	MergedAt  string `json:"merged_at,omitempty"`
+	ClosedAt  string `json:"closed_at,omitempty"`
+	MergedBy  string `json:"merged_by,omitempty"`
+}
+
+// timestampString is a GitHub timestamp as RFC 3339, or "" when there is none.
+func timestampString(t *github.Timestamp) string {
+	if t == nil || t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 type PRDetails struct {
@@ -1300,6 +1316,12 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 				ChangedFiles:       int(pr.GetChangedFiles()),
 				Additions:          int(pr.GetAdditions()),
 				Deletions:          int(pr.GetDeletions()),
+				CreatedAt:          timestampString(pr.CreatedAt),
+				MergedAt:           timestampString(pr.MergedAt),
+				ClosedAt:           timestampString(pr.ClosedAt),
+			}
+			if pr.MergedBy != nil {
+				metadata.MergedBy = pr.MergedBy.GetLogin()
 			}
 
 			if pr.Milestone != nil {

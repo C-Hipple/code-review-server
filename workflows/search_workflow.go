@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -121,6 +122,9 @@ func (w SearchWorkflow) Run(_ []*github.PullRequest, c chan FileChanges, file_ch
 		prefetchAuxForFilteredPRs(f, w.Name, prs, w.AuxDataReq)
 	}
 
+	if w.Mode == ModeReviewRequested {
+		prs = stillReviewRequested(prs, login)
+	}
 	prs = git_tools.ApplyPRFilters(prs, w.filters(login))
 
 	// Post-filter fetch: display data, for the survivors only.
@@ -176,4 +180,16 @@ func (w SearchWorkflow) candidateRefs(f forge.Forge, login string) ([]git_tools.
 		return git_tools.DedupeRefs(append(requested, interacted...)), nil
 	}
 	return nil, fmt.Errorf("unknown search mode %q", w.Mode)
+}
+
+// stillReviewRequested keeps the PRs that still ask login for a review, as
+// the PRs themselves say. The search index lags GitHub: a PR reviewed a
+// moment ago can still come back from review-requested:, though the PR just
+// fetched no longer asks it of login — and kept, it would put back in the
+// section a PR the reprocess after the review took out. A team request that
+// can't be judged (the team lookup failed) stays, as the search found it.
+func stillReviewRequested(prs []*github.PullRequest, login string) []*github.PullRequest {
+	return slices.DeleteFunc(prs, func(pr *github.PullRequest) bool {
+		return pr == nil || reviewRequestedOf(pr, login) == memberNo
+	})
 }

@@ -634,6 +634,8 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 	var reviewComments []*github.DraftReviewComment
 	// Local rows riding along with the review, deleted once GitHub has it.
 	var reviewCommentIDs []int64
+	// Whether anything reached GitHub: a reply, or the review itself.
+	submitted := false
 	for _, c := range comments {
 		if c.Body == nil {
 			// Nothing to submit, and nothing worth keeping: an empty row would
@@ -652,6 +654,7 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 				reply.FailedReplies = append(reply.FailedReplies, fmt.Sprintf("reply to comment %d: %v", anchor, err))
 				continue
 			}
+			submitted = true
 			// Already on GitHub, so drop it now rather than after the review
 			// call below: if that call fails and the reviewer submits again,
 			// this reply must not be posted a second time.
@@ -709,8 +712,13 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 			// The comments that would have ridden along are still in the
 			// database, so a retry sends exactly what did not make it.
 			slog.Error("Error submitting review to GitHub", "error", err)
+			if submitted {
+				// The replies before it did go out.
+				h.afterSubmit(args.Owner, args.Repo, args.Number)
+			}
 			return err
 		}
+		submitted = true
 
 		// 4. Clean up the Local Comments GitHub now has
 		for _, id := range reviewCommentIDs {
@@ -720,18 +728,10 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 		}
 	}
 
-	// 5. Re-run the PR through the workflows that target its repo so the
-	// dashboard reflects the review well before the next cycle, up to ten
-	// minutes away. Every targeting workflow is consulted, not just the ones
-	// holding the PR: a review can move a PR into a section ("waiting on
-	// author") as easily as out of one ("needs review").
-	//
-	// Dispatched, not awaited. It is a second GitHub fan-out over the same PR,
-	// and the reply below is built from a fresh fetch of its own rather than
-	// from anything the reprocess writes, so waiting for it only adds a round
-	// trip to the submit the reviewer is sitting in front of. The sections it
-	// rewrites are read by the dashboard, which refetches when it is opened.
-	workflows.ReprocessPRAsync(args.Owner, args.Repo, args.Number)
+	// 5. Re-run the PR through the workflows' filters (afterSubmit).
+	if submitted {
+		h.afterSubmit(args.Owner, args.Repo, args.Number)
+	}
 
 	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, true)
 	if err != nil {
@@ -743,6 +743,26 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 	ensurePostUpdateHooks(args.Owner, args.Repo, args.Number, details)
 	reply.populate(details, content, args.Owner, args.Repo, args.Number)
 	return nil
+}
+
+// afterSubmit brings the dashboard up to date with something just submitted
+// on a PR — a review, or replies — well before the next cycle, up to ten
+// minutes away.
+//
+// The submission is my interaction with the PR, which the waiting-on filters'
+// prefilter only learns of from a search that lags (NoteOpenInteraction).
+// Then the PR is run through every workflow's filters again, so it leaves the
+// sections it no longer belongs in ("needs review", now that the request is
+// gone) and joins the ones it now does ("waiting on author"); the review list
+// is told once the sections are written.
+//
+// Dispatched, not awaited. It is a second GitHub fan-out over the same PR, and
+// may wait out a workflow cycle in progress; the reply is built from a fresh
+// fetch of its own rather than from anything the reprocess writes, so waiting
+// for it only delays the submit the reviewer is sitting in front of.
+func (h *RPCHandler) afterSubmit(owner, repo string, number int) {
+	git_tools.NoteOpenInteraction(config.C().GithubUsername, owner, repo, number)
+	workflows.ReprocessPRAsync(owner, repo, number)
 }
 
 type MergePRArgs struct {

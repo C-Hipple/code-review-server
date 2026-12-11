@@ -86,7 +86,7 @@ As with plugins, a client that (re)subscribes reads `GetAIOutput` once to catch 
 
 Sent when a [GitHub webhook](webhooks.md) delivery has changed what the server holds for a PR: once the delivery is applied to the caches, for each PR it rewrote anything for, and again when the check that follows rewrites the PR's [section rows](webhooks.md#sections-follow-deliveries). Nothing is sent for a delivery about a PR the server doesn't hold, or one that found nothing cached to patch. Without `[Webhooks]` none comes from a delivery.
 
-It is also sent, with `event` `ranking` and `changes` `["sections"]`, for each PR whose place changed when a [ranked section](configuration.md#ranking-a-section) is ranked again at the end of a workflow cycle: only the PR's row moved, so a client listing it reads the list again and one showing the PR has nothing to refetch.
+It is also sent, with `event` `sections` and `changes` `["sections"]`, once the check that follows a [submitted review](#rpchandlersubmitreview) has changed the PR's section rows — with or without webhooks — and, with `event` `ranking` and `changes` `["sections"]`, for each PR whose place changed when a [ranked section](configuration.md#ranking-a-section) is ranked again at the end of a workflow cycle: only the PR's row moved, so a client listing it reads the list again and one showing the PR has nothing to refetch.
 
 The notification says what changed, not what it changed to: a client showing the PR fetches it again with `GetPR` (or the list with `GetAllReviews`), which the delivery's changes are already cached for, so the refetch never waits on GitHub.
 
@@ -150,7 +150,7 @@ A simple health check / test method.
 
 ### `RPCHandler.Subscribe`
 
-Turns on [server notifications](#server-notifications) for this connection: a `Server.Heartbeat` every interval, and any event the server sends — [`Server.PluginOutputChanged`](#serverpluginoutputchanged) and [`Server.AIOutputChanged`](#serveraioutputchanged) as plugin and AI runs start and land, and a [`Server.PRUpdated`](#serverprupdated) for each PR a webhook delivery changes. Calling it again changes the interval.
+Turns on [server notifications](#server-notifications) for this connection: a `Server.Heartbeat` every interval, and any event the server sends — [`Server.PluginOutputChanged`](#serverpluginoutputchanged) and [`Server.AIOutputChanged`](#serveraioutputchanged) as plugin and AI runs start and land, and a [`Server.PRUpdated`](#serverprupdated) for each PR a webhook delivery or a submitted review changes. Calling it again changes the interval.
 
 **Arguments** (`SubscribeArgs`):
 | Field             | Type | Required | Description                                                          |
@@ -784,12 +784,23 @@ Submits a review to GitHub. This will:
 2. Submit reply comments individually to maintain threading
 3. Submit top-level comments as part of a GitHub review
 4. Delete all local comments after successful submission
-5. Re-evaluate the PR against every workflow that targets its repo, updating the
-   PR's membership in those workflows' sections immediately rather than at the
-   next workflow cycle. A PR that no longer matches a section's filters (e.g. a
-   "needs review" section, now that the review request is gone) drops out of it;
-   one that now matches a section it wasn't in is added. Reprocessing failures
-   are logged, not returned — the review itself has already been submitted.
+5. Once anything reached GitHub, re-evaluate the PR against every workflow in the
+   background, updating its membership in their sections rather than at the next
+   workflow cycle. The PR and what the filters read about it (reviews, comments,
+   review requests, team standing) are fetched afresh, and the interaction state
+   the "waiting on" filters memoize is dropped, so the check sees the review just
+   submitted. A PR that no longer matches a section (*Review Requested* and
+   *Waiting on me* once you approve, a "needs review" section now that the request
+   is gone) drops out of it; one that now matches a section it wasn't in ("waiting
+   on author") is added — repository-list and search workflows alike, as a
+   [webhook delivery's check](webhooks.md#sections-follow-deliveries) decides it.
+   If a workflow cycle is writing sections, the check waits for it to finish, so
+   a cycle that listed the PR before the review can't put it back. When the
+   sections change, a subscribed client is sent a
+   [`Server.PRUpdated`](#serverprupdated) with `changes` `["sections"]`, and the
+   web client's review list reloads its rows. A second submit on the PR while the
+   check runs gets a check of its own once it finishes. Failures are logged, not
+   returned — the review itself has already been submitted.
 
 **Arguments** (`SubmitReviewArgs`):
 | Field    | Type   | Required | Description                                              |

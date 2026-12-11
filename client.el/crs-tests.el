@@ -517,6 +517,24 @@ tagged PR's headline carries it."
     (should-not (text-property-any (line-beginning-position) (line-end-position)
                                    'face 'crs-list-conflict-face))))
 
+(ert-deftest crs-test-list-fontifies-ci-failing-tag ()
+  "The :ci_failing: tag on a PR whose CI is failing has its own face.
+It stays apart from the :conflict: and review-ease tags beside it,
+and only the tagged PR's headline carries it."
+  (with-temp-buffer
+    (insert "* TODO Needs Review [0/2]\n"
+            "** TODO Fix gadget overflow\t\t:gadgets:conflict:ci_failing:hard:\n"
+            "** TODO Add greeting helper\t\t:widgets:easy:\n")
+    (crs-list-mode)
+    (font-lock-ensure)
+    (should (eq (crs-test--face-at "ci_failing") 'crs-list-ci-failing-face))
+    (should (eq (crs-test--face-at "conflict") 'crs-list-conflict-face))
+    (should (eq (crs-test--face-at "hard") 'crs-list-ease-hard-face))
+    (goto-char (point-min))
+    (search-forward "Add greeting helper")
+    (should-not (text-property-any (line-beginning-position) (line-end-position)
+                                   'face 'crs-list-ci-failing-face))))
+
 ;;; --- JSON-RPC transport ---
 
 (defun crs-tests--filter-lines (chunks)

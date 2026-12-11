@@ -314,17 +314,17 @@ func ciStatusInfo(status *github.CombinedStatus, checkRuns *github.ListCheckRuns
 			if run == nil {
 				continue
 			}
-			switch run.GetConclusion() {
-			case "success":
+			switch conclusion := run.GetConclusion(); {
+			case conclusion == "success":
 				line("✅", "", run.GetName())
-			case "failure", "timed_out", "cancelled", "action_required", "startup_failure":
+			case git_tools.CheckRunFailed(conclusion):
 				failed = true
 				line("❌", "", run.GetName())
-			case "":
+			case conclusion == "":
 				running = true
 				line(" ", "["+run.GetStatus()+"]", run.GetName())
 			default: // neutral, skipped, stale
-				line(" ", "["+run.GetConclusion()+"]", run.GetName())
+				line(" ", "["+conclusion+"]", run.GetName())
 			}
 		}
 	}
@@ -333,10 +333,10 @@ func ciStatusInfo(status *github.CombinedStatus, checkRuns *github.ListCheckRuns
 			if s == nil {
 				continue
 			}
-			switch s.GetState() {
-			case "success":
+			switch state := s.GetState(); {
+			case state == "success":
 				line("✅", "", s.GetContext())
-			case "failure", "error":
+			case git_tools.CommitStatusFailed(state):
 				failed = true
 				line("❌", "", s.GetContext())
 			default:

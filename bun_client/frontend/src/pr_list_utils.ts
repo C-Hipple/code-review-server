@@ -42,6 +42,16 @@ export interface ReviewItem {
      * its base branch. False until GitHub has answered for the current head.
      */
     merge_conflicts?: boolean;
+    /**
+     * Where the CI on this open or draft PR's head commit stands: "failure"
+     * when any check or status failed (even while others still run),
+     * "pending" when nothing failed but something hasn't finished, "success"
+     * when everything finished. Empty while the server has no CI cached for
+     * the current head, when the head has none, and for a closed or merged PR.
+     */
+    ci_status?: string;
+    /** The checks and statuses that failed, when ci_status is "failure". */
+    ci_failed_checks?: string[];
 }
 
 /** The lifecycle states the sidebar buckets PRs into. */
@@ -135,6 +145,22 @@ export function formatAbsoluteTime(iso: string | undefined): string {
     const date = new Date(iso);
     if (!Number.isFinite(date.getTime()) || date.getFullYear() < 1971) return '';
     return date.toLocaleString();
+}
+
+/** How many failed checks the CI pill's hover text names before "and N more". */
+const CI_FAILED_CHECKS_SHOWN = 5;
+
+/**
+ * The hover text of a row's CI failing pill, naming the checks that failed, or
+ * null when the PR's CI isn't failing (and the row shows no pill).
+ */
+export function ciFailingTitle(item: ReviewItem): string | null {
+    if (item.ci_status !== 'failure') return null;
+    const failed = item.ci_failed_checks ?? [];
+    if (failed.length === 0) return 'CI failing';
+    const shown = failed.slice(0, CI_FAILED_CHECKS_SHOWN).join(', ');
+    const more = failed.length - CI_FAILED_CHECKS_SHOWN;
+    return `CI failing: ${shown}${more > 0 ? ` and ${more} more` : ''}`;
 }
 
 /**

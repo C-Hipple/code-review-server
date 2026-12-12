@@ -259,7 +259,9 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
 - **Prev / Next PR** — header buttons calling `GetAdjacentPR` with `Previous`
   true/false. Navigation state is taken from `adjacent_owner` / `adjacent_repo` /
   `adjacent_number` in the reply (never parsed out of `metadata.url`), and wraps at
-  both ends.
+  both ends. The review's sticky toolbar ends with the same three as icons — ← ☰ →
+  (`ReviewNav.tsx`) — since the top bar scrolls away with the overview: having
+  approved at the bottom of a long diff, the next PR or the list is one click away.
 - **Dynamic document title** — `Code Review` on the list, `{title} (#{number})` in a
   review, `Plugins {owner}/{repo}::{number}` in the plugin view and
   `AI {owner}/{repo}::{number}` in the AI view.
@@ -278,25 +280,31 @@ it.
   saying what the PR is: state pill (Open / Draft / Merged / Closed),
   `alice wants to merge 3 commits into main from alice/branch · opened 3 hours ago`,
   its size (`changed_files`, `+additions`, `−deletions`) and whether its checks pass.
-- **Conversation bar** — folds the rest away to leave the diff, remembered across
-  PRs (`crs.conversationCollapsed` in localStorage). While folded it still says what
-  is there: commits, comments and reviews counted, unresolved threads, approvals,
-  and whether changes were requested.
-- **Sidebar** — every reviewer once, at their weightiest standing
-  (`reviewerStandings`: a pending re-request outranks changes requested, which
-  outranks an approval, which outranks a comment; the author answering their own
-  threads is left out), requested teams, checks with their failures, assignees,
-  labels and milestone. Below 1000px it moves above the timeline.
+- **Description** — the PR's body, leading the overview under the title line as
+  what the PR is, not as a comment in the timeline: no card or byline (the title
+  line says who opened it), a size up from the comments, HTML comments stripped (PR
+  templates are full of them) and embedded images rendered — see
+  [3.6](#36-comments). A long one is cut off with a fade and opened in place, not
+  scrolled inside a box. It stays when the Conversation is folded.
+- **Conversation bar** — the heading of the timeline below the description, folding
+  it away to leave the diff, remembered across PRs (`crs.conversationCollapsed` in
+  localStorage). While folded it still says what is there: commits, comments and
+  reviews counted, unresolved threads, approvals, and whether changes were
+  requested.
+- **Sidebar** — beside the description and the timeline: every reviewer once, at
+  their weightiest standing (`reviewerStandings`: a pending re-request outranks
+  changes requested, which outranks an approval, which outranks a comment; the
+  author answering their own threads is left out), requested teams, checks with
+  their failures, assignees, labels and milestone. Below 1000px it moves between the
+  description and the Conversation.
 
 ### 3.4 PR timeline (`pr_timeline.ts`, `discussion_utils.ts`)
 
 The Conversation is the PR's history as GitHub's Conversation tab tells it, oldest
 first (`buildPRTimeline`):
 
-- **The description leads**, as a card like any comment, with HTML comments stripped
-  (PR templates are full of them) and embedded images rendered — see
-  [3.6](#36-comments). A long one is cut off with a fade and opened in place, not
-  scrolled inside a box.
+- **The opening leads**, as a one-line event — `alice opened this pull request` —
+  since the description it was opened with is drawn above the timeline.
 - **Commits** (`commits[]`) pushed together are one event — `Alice added 2 commits`
   — each with its title, its full message on request, and its short SHA linking to
   GitHub. `author` is the commit's author name, not a login.
@@ -315,7 +323,7 @@ first (`buildPRTimeline`):
 - **It ends with the merge or close**, from `merged_at` / `closed_at` /
   `merged_by`.
 - **A long timeline folds its middle** (`foldTimeline`): past 14 events it keeps the
-  description and the newest eight, with the rest behind a button.
+  opening and the newest eight, with the rest behind a button.
 
 Counting rule, which is easy to get wrong: **resolved and outdated overlap.** A
 thread can be both, so the bar counts unresolved threads, and outdated only among

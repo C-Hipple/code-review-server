@@ -369,6 +369,9 @@ function App() {
                         theme={theme}
                         onThemeChange={setTheme}
                         onToast={showToast}
+                        onNavigatePR={handleNavigatePR}
+                        onBackToList={handleBack}
+                        navigating={navigating}
                     />
                 )}
                 {view === 'PLUGIN_OUTPUT' && currentPR && (

@@ -3393,9 +3393,9 @@ canvas {
 }
 
 /* ── The review's overview (PROverview.tsx): the PR's title and summary line,
-   then its Conversation — a timeline of the description, commits, comments
-   and reviews as GitHub's Conversation tab shows them — beside a sidebar of
-   who is reviewing it. ──────────────────────────────────────────────────── */
+   its description, then its Conversation — a timeline of the commits,
+   comments and reviews since it was opened, as GitHub's Conversation tab
+   shows them — beside a sidebar of who is reviewing it. ─────────────────── */
 
 .pr-overview {
     background: var(--bg-secondary);
@@ -3549,17 +3549,105 @@ canvas {
     white-space: nowrap;
 }
 
-/* The fold: a full-width bar between the title and the conversation. */
+/* Below the title: the description and the Conversation down the main
+   column, the sidebar beside both. */
+.pro-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 240px;
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+        'desc side'
+        'conv side';
+    column-gap: 32px;
+    padding: 22px 24px 8px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-primary);
+}
+
+/* The description: the PR's own words, read as its body rather than as one
+   more comment — no card, no byline (the line under the title says who opened
+   it), and a size up from the comments below. */
+.pro-description {
+    grid-area: desc;
+    min-width: 0;
+}
+
+.pro-description-body {
+    font-size: 15px;
+    line-height: 1.7;
+    color: var(--text-primary);
+}
+
+.pro-description-body .pr-description > :first-child {
+    margin-top: 0;
+}
+
+.pro-description-body .pr-description > :last-child {
+    margin-bottom: 0;
+}
+
+.pro-description-body img {
+    max-width: 100%;
+}
+
+/* A long one is cut off with a fade, and opened in place. */
+.pro-description-body:not(.is-expanded) {
+    max-height: 420px;
+    overflow: hidden;
+    position: relative;
+}
+
+.pro-description-body.is-clamped::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 72px;
+    background: linear-gradient(transparent, var(--bg-primary));
+    pointer-events: none;
+}
+
+.pro-more {
+    margin-top: 6px;
+    padding: 4px 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.pro-more:hover {
+    text-decoration: underline;
+}
+
+.pro-description-empty {
+    color: var(--text-secondary);
+    font-style: italic;
+    font-size: 14px;
+}
+
+/* The Conversation: its heading folds the timeline away. */
+.pro-conversation {
+    grid-area: conv;
+    min-width: 0;
+    margin-top: 24px;
+    border-top: 1px solid var(--border);
+}
+
 .pro-bar {
     width: 100%;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 10px;
-    padding: 9px 20px;
+    margin: 0 0 14px;
+    padding: 12px 0 0;
     border: none;
-    border-top: 1px solid var(--border);
-    background: var(--bg-primary);
+    background: none;
     color: var(--text-secondary);
     font: inherit;
     font-size: 13px;
@@ -3586,6 +3674,7 @@ canvas {
 }
 
 .pro-bar-title {
+    font-size: 15px;
     font-weight: 600;
     color: var(--text-primary);
 }
@@ -3600,18 +3689,10 @@ canvas {
     border-color: var(--border-danger-dim);
 }
 
-.pro-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 240px;
-    gap: 28px;
-    padding: 20px 20px 8px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-primary);
-}
-
 /* ── Sidebar ── */
 
 .pro-side {
+    grid-area: side;
     display: flex;
     flex-direction: column;
     gap: 0;
@@ -3813,6 +3894,10 @@ canvas {
     background: #8250df;
 }
 
+.tl-icon-opened {
+    color: var(--text-success);
+}
+
 .tl-icon-commit::after {
     content: '';
     width: 10px;
@@ -3865,7 +3950,7 @@ canvas {
     color: var(--accent);
 }
 
-/* Cards: the description, conversation comments, review bodies. */
+/* Cards: conversation comments, review bodies. */
 .tl-card {
     min-width: 0;
     border: 1px solid var(--border);
@@ -3885,23 +3970,8 @@ canvas {
     border-bottom: 1px solid var(--border);
 }
 
-.tl-card-opened {
-    border-color: var(--border-info-dim);
-}
-
-.tl-card-opened .tl-card-head {
-    background: var(--bg-info-dim);
-    border-bottom-color: var(--border-info-dim);
-}
-
 .tl-card-body {
     padding: 12px 16px;
-}
-
-.tl-empty {
-    color: var(--text-secondary);
-    font-style: italic;
-    font-size: 13px;
 }
 
 .tl-markdown {
@@ -3920,45 +3990,6 @@ canvas {
 
 .tl-markdown img {
     max-width: 100%;
-}
-
-/* A long description is cut off with a fade, and opened in place. */
-.tl-description {
-    max-height: 420px;
-    overflow: hidden;
-    position: relative;
-}
-
-.tl-description.is-expanded {
-    max-height: none;
-}
-
-.tl-description.is-clamped::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 64px;
-    background: linear-gradient(transparent, var(--bg-primary));
-    pointer-events: none;
-}
-
-.tl-more {
-    display: block;
-    width: 100%;
-    padding: 8px;
-    border: none;
-    border-top: 1px solid var(--border);
-    background: var(--bg-secondary);
-    color: var(--accent);
-    font: inherit;
-    font-size: 13px;
-    cursor: pointer;
-}
-
-.tl-more:hover {
-    text-decoration: underline;
 }
 
 .tl-review-body.is-success {
@@ -4241,18 +4272,27 @@ a.tl-sha:hover {
 @media (max-width: 1000px) {
     .pro-body {
         grid-template-columns: minmax(0, 1fr);
-        gap: 16px;
+        grid-template-rows: none;
+        grid-template-areas:
+            'desc'
+            'side'
+            'conv';
     }
 
-    /* Who is reviewing comes first, laid out across, then the timeline. */
+    /* Who is reviewing comes after the description, laid out across, then
+       the Conversation. */
     .pro-side {
-        order: -1;
         position: static;
         flex-direction: row;
         flex-wrap: wrap;
         gap: 12px 28px;
-        padding-bottom: 14px;
-        border-bottom: 1px solid var(--border);
+        margin-top: 20px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+    }
+
+    .pro-conversation {
+        margin-top: 14px;
     }
 
     .pro-side-section {
@@ -4277,12 +4317,12 @@ a.tl-sha:hover {
         gap: 10px;
     }
 
-    .pro-bar {
-        padding: 9px 14px;
+    .pro-body {
+        padding: 16px 14px 4px;
     }
 
-    .pro-body {
-        padding: 14px 12px 4px;
+    .pro-description-body {
+        font-size: 14px;
     }
 
     .tl-item {
@@ -4310,4 +4350,44 @@ a.tl-sha:hover {
         min-height: 0;
         padding: 6px 0;
     }
+}
+
+/* The review toolbar's way out (ReviewNav.tsx): previous PR, the list, next
+   PR, riding with the sticky toolbar. */
+.review-nav {
+    display: inline-flex;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.review-nav button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    height: 34px;
+    padding: 0 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.review-nav button + button {
+    border-left: 1px solid var(--border);
+}
+
+.review-nav button:hover:not(:disabled) {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+}
+
+.review-nav button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }

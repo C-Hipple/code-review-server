@@ -37,8 +37,8 @@ interface PROverviewProps {
     comments: Comment[];
     outdatedComments: Comment[];
     commits: CommitInfo[];
-    // The Conversation (timeline and sidebar) is folded away; the title and
-    // its one-line summary stay.
+    // The Conversation's timeline is folded away; the title, the description
+    // and the sidebar stay.
     collapsed: boolean;
     onToggleCollapsed: () => void;
     // Take the diff to a thread's line and open it in the comment tray.
@@ -133,20 +133,10 @@ function CopyLink({ url }: { url: string }) {
 
 // ── Timeline events ─────────────────────────────────────────────────────────
 
-// The description: a card like every comment, so it reads as the first thing
-// said on the PR. A long one is cut off with a fade and opened in place,
-// rather than scrolled inside a box.
-function OpenedItem({
-    author,
-    timestamp,
-    body,
-    htmlUrl,
-}: {
-    author: string;
-    timestamp: string;
-    body: string;
-    htmlUrl: string;
-}) {
+// The description: what the PR is, so it leads the overview under the title
+// rather than sitting in the timeline as one more comment. A long one is cut
+// off with a fade and opened in place, rather than scrolled inside a box.
+function Description({ body }: { body: string }) {
     const [expanded, setExpanded] = useState(false);
     const [overflows, setOverflows] = useState(false);
     const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -161,54 +151,52 @@ function OpenedItem({
         return () => ro.disconnect();
     }, [text]);
     return (
-        <li className="tl-item">
-            <span className="tl-marker">
-                <Avatar login={author} />
-            </span>
-            <div className="tl-card tl-card-opened">
-                <div className="tl-card-head">
-                    <span className="tl-head-text">
-                        <span className="tl-author">{author}</span>
-                        <span>opened this pull request</span>
-                        <Time iso={timestamp} />
-                    </span>
-                    {htmlUrl && (
-                        <a
-                            className="tl-head-link"
-                            href={htmlUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Open on GitHub"
+        <section className="pro-description" aria-label="Description">
+            {text ? (
+                <>
+                    <div
+                        ref={bodyRef}
+                        className={
+                            'pro-description-body' +
+                            (expanded ? ' is-expanded' : overflows ? ' is-clamped' : '')
+                        }
+                    >
+                        <Body text={body} />
+                    </div>
+                    {(overflows || expanded) && (
+                        <button
+                            type="button"
+                            className="pro-more"
+                            onClick={() => setExpanded(e => !e)}
+                            aria-expanded={expanded}
                         >
-                            ↗
-                        </a>
+                            {expanded ? 'Show less' : 'Show the full description'}
+                        </button>
                     )}
+                </>
+            ) : (
+                <div className="pro-description-empty">No description provided.</div>
+            )}
+        </section>
+    );
+}
+
+// Where the history starts. The description it was opened with is drawn
+// above the timeline, so this is one line, like the other events.
+function OpenedItem({ author, timestamp }: { author: string; timestamp: string }) {
+    return (
+        <li className="tl-item tl-event">
+            <span className="tl-marker">
+                <span className="tl-icon tl-icon-opened" aria-hidden="true">
+                    ⑂
+                </span>
+            </span>
+            <div className="tl-event-main">
+                <div className="tl-event-line">
+                    <Avatar login={author} size={20} />
+                    <span className="tl-author">{author}</span> opened this pull request
+                    <Time iso={timestamp} />
                 </div>
-                {text ? (
-                    <>
-                        <div
-                            ref={bodyRef}
-                            className={
-                                'tl-card-body tl-description' +
-                                (expanded ? ' is-expanded' : overflows ? ' is-clamped' : '')
-                            }
-                        >
-                            <Body text={body} />
-                        </div>
-                        {(overflows || expanded) && (
-                            <button
-                                type="button"
-                                className="tl-more"
-                                onClick={() => setExpanded(e => !e)}
-                                aria-expanded={expanded}
-                            >
-                                {expanded ? 'Show less' : 'Show the full description'}
-                            </button>
-                        )}
-                    </>
-                ) : (
-                    <div className="tl-card-body tl-empty">No description provided.</div>
-                )}
             </div>
         </li>
     );
@@ -594,14 +582,7 @@ function EventItem({
 }) {
     switch (event.kind) {
         case 'opened':
-            return (
-                <OpenedItem
-                    author={event.author}
-                    timestamp={event.timestamp}
-                    body={event.body}
-                    htmlUrl={event.htmlUrl}
-                />
-            );
+            return <OpenedItem author={event.author} timestamp={event.timestamp} />;
         case 'comment':
             return <CommentItem comment={event.comment} />;
         case 'commits':
@@ -745,9 +726,10 @@ function Sidebar({ metadata }: { metadata: PRMetadata }) {
 
 // ── The overview ────────────────────────────────────────────────────────────
 
-// The top of a review: the PR's title and one line saying what it is, then
-// its Conversation — the description and everything since, in order, beside
-// who is reviewing it — which folds away to leave the diff.
+// The top of a review: the PR's title and one line saying what it is, its
+// description, and its Conversation — everything since it was opened, in
+// order — beside who is reviewing it. The Conversation folds away; the
+// description stays, as what the PR is.
 export default function PROverview({
     metadata,
     reviews,
@@ -838,53 +820,51 @@ export default function PROverview({
                 </div>
             </header>
 
-            <button
-                type="button"
-                className="pro-bar"
-                onClick={onToggleCollapsed}
-                aria-expanded={!collapsed}
-                title={
-                    collapsed ? 'Show the description and timeline' : 'Fold the conversation away'
-                }
-            >
-                <span
-                    className={'pro-caret' + (collapsed ? ' is-collapsed' : '')}
-                    aria-hidden="true"
-                >
-                    ▾
-                </span>
-                <span className="pro-bar-title">Conversation</span>
-                <span className="pro-bar-counts">{counts.join(' · ')}</span>
-                {summary.openThreads > 0 && (
-                    <span
-                        className="ct-chip ct-chip-outdated"
-                        title={
-                            `${summary.openThreads} of ${summary.threads} review threads are unresolved` +
-                            (summary.openOutdatedThreads > 0
-                                ? `, ${summary.openOutdatedThreads} of them on lines no longer in the diff`
-                                : '')
-                        }
+            <div className="pro-body">
+                <Description body={metadata.body || ''} />
+                <Sidebar metadata={metadata} />
+                <div className="pro-conversation">
+                    <button
+                        type="button"
+                        className="pro-bar"
+                        onClick={onToggleCollapsed}
+                        aria-expanded={!collapsed}
+                        title={collapsed ? 'Show the timeline' : 'Fold the timeline away'}
                     >
-                        {summary.openThreads} unresolved thread
-                        {summary.openThreads === 1 ? '' : 's'}
-                    </span>
-                )}
-                {approvals > 0 && (
-                    <span className="ct-chip ct-chip-resolved">
-                        ✓ {approvals} approval{approvals === 1 ? '' : 's'}
-                    </span>
-                )}
-                {changesRequested > 0 && (
-                    <span className="ct-chip pro-chip-danger">± changes requested</span>
-                )}
-            </button>
-
-            {!collapsed && (
-                <div className="pro-body">
-                    <Timeline events={events} onOpenThread={onOpenThread} />
-                    <Sidebar metadata={metadata} />
+                        <span
+                            className={'pro-caret' + (collapsed ? ' is-collapsed' : '')}
+                            aria-hidden="true"
+                        >
+                            ▾
+                        </span>
+                        <span className="pro-bar-title">Conversation</span>
+                        <span className="pro-bar-counts">{counts.join(' · ')}</span>
+                        {summary.openThreads > 0 && (
+                            <span
+                                className="ct-chip ct-chip-outdated"
+                                title={
+                                    `${summary.openThreads} of ${summary.threads} review threads are unresolved` +
+                                    (summary.openOutdatedThreads > 0
+                                        ? `, ${summary.openOutdatedThreads} of them on lines no longer in the diff`
+                                        : '')
+                                }
+                            >
+                                {summary.openThreads} unresolved thread
+                                {summary.openThreads === 1 ? '' : 's'}
+                            </span>
+                        )}
+                        {approvals > 0 && (
+                            <span className="ct-chip ct-chip-resolved">
+                                ✓ {approvals} approval{approvals === 1 ? '' : 's'}
+                            </span>
+                        )}
+                        {changesRequested > 0 && (
+                            <span className="ct-chip pro-chip-danger">± changes requested</span>
+                        )}
+                    </button>
+                    {!collapsed && <Timeline events={events} onOpenThread={onOpenThread} />}
                 </div>
-            )}
+            </div>
         </section>
     );
 }

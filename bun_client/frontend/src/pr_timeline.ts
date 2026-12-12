@@ -7,10 +7,12 @@ import type {
 } from './components/review/types';
 import { groupIntoThreads, summarizeThread, type ThreadSummary } from './discussion_utils';
 
-// The PR's history as GitHub's Conversation tab tells it: the description,
-// then every commit, conversation comment and review in the order they
-// happened, ending with the merge. Pure, so the rules about what goes where
-// are tested apart from the page that draws it.
+// The PR's history as GitHub's Conversation tab tells it: its opening, then
+// every commit, conversation comment and review in the order they happened,
+// ending with the merge. The description isn't one of them: the overview draws
+// it above the history, as what the PR is rather than something said on it.
+// Pure, so the rules about what goes where are tested apart from the page that
+// draws it.
 //
 // Nothing that was said on the PR is left out. Reviews with no text (a bare
 // approval), and reviews that only replied to someone else's thread, used to be
@@ -32,11 +34,10 @@ interface EventBase {
     timestamp: string;
 }
 
+/** The PR being opened: where its history starts. Its description is drawn apart. */
 export interface OpenedEvent extends EventBase {
     kind: 'opened';
     author: string;
-    body: string;
-    htmlUrl: string;
 }
 
 export interface CommitsEvent extends EventBase {
@@ -105,7 +106,7 @@ export interface TimelineInput {
 }
 
 /**
- * Every event on the PR, oldest first, the description always leading.
+ * Every event on the PR, oldest first, its opening always leading.
  *
  * Conversation comments (no file, no review) stand alone. Review comments are
  * grouped into threads, each shown with the review that opened it; a reply
@@ -248,8 +249,6 @@ export function buildPRTimeline({
             key: 'opened',
             author: metadata.author,
             timestamp: usable(metadata.created_at),
-            body: metadata.body || '',
-            htmlUrl: metadata.url || '',
         });
     }
     // Consecutive commits are one event, as GitHub shows a push.
@@ -311,7 +310,7 @@ export interface FoldedTimeline {
 }
 
 /**
- * Past `threshold` events, keep the first `keepStart` (the description) and
+ * Past `threshold` events, keep the first `keepStart` (the opening) and
  * the last `keepEnd` — the newest activity, which is what a returning reviewer
  * wants — and fold the middle behind a button, as GitHub does.
  */

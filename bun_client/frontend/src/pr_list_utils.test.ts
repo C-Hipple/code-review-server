@@ -2,6 +2,7 @@ import { expect, test, describe } from 'bun:test';
 import { mapReviewEase, REVIEW_EASE_LEVELS, reviewEaseDisplay } from './design/styles/utils';
 import {
     authorLogin,
+    ciFailingTitle,
     countByState,
     facetsByOpenCount,
     formatRelativeTime,
@@ -361,5 +362,31 @@ describe('parseGitHubPRUrl', () => {
     test('returns null for anything else', () => {
         expect(parseGitHubPRUrl('diff-lsp')).toBeNull();
         expect(parseGitHubPRUrl('https://github.com/C-Hipple/diff-lsp')).toBeNull();
+    });
+});
+
+describe('ciFailingTitle', () => {
+    test('no pill unless CI is failing', () => {
+        expect(ciFailingTitle(item())).toBeNull();
+        expect(ciFailingTitle(item({ ci_status: '' }))).toBeNull();
+        expect(ciFailingTitle(item({ ci_status: 'pending' }))).toBeNull();
+        expect(ciFailingTitle(item({ ci_status: 'success' }))).toBeNull();
+    });
+
+    test('names the failed checks', () => {
+        expect(
+            ciFailingTitle(item({ ci_status: 'failure', ci_failed_checks: ['lint', 'test'] }))
+        ).toBe('CI failing: lint, test');
+    });
+
+    test('a failure without names still says so', () => {
+        expect(ciFailingTitle(item({ ci_status: 'failure' }))).toBe('CI failing');
+    });
+
+    test('a long list is cut short', () => {
+        const checks = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+        expect(ciFailingTitle(item({ ci_status: 'failure', ci_failed_checks: checks }))).toBe(
+            'CI failing: a, b, c, d, e and 2 more'
+        );
     });
 });

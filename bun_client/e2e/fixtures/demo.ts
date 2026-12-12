@@ -39,6 +39,7 @@ function item(fields: Partial<ReviewItem> & Pick<ReviewItem, 'title' | 'repo' | 
         created_at: hoursAgo(5),
         required_teams: [],
         merge_conflicts: false,
+        ci_status: '',
         ...fields,
     } satisfies ReviewItem;
 }
@@ -171,6 +172,7 @@ export function orgContent(prs: PRFixture[]): string {
             const tags = [
                 ...item.tags.split(',').filter(Boolean),
                 ...(item.merge_conflicts ? ['conflict'] : []),
+                ...(item.ci_status === 'failure' ? ['ci_failing'] : []),
                 ...(item.review_ease ? [item.review_ease] : []),
             ];
             const by = (state: string) =>
@@ -506,6 +508,8 @@ export function buildFixtures(): PRFixture[] {
                 author: 'frank',
                 tags: 'dashboard,ui',
                 review_ease: 'easy',
+                ci_status: 'failure',
+                ci_failed_checks: ['e2e (chromium)'],
                 created_at: hoursAgo(30),
             },
             'Follows the system theme.',

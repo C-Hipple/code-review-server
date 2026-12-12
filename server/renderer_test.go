@@ -7,6 +7,7 @@ import (
 	"crs/git_tools"
 	"crs/utils"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1021,7 +1022,7 @@ func TestBuildItemLinesRenderOptions(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := strings.Join(r.buildItemLines(item, 2, tc.opts), "")
+			got := strings.Join(r.buildItemLines(entryOf(r, item), 2, tc.opts), "")
 			for _, want := range tc.want {
 				if !strings.Contains(got, want) {
 					t.Errorf("rendered output missing %q:\n%s", want, got)
@@ -1057,6 +1058,11 @@ func TestDetailSubtree(t *testing.T) {
 	}
 }
 
+// entryOf is an item as collectSections hands it to buildItemLines.
+func entryOf(r *OrgRenderer, item *database.Item) sectionEntry {
+	return sectionEntry{item: item, review: r.parseItemToReviewItem(item, "", 0)}
+}
+
 func TestBuildItemLinesIncludesReviewEaseTag(t *testing.T) {
 	db := setupTestDB(t)
 	enabled := []config.AIFeature{{ID: ai.ReviewEaseID, Enabled: true}}
@@ -1080,7 +1086,7 @@ func TestBuildItemLinesIncludesReviewEaseTag(t *testing.T) {
 		ai.Result{Report: ai.ReviewEaseReport{Rating: "medium"}})
 
 	r := NewOrgRenderer(db)
-	lines := r.buildItemLines(item, 2, FullRenderOptions())
+	lines := r.buildItemLines(entryOf(r, item), 2, FullRenderOptions())
 	if len(lines) == 0 {
 		t.Fatal("no lines rendered")
 	}
@@ -1090,7 +1096,7 @@ func TestBuildItemLinesIncludesReviewEaseTag(t *testing.T) {
 
 	// With the feature off, the headline keeps only the stored tags.
 	config.SetC(config.Config{DB: db})
-	lines = r.buildItemLines(item, 2, FullRenderOptions())
+	lines = r.buildItemLines(entryOf(r, item), 2, FullRenderOptions())
 	if !strings.Contains(lines[0], ":code-review-server:") || strings.Contains(lines[0], "medium") {
 		t.Errorf("title line %q should not include review-ease tag when disabled", lines[0])
 	}
@@ -1320,6 +1326,191 @@ func TestReviewItemsCarryMergeConflicts(t *testing.T) {
 	}
 	if !strings.Contains(string(encoded), `"merge_conflicts":true`) {
 		t.Errorf("review item JSON %s is missing merge_conflicts", encoded)
+	}
+}
+
+// The CI on an open or draft PR's head commit reaches both forms of the review
+// list: ci_status (with the failed checks) for the web client, and a
+// :ci_failing: headline tag for the Emacs one. Only the current head's CI
+// counts, and a closed or merged PR has nothing left to fix.
+func TestReviewItemsCarryCIStatus(t *testing.T) {
+	db := setupTestDB(t)
+	config.SetC(config.Config{DB: db})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+
+	section, err := db.GetOrCreateSection("Test Section", 0)
+	if err != nil {
+		t.Fatalf("failed to create section: %v", err)
+	}
+	run := func(id int64, name, conclusion string) *github.CheckRun {
+		r := &github.CheckRun{ID: github.Ptr(id), Name: github.Ptr(name), App: &github.App{ID: github.Ptr(int64(1))}}
+		if conclusion == "" {
+			r.Status = github.Ptr("in_progress")
+		} else {
+			r.Status, r.Conclusion = github.Ptr("completed"), github.Ptr(conclusion)
+		}
+		return r
+	}
+	checks := func(rs ...*github.CheckRun) *github.ListCheckRunsResults {
+		return &github.ListCheckRunsResults{Total: github.Ptr(len(rs)), CheckRuns: rs}
+	}
+	// GitHub's combined state with no statuses at all.
+	noStatuses := &github.CombinedStatus{State: github.Ptr("pending"), TotalCount: github.Ptr(0)}
+
+	prs := []struct {
+		number int
+		status string
+		// heads are the head SHAs fetched, oldest first; the last is current.
+		heads []string
+		// ci is cached for ciSHA (the current head when empty); nil for none.
+		ci         *CombinedPRStatus
+		ciSHA      string
+		want       string
+		wantFailed []string
+	}{
+		{90, "TODO", []string{"h90"},
+			&CombinedPRStatus{Status: noStatuses, CheckRuns: checks(run(1, "lint", "failure"), run(2, "test", ""))}, "",
+			git_tools.CIStateFailure, []string{"lint"}},
+		{91, "WAITING", []string{"h91"},
+			&CombinedPRStatus{Status: &github.CombinedStatus{State: github.Ptr("failure"), Statuses: []*github.RepoStatus{
+				{Context: github.Ptr("ci/jenkins"), State: github.Ptr("failure")}}}}, "",
+			git_tools.CIStateFailure, []string{"ci/jenkins"}},
+		{92, "DONE", []string{"h92"},
+			&CombinedPRStatus{CheckRuns: checks(run(1, "lint", "failure"))}, "",
+			"", nil},
+		{93, "TODO", []string{"h93"},
+			&CombinedPRStatus{Status: noStatuses, CheckRuns: checks(run(1, "lint", "success"), run(2, "test", "skipped"))}, "",
+			git_tools.CIStateSuccess, nil},
+		{94, "TODO", []string{"h94"},
+			&CombinedPRStatus{Status: noStatuses, CheckRuns: checks(run(1, "lint", "success"), run(2, "test", ""))}, "",
+			git_tools.CIStatePending, nil},
+		// The failure was on the commit before the last push.
+		{95, "TODO", []string{"old95", "new95"},
+			&CombinedPRStatus{CheckRuns: checks(run(1, "lint", "failure"))}, "old95",
+			"", nil},
+		// Nothing fetched yet.
+		{96, "TODO", nil, nil, "", "", nil},
+		// lint failed, then passed on a re-run: only the newest run counts.
+		{97, "TODO", []string{"h97"},
+			&CombinedPRStatus{CheckRuns: checks(run(1, "lint", "failure"), run(2, "lint", "success"))}, "",
+			git_tools.CIStateSuccess, nil},
+	}
+	for _, pr := range prs {
+		number := strconv.Itoa(pr.number)
+		details := []string{
+			number,
+			"Repo: C-Hipple/code-review-server",
+			"https://github.com/C-Hipple/code-review-server/pull/" + number,
+		}
+		if _, err := db.UpsertItem(section.ID, number, pr.status, "PR "+number, details, []string{"code-review-server"}, 0); err != nil {
+			t.Fatalf("failed to create item %d: %v", pr.number, err)
+		}
+		for _, head := range pr.heads {
+			if err := db.UpsertPullRequest(pr.number, "code-review-server", head, "base", ""); err != nil {
+				t.Fatalf("failed to record head %s for %d: %v", head, pr.number, err)
+			}
+		}
+		if pr.ci == nil {
+			continue
+		}
+		sha := pr.ciSHA
+		if sha == "" {
+			sha = pr.heads[len(pr.heads)-1]
+		}
+		raw, err := json.Marshal(pr.ci)
+		if err != nil {
+			t.Fatalf("marshal CI for %d: %v", pr.number, err)
+		}
+		if err := db.UpsertCIStatus(pr.number, "code-review-server", sha, string(raw)); err != nil {
+			t.Fatalf("failed to cache CI for %d: %v", pr.number, err)
+		}
+	}
+
+	content, items, err := NewOrgRenderer(db).RenderAndGetItems(RenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderAndGetItems: %v", err)
+	}
+	byNumber := map[int]ReviewItem{}
+	for _, item := range items {
+		byNumber[item.Number] = item
+	}
+	for _, pr := range prs {
+		item, ok := byNumber[pr.number]
+		if !ok {
+			t.Fatalf("no review item for PR %d", pr.number)
+		}
+		if item.CIStatus != pr.want {
+			t.Errorf("PR %d (%s): ci_status = %q, want %q", pr.number, pr.status, item.CIStatus, pr.want)
+		}
+		if !slices.Equal(item.CIFailedChecks, pr.wantFailed) {
+			t.Errorf("PR %d: ci_failed_checks = %v, want %v", pr.number, item.CIFailedChecks, pr.wantFailed)
+		}
+
+		headline := ""
+		for _, line := range strings.Split(content, "\n") {
+			if strings.Contains(line, " PR "+strconv.Itoa(pr.number)+"\t") {
+				headline = line
+			}
+		}
+		if headline == "" {
+			t.Fatalf("no headline for PR %d in:\n%s", pr.number, content)
+		}
+		wantTag := pr.want == git_tools.CIStateFailure
+		if got := strings.HasSuffix(headline, ":code-review-server:ci_failing:"); got != wantTag {
+			t.Errorf("PR %d headline %q: ci_failing tag %v, want %v", pr.number, headline, got, wantTag)
+		}
+	}
+
+	encoded, err := json.Marshal(byNumber[90])
+	if err != nil {
+		t.Fatalf("marshal review item: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"ci_status":"failure","ci_failed_checks":["lint"]`) {
+		t.Errorf("review item JSON %s is missing ci_status/ci_failed_checks", encoded)
+	}
+	encoded, err = json.Marshal(byNumber[96])
+	if err != nil {
+		t.Fatalf("marshal review item: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"ci_status":""`) || strings.Contains(string(encoded), "ci_failed_checks") {
+		t.Errorf("review item JSON %s: want an empty ci_status and no ci_failed_checks", encoded)
+	}
+}
+
+// A conflicting PR with failing CI carries both tags, ahead of its
+// review-ease rating.
+func TestHeadlineTagOrder(t *testing.T) {
+	db := setupTestDB(t)
+	config.SetC(config.Config{DB: db, AIFeatures: []config.AIFeature{{ID: ai.ReviewEaseID, Enabled: true}}})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+
+	section, err := db.GetOrCreateSection("Test Section", 0)
+	if err != nil {
+		t.Fatalf("failed to create section: %v", err)
+	}
+	details := []string{"98", "Repo: C-Hipple/code-review-server", "https://github.com/C-Hipple/code-review-server/pull/98"}
+	item, err := db.UpsertItem(section.ID, "98", "TODO", "PR 98", details, []string{"code-review-server"}, 0)
+	if err != nil {
+		t.Fatalf("failed to create item: %v", err)
+	}
+	if err := db.RecordPRMergeability(98, "code-review-server", "h98", git_tools.MergeabilityConflicting); err != nil {
+		t.Fatalf("record mergeability: %v", err)
+	}
+	if err := db.UpsertPullRequest(98, "code-review-server", "h98", "base", ""); err != nil {
+		t.Fatalf("record head: %v", err)
+	}
+	raw, _ := json.Marshal(CombinedPRStatus{CheckRuns: &github.ListCheckRunsResults{Total: github.Ptr(1), CheckRuns: []*github.CheckRun{
+		{ID: github.Ptr(int64(1)), Name: github.Ptr("lint"), Status: github.Ptr("completed"), Conclusion: github.Ptr("failure")}}}})
+	if err := db.UpsertCIStatus(98, "code-review-server", "h98", string(raw)); err != nil {
+		t.Fatalf("cache CI: %v", err)
+	}
+	storeAIResult(t, db, "C-Hipple", "code-review-server", 98, ai.ReviewEaseID, ai.StatusSuccess, "h98",
+		ai.Result{Report: ai.ReviewEaseReport{Rating: "hard"}})
+
+	r := NewOrgRenderer(db)
+	lines := r.buildItemLines(entryOf(r, item), 2, RenderOptions{})
+	if !strings.HasSuffix(strings.TrimSpace(lines[0]), ":code-review-server:conflict:ci_failing:hard:") {
+		t.Errorf("headline %q: want the conflict, ci_failing and review-ease tags in that order", lines[0])
 	}
 }
 

@@ -190,8 +190,9 @@ Fetches all review sections from the local database, rendered as org-mode format
 | `items`   | []ReviewItem | Structured metadata for each PR in the list       |
 
 In `content`, a PR's headline carries its tags: the repository, `draft` or
-`merged`, `conflict` when `merge_conflicts` is true, and the review-ease rating
-when that feature has one — e.g. `** TODO Fix overflow    :gadgets:conflict:hard:`.
+`merged`, `conflict` when `merge_conflicts` is true, `ci_failing` when
+`ci_status` is `failure`, and the review-ease rating when that feature has one
+— e.g. `** TODO Fix overflow    :gadgets:conflict:ci_failing:hard:`.
 
 #### ReviewItem Object
 
@@ -213,6 +214,8 @@ when that feature has one — e.g. `** TODO Fix overflow    :gadgets:conflict:ha
 | `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing. Empty until a workflow cycle has resolved them |
 | `comment_count`    | int    | Conversation plus review comments on the PR, the number GitHub's pull request list shows, less the authors the review view hides. Counted from the server's comment cache, never from GitHub, so it is `0` until a workflow cycle has fetched the PR's comments |
 | `merge_conflicts`  | bool   | GitHub reports that the PR's branch conflicts with its base, so it can't merge until they are resolved. Only ever true for an open or draft PR. Read from the server's cache, which each workflow cycle refreshes for the PRs it lists, so it is `false` until GitHub has answered for the PR's current head |
+| `ci_status`        | string | Where the CI on an open or draft PR's head commit stands: `failure` when any check run or commit status failed (failed, timed out, cancelled, action required or a startup failure; a status in `failure` or `error`), even while others are still running; `pending` when none failed and one hasn't finished; `success` when every one finished without failing (neutral and skipped runs count as finished). A check re-run counts only its latest run. Empty when the head has no CI, for a closed or merged PR, and until the server has cached the CI of the PR's current head. Read from the server's cache, never from GitHub: each workflow cycle refreshes it for the open, non-draft PRs it lists (a draft's at each push), and with [webhooks](webhooks.md) check-run and status deliveries keep it current |
+| `ci_failed_checks` | []string | The names of the commit statuses and check runs that failed, commit statuses first. Absent unless `ci_status` is `failure` |
 | `rank`             | int    | The PR's place, from 1, in its section's ranking — the order to review it in — when a workflow writing into the section has a `RankPrompt` (see [Ranking a Section](configuration.md#ranking-a-section)). Absent when the section isn't ranked, or the PR hasn't been yet. Items are already listed in this order |
 | `rank_score`       | float  | The expected review-priority level behind `rank`, from `0` (can wait) to `4` (review first). Absent with `rank` |
 

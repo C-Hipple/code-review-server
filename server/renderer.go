@@ -160,8 +160,8 @@ func (r *OrgRenderer) renderSectionViews(views []sectionView, opts RenderOptions
 		content.WriteString(r.buildSectionHeader(view.section, items))
 		content.WriteString("\n")
 
-		for _, item := range items {
-			for _, line := range r.buildItemLines(item, 2, opts) {
+		for _, e := range view.entries {
+			for _, line := range r.buildItemLines(e, 2, opts) {
 				content.WriteString(line)
 				if !strings.HasSuffix(line, "\n") {
 					content.WriteString("\n")
@@ -239,6 +239,16 @@ type ReviewItem struct {
 	// fills; false until GitHub has answered for the PR's current head, and
 	// always for a closed or merged PR.
 	MergeConflicts bool `json:"merge_conflicts"`
+	// CIStatus is where the CI on this open or draft PR's head commit stands:
+	// "failure" when any check or status failed (even while others still
+	// run), "pending" when nothing failed but something hasn't finished,
+	// "success" when everything finished without failing. Empty when the head
+	// has no CI, the caches hold none for it yet, or the PR is closed or
+	// merged. Read from the CIStatus cache, never from GitHub.
+	CIStatus string `json:"ci_status"`
+	// CIFailedChecks names the checks and statuses that failed, when CIStatus
+	// is "failure".
+	CIFailedChecks []string `json:"ci_failed_checks,omitempty"`
 	// Rank is the PR's place, from 1, in its section's ranking: the order to
 	// review it in, when a workflow writing into the section has a
 	// RankPrompt. 0 when the section isn't ranked or the PR isn't yet.
@@ -324,6 +334,8 @@ func (r *OrgRenderer) parseItemToReviewItem(item *database.Item, sectionName str
 		reviewItem.RequiredTeams = r.requiredTeams(reviewItem.Number, reviewItem.Repo)
 		reviewItem.CommentCount = r.commentCount(reviewItem.Number, reviewItem.Repo)
 		reviewItem.MergeConflicts = r.mergeConflicts(item.Status, reviewItem.Number, reviewItem.Repo)
+		ci := r.headCI(item.Status, reviewItem.Number, reviewItem.Repo)
+		reviewItem.CIStatus, reviewItem.CIFailedChecks = ci.State, ci.Failed
 	}
 
 	return reviewItem
@@ -383,6 +395,42 @@ func (r *OrgRenderer) mergeConflicts(status string, number int, repo string) boo
 	return state == git_tools.MergeabilityConflicting
 }
 
+// headCI sums up the CI on an open (TODO) or draft (WAITING) PR's head commit
+// for its row on the review list, from the caches alone: the head SHA the last
+// fetch recorded, and that commit's statuses and check runs. Each workflow
+// cycle refreshes those for the open PRs it lists (a draft's at each push),
+// and webhook deliveries patch them as checks finish. A closed or merged PR
+// has nothing left to fix, so it reports none. Like mergeConflicts it never
+// fails a render: anything unreadable just leaves the row without CI.
+func (r *OrgRenderer) headCI(status string, number int, repo string) git_tools.CISummary {
+	if status != "TODO" && status != "WAITING" {
+		return git_tools.CISummary{}
+	}
+	sha, _, err := r.db.GetPullRequestSHAs(number, repo)
+	if err != nil {
+		slog.Warn("Error loading head SHA for review item", "pr", number, "repo", repo, "error", err)
+		return git_tools.CISummary{}
+	}
+	if sha == "" {
+		return git_tools.CISummary{}
+	}
+	raw, err := r.db.GetCIStatus(number, repo, sha)
+	if err != nil {
+		slog.Warn("Error loading CI status for review item", "pr", number, "repo", repo, "error", err)
+		return git_tools.CISummary{}
+	}
+	if raw == "" {
+		return git_tools.CISummary{}
+	}
+	var combined CombinedPRStatus
+	if err := json.Unmarshal([]byte(raw), &combined); err != nil {
+		slog.Warn("Error decoding cached CI status", "pr", number, "repo", repo, "error", err)
+		return git_tools.CISummary{}
+	}
+	// Rows cached before GetCheckRuns left out superseded runs.
+	return git_tools.SummarizeCI(combined.Status, git_tools.LatestCheckRunResults(combined.CheckRuns, nil))
+}
+
 func (r *OrgRenderer) RenderFile(filename, orgFileDir string) error {
 	content, err := r.RenderAllSectionsToString()
 	if err != nil {
@@ -439,7 +487,11 @@ func detailSubtree(detail string) string {
 	return strings.TrimSpace(heading)
 }
 
-func (r *OrgRenderer) buildItemLines(item *database.Item, indentLevel int, opts RenderOptions) []string {
+// buildItemLines renders an entry's org subtree: its headline, carrying the
+// item's tags plus what the list row knows about the PR, and the detail
+// subtrees opts asks for.
+func (r *OrgRenderer) buildItemLines(e sectionEntry, indentLevel int, opts RenderOptions) []string {
+	item, review := e.item, e.review
 	details, err := item.GetDetails()
 	if err != nil {
 		slog.Error("Error getting item details", "error", err, "item_id", item.ID)
@@ -452,19 +504,20 @@ func (r *OrgRenderer) buildItemLines(item *database.Item, indentLevel int, opts 
 		tags = []string{}
 	}
 
-	// A PR whose head conflicts with its base says so on its headline, which is
-	// all of an item the list shows until it is expanded.
-	if _, repo, number := itemPRRef(item); repo != "" && number > 0 && r.mergeConflicts(item.Status, number, repo) {
+	// A PR whose head conflicts with its base, or whose CI is failing, says so
+	// on its headline, which is all of an item the list shows until it is
+	// expanded.
+	if review.MergeConflicts {
 		tags = append(tags, mergeConflictOrgTag)
 	}
+	if review.CIStatus == git_tools.CIStateFailure {
+		tags = append(tags, ciFailingOrgTag)
+	}
 
-	// Append the review-ease rating as a headline tag when enabled
-	if aiFeatureEnabled(ai.ReviewEaseID) {
-		if owner, repo, number := itemPRRef(item); repo != "" && number > 0 {
-			if tag := reviewEaseOrgTag(reviewEase(owner, repo, number)); tag != "" {
-				tags = append(tags, tag)
-			}
-		}
+	// Append the review-ease rating as a headline tag (reviewEase leaves it
+	// empty unless the feature is enabled).
+	if tag := reviewEaseOrgTag(review.ReviewEase); tag != "" {
+		tags = append(tags, tag)
 	}
 
 	// Build the title line
@@ -503,38 +556,13 @@ func (r *OrgRenderer) buildItemLines(item *database.Item, indentLevel int, opts 
 	return lines
 }
 
-// itemPRRef extracts the PR number, short repo name and owner from an item's
-// detail lines (the same encoding parseItemToReviewItem reads). It returns
-// ("", "", 0) when the item does not reference a PR.
-func itemPRRef(item *database.Item) (owner, repo string, number int) {
-	details, err := item.GetDetails()
-	if err != nil {
-		return "", "", 0
-	}
-	for _, line := range details {
-		line = strings.TrimSpace(line)
-		if number == 0 {
-			var num int
-			if _, err := fmt.Sscanf(line, "%d", &num); err == nil && num > 0 {
-				number = num
-				continue
-			}
-		}
-		if strings.HasPrefix(line, "Repo:") {
-			repoStr := strings.TrimSpace(strings.TrimPrefix(line, "Repo:"))
-			parts := strings.Split(repoStr, "/")
-			repo = parts[len(parts)-1]
-			if len(parts) >= 2 {
-				owner = parts[0]
-			}
-		}
-	}
-	return owner, repo, number
-}
-
 // mergeConflictOrgTag is the headline tag of a PR whose head conflicts with its
 // base branch.
 const mergeConflictOrgTag = "conflict"
+
+// ciFailingOrgTag is the headline tag of an open or draft PR whose head
+// commit's CI has a failing check.
+const ciFailingOrgTag = "ci_failing"
 
 // reviewEaseOrgTag converts a stored review-ease rating into an org headline
 // tag. It centralizes the rating -> tag mapping so a future change to the

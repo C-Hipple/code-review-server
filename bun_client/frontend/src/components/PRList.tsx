@@ -19,6 +19,7 @@ import {
 import {
     PR_STATES,
     authorLogin,
+    ciFailingTitle,
     countByState,
     facetsByOpenCount,
     formatAbsoluteTime,
@@ -225,6 +226,33 @@ function ConflictPill() {
         >
             {CONFLICT_ICON}
             Conflicts
+        </span>
+    );
+}
+
+const CI_FAILING_ICON = (
+    <Icon size={11}>
+        <circle cx="8" cy="8" r="5.6" />
+        <path d="M6 6l4 4" />
+        <path d="M10 6l-4 4" />
+    </Icon>
+);
+
+/**
+ * Beside the title of an open or draft PR whose head commit has a failing
+ * check, naming the failed checks on hover. Shaped like the conflicts pill,
+ * with a crossed circle in place of its warning glyph.
+ */
+function CIFailingPill({ title }: { title: string }) {
+    const tone = getStatusTone('danger');
+    return (
+        <span
+            className="crs-ci-pill"
+            style={{ color: tone.fg, background: tone.bg, borderColor: tone.border }}
+            title={title}
+        >
+            {CI_FAILING_ICON}
+            CI failing
         </span>
     );
 }
@@ -910,6 +938,7 @@ function PRRow({
     const state = prState(item);
     const tone = stateTone(state);
     const ease = mapReviewEase(item.review_ease);
+    const ciFailing = isPR ? ciFailingTitle(item) : null;
     const relative = formatRelativeTime(item.created_at);
     const teams = teamChips(item.required_teams);
     const comments = item.comment_count ?? 0;
@@ -955,6 +984,7 @@ function PRRow({
                     <span className="crs-row-title-line">
                         <span className="crs-row-title">{item.title}</span>
                         {isPR && item.merge_conflicts && <ConflictPill />}
+                        {ciFailing && <CIFailingPill title={ciFailing} />}
                         {ease && <EasePill ease={ease} />}
                     </span>
                     <span className="crs-row-meta">

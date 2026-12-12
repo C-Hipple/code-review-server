@@ -188,6 +188,7 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
   with its own count, plus a global collapse/expand toggle in the toolbar.
 - **Per-item row** — lifecycle pill (open / draft / merged / closed, in a fixed-width
   column so titles align), title, a conflicts pill when the PR has merge conflicts,
+  a CI failing pill when a check on its head commit failed,
   `review_ease` pill once the review-ease AI feature has rated the PR,
   and a meta line of repo, `#number`, author login, a relative timestamp from
   `created_at` (full timestamp on hover), and the required-team chips.
@@ -196,6 +197,14 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
   so it can't merge until they are resolved. The warning glyph and mixed case keep
   it apart from the red HARD review-ease pill. The server checks every listed open
   or draft PR each workflow cycle, so a PR it hasn't heard back about yet shows none.
+- **Failing CI** — a red ⊗ CI failing pill beside the title when `ci_status` is
+  `failure`: a check run or commit status on the open or draft PR's head commit
+  failed. Hovering it names the failed checks (`ci_failed_checks`, the first five).
+  It shows as soon as one check fails, even while others are still running, and
+  goes once a re-run of that check passes. The server reads it from its CI cache,
+  which each workflow cycle refreshes for open PRs; with webhooks, check-run and
+  status deliveries update it as checks finish, and the row updates live with a
+  "Checks failed" toast.
 - **Comment count** — a speech bubble with `comment_count` at the row's right edge,
   so the counts line up in a column as on GitHub's pull request list. Like GitHub's,
   it counts conversation and review comments together and is left off at zero, which

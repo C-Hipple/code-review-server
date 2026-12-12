@@ -454,9 +454,10 @@ details[open] > summary.crs-sidebar-label::after {
 }
 
 /* Review-ease rating: beside a row's title, and on the ease filter's options.
-   The merge-conflict flag beside a title shares its shape. */
+   The merge-conflict and failing-CI flags beside a title share its shape. */
 .crs-ease-pill,
-.crs-conflict-pill {
+.crs-conflict-pill,
+.crs-ci-pill {
     padding: 1px 6px;
     border: 1px solid transparent;
     border-radius: 999px;
@@ -465,7 +466,8 @@ details[open] > summary.crs-sidebar-label::after {
     letter-spacing: 0.04em;
 }
 
-.crs-conflict-pill {
+.crs-conflict-pill,
+.crs-ci-pill {
     display: inline-flex;
     flex: 0 0 auto;
     align-items: center;

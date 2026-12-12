@@ -191,6 +191,23 @@ test.describe('PR list', () => {
         await expect(clean.locator('.crs-conflict-pill')).toHaveCount(0);
     });
 
+    test('flags PRs whose CI is failing, naming the failed checks', async ({ page }) => {
+        await page.goto('/');
+
+        const failing = page.locator('.crs-row').filter({ hasText: 'Fix gadget overflow' });
+        const pill = failing.locator('.crs-ci-pill');
+        await expect(pill).toHaveText('CI failing');
+        await expect(pill).toHaveAttribute('title', 'CI failing: lint, unit tests');
+        // Beside the conflicts and review-ease pills, not in place of them.
+        await expect(failing.locator('.crs-conflict-pill')).toHaveText('Conflicts');
+        await expect(failing.locator('.crs-ease-pill')).toHaveText('HARD');
+
+        // Passing CI shows nothing.
+        const passing = page.locator('.crs-row').filter({ hasText: 'Add greeting helper' });
+        await expect(passing).toBeVisible();
+        await expect(passing.locator('.crs-ci-pill')).toHaveCount(0);
+    });
+
     test('collapses and expands sections', async ({ page }) => {
         await page.goto('/');
         const section = page.getByRole('button', { name: /Needs Review/ });

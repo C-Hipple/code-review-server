@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"crs/git_tools"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -229,51 +230,11 @@ func issueCommentSummary(e *github.IssueCommentEvent) string {
 // ciOutcome is a commit's CI in a word: "failure" once any check or status
 // has failed, "pending" while any is still running, "success" when all have
 // passed, and "" before any has reported. It also returns the failed ones'
-// names.
+// names. The review list's ci_status is the same summary
+// (git_tools.SummarizeCI), so its pill and these announcements agree.
 func ciOutcome(status *github.CombinedStatus, checkRuns *github.ListCheckRunsResults) (string, []string) {
-	reported, pending := false, false
-	var failed []string
-	if status != nil {
-		for _, s := range status.Statuses {
-			if s == nil {
-				continue
-			}
-			reported = true
-			switch s.GetState() {
-			case "failure", "error":
-				failed = append(failed, s.GetContext())
-			case "pending":
-				pending = true
-			}
-		}
-	}
-	if checkRuns != nil {
-		for _, run := range checkRuns.CheckRuns {
-			if run == nil {
-				continue
-			}
-			reported = true
-			if run.GetStatus() != "completed" {
-				pending = true
-				continue
-			}
-			// As ciSummary counts them.
-			switch run.GetConclusion() {
-			case "success", "neutral", "skipped", "":
-			default:
-				failed = append(failed, run.GetName())
-			}
-		}
-	}
-	switch {
-	case len(failed) > 0:
-		return "failure", failed
-	case pending:
-		return "pending", nil
-	case reported:
-		return "success", nil
-	}
-	return "", nil
+	ci := git_tools.SummarizeCI(status, checkRuns)
+	return ci.State, ci.Failed
 }
 
 // ciSummaryChange announces a head commit's CI settling: passing, or failing

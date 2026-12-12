@@ -103,6 +103,14 @@ can't merge until the conflicts are resolved.  Drawn reversed, so
 it stands apart from the red :hard: review-ease tag."
   :group 'crs)
 
+(defface crs-list-ci-failing-face
+  '((t (:foreground "#fdf6e3" :background "#cb4b16" :weight bold)))
+  "Face for the :ci_failing: tag in the PR list.
+The server tags an open or draft PR when a check or status on its
+head commit failed.  Drawn reversed like :conflict:, in orange so
+the two can be told apart side by side."
+  :group 'crs)
+
 (defvar crs-list--heading-regexp "^\\(\\*+\\) "
   "Regexp matching org-style heading lines by leading stars.")
 
@@ -130,8 +138,9 @@ it stands apart from the red :hard: review-ease tag."
     (":\\(easy\\):" 1 'crs-list-ease-easy-face t)
     (":\\(medium\\):" 1 'crs-list-ease-medium-face t)
     (":\\(hard\\):" 1 'crs-list-ease-hard-face t)
-    ;; Merge conflicts, refontified the same way.
-    (":\\(conflict\\):" 1 'crs-list-conflict-face t))
+    ;; Merge conflicts and failing CI, refontified the same way.
+    (":\\(conflict\\):" 1 'crs-list-conflict-face t)
+    (":\\(ci_failing\\):" 1 'crs-list-ci-failing-face t))
   "Font-lock keywords for `crs-list-mode'.")
 
 (defun crs-list--heading-level ()

@@ -19,7 +19,8 @@ const DefaultTimeout = 5 * time.Minute
 // MaxAutomaticRuns caps how many automatic runs execute at once, across every
 // feature. Automatic runs are fan-out work — a workflow cycle can update many
 // PRs at once — and each may cost a model call, so they queue; a run a client
-// asked for never waits behind them.
+// asked for never waits behind them, not even behind a queued run for the same
+// PR and feature, which it takes the place of.
 const MaxAutomaticRuns = 2
 
 // Stages the runner attributes failures to, beside llm's call stages.
@@ -47,8 +48,19 @@ type Runner struct {
 	// block. The server sets it to notify subscribed clients.
 	OnChange func(owner, repo string, number int, feature, status string)
 
-	slots    chan struct{}
-	inflight sync.Map // runKey -> struct{}
+	slots chan struct{}
+	mu    sync.Mutex
+	runs  map[string]*claimedRun // runKey -> the run claimed for it; guarded by mu
+}
+
+// claimedRun is a run the runner has claimed for a PR and feature: queued while
+// a fan-out run waits for its slot, started from then on (and from the start
+// for a run someone asked for). There is at most one per PR and feature.
+type claimedRun struct {
+	started bool
+	// overtaken is closed when a run someone asked for takes the place of this
+	// one while it is queued: that run stores the result this one would have.
+	overtaken chan struct{}
 }
 
 func NewRunner(registry *Registry) *Runner {
@@ -57,6 +69,7 @@ func NewRunner(registry *Registry) *Runner {
 		NewProvider: NewProvider,
 		NewDecider:  NewDecider,
 		slots:       make(chan struct{}, MaxAutomaticRuns),
+		runs:        make(map[string]*claimedRun),
 	}
 }
 
@@ -111,6 +124,7 @@ type claim struct {
 	feature  Feature
 	mode     string
 	provider config.AIProviderChoice
+	run      *claimedRun
 }
 
 // Dispatch starts job on its own goroutine and returns at once, unless it
@@ -138,7 +152,9 @@ func (r *Runner) RunSync(job Job) Outcome {
 // Running reports whether a run of feature is in flight for the PR — queued
 // for an automatic slot included.
 func (r *Runner) Running(owner, repo string, number int, feature string) bool {
-	_, ok := r.inflight.Load(runKey(owner, repo, number, feature))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.runs[runKey(owner, repo, number, feature)]
 	return ok
 }
 
@@ -160,11 +176,51 @@ func (r *Runner) claim(job Job) (claim, Outcome) {
 	if job.Trigger != TriggerRerun && storedCovers(cfg, job) {
 		return claim{}, OutcomeUpToDate
 	}
-	if _, running := r.inflight.LoadOrStore(runKey(job.Owner, job.Repo, job.Number, job.Feature), struct{}{}); running {
+	run, ok := r.claimRun(runKey(job.Owner, job.Repo, job.Number, job.Feature), job.Trigger.fanOut())
+	if !ok {
 		return claim{}, OutcomeAlreadyRunning
 	}
 	r.changed(job, StatusPending)
-	return claim{job: job, feature: f, mode: resolveMode(f, entry), provider: cfg.AIProviderFor(entry)}, OutcomeStarted
+	return claim{job: job, feature: f, mode: resolveMode(f, entry), provider: cfg.AIProviderFor(entry), run: run}, OutcomeStarted
+}
+
+// claimRun claims the PR and feature's run, unless one is claimed already. A
+// fan-out run is claimed queued: it waits for a slot before it starts. A run
+// someone asked for starts at once, and takes the place of a fan-out run still
+// waiting for its slot rather than waiting behind the whole queue for it.
+func (r *Runner) claimRun(key string, fanOut bool) (*claimedRun, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cur, ok := r.runs[key]; ok {
+		if cur.started || fanOut {
+			return nil, false
+		}
+		close(cur.overtaken)
+	}
+	run := &claimedRun{started: !fanOut, overtaken: make(chan struct{})}
+	r.runs[key] = run
+	return run, true
+}
+
+// startRun starts a queued run that got its slot, unless a requested run
+// overtook it meanwhile.
+func (r *Runner) startRun(key string, run *claimedRun) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.runs[key] != run {
+		return false
+	}
+	run.started = true
+	return true
+}
+
+// finishRun lets go of a run's claim, unless another run holds it by now.
+func (r *Runner) finishRun(key string, run *claimedRun) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.runs[key] == run {
+		delete(r.runs, key)
+	}
 }
 
 // storedCovers reports whether the stored result was computed from exactly
@@ -189,14 +245,23 @@ func storedCovers(cfg config.Config, job Job) bool {
 func (r *Runner) execute(c claim) {
 	job := c.job
 	key := runKey(job.Owner, job.Repo, job.Number, job.Feature)
-	defer r.inflight.Delete(key)
+	defer r.finishRun(key, c.run)
 	// Logged before an automatic run waits for its slot, so a queued run shows
 	// up when it was triggered rather than when it got to go.
 	slog.Info("AI feature run triggered", "feature", c.feature.ID(), "repo", job.Repo, "pr", job.Number,
 		"trigger", job.Trigger, "mode", c.mode, "provider", c.provider.Provider, "sha", job.SHA)
 	if job.Trigger.fanOut() {
-		r.slots <- struct{}{}
+		select {
+		case r.slots <- struct{}{}:
+		case <-c.run.overtaken:
+			slog.Debug("AI feature run overtaken by a requested one while queued", "feature", c.feature.ID(), "repo", job.Repo, "pr", job.Number)
+			return
+		}
 		defer func() { <-r.slots }()
+		if !r.startRun(key, c.run) {
+			slog.Debug("AI feature run overtaken by a requested one while queued", "feature", c.feature.ID(), "repo", job.Repo, "pr", job.Number)
+			return
+		}
 	}
 
 	timeout := DefaultTimeout
@@ -244,7 +309,7 @@ func (r *Runner) execute(c claim) {
 	status = store(job, status, result, sha, digest)
 	// The result is readable from here on; don't keep reporting it as pending
 	// while the log entry is written.
-	r.inflight.Delete(key)
+	r.finishRun(key, c.run)
 	r.changed(job, status)
 
 	entry := llm.CallReport{

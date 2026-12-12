@@ -273,9 +273,10 @@ change-diagram, file-ordering and review-ease run `oneshot` only.
   it is rendered.
 
 At most two automatic runs execute at once, across every feature; a run a
-client asked for never queues behind them. Each run has five minutes. Only one
-run per PR and feature is ever in flight, and a run that is still queued reads
-as `pending`. An automatic run doesn't retry a failure for inputs it already
+client asked for never queues behind them — not even behind a queued run for
+the same PR and feature, whose place it takes. Each run has five minutes. Only
+one run per PR and feature is ever in flight, and a run that is still queued
+reads as `pending`. An automatic run doesn't retry a failure for inputs it already
 failed on; asking for the feature does.
 
 ## Caching and staleness
@@ -780,15 +781,20 @@ A section turning it on is enough: the feature is then enabled, never
 `Automatic` (it runs on those sections' PRs and nowhere else unasked), and
 runs on the `[AI]` defaults' provider. An `[[AIFeatures]]` entry with
 `ID = "auto-approve"` is optional, and only picks how it runs (`Provider`,
-`Command`, `Model`); its `Enabled` and `Automatic` are ignored. When several
-workflows writing into one section turn it on, their plugins and prompts are
-pooled; a PR in two such sections is judged once, against both.
+`Command`, `Model`); its `Enabled` and `Automatic` are ignored, and
+Preferences offers neither for it. When several workflows writing into one
+section turn it on, their plugins and prompts are pooled; a PR in two such
+sections is judged once, against both. Either way they are merged in the
+order the workflows appear in the file.
 
 **When it runs.** The decision waits until every check has a settled result at
 the PR's head — the run the section asks for (an automatic run of the plugin
 made before the PR joined the section is replaced by it first), or a rerun —
 and, when [review-ease](#review-ease) is enabled, until review-ease has rated
-that head (the section asks for the rating if nothing else has). It is noticed
+that head (the section asks for the rating if nothing else has). A check whose
+run was lost with its process (a server restarted mid-run) would read as
+running for good; once the plugin timeout has passed its `pending` row counts
+as not run, and the section runs the check again on its next cycle. It is noticed
 as each check's result lands, as review-ease's lands, as a workflow writes the
 PR into the section, and whenever the PR's post-update hooks run, so it needs
 no polling. Its result is keyed by the head SHA plus a digest of everything it
@@ -823,7 +829,9 @@ and a one-sentence `REASON:`. An answer without a usable verdict fails at
 stage `parse`.
 
 A PR in no section that turns it on (asked for from a client, say) gets an
-`insufficient-input` result saying so.
+`insufficient-input` result saying so. Should a section take the PR in later,
+its badge reads `not-run` until the section decides, rather than repeating
+that result.
 
 The `report`:
 
@@ -852,7 +860,10 @@ confidence and the rating. The org headline gets an `:auto_yes:`,
 `:auto_maybe:` or `:auto_no:` tag for a verdict on the current head. A new
 verdict is announced to subscribed clients as a `Server.PRUpdated` with
 `event` `auto-approve` and `changes` `["sections"]`, its `summary` naming the
-verdict, so a list showing the PR reads its row again.
+verdict, so a list showing the PR reads its row again; so is a decision
+starting, without a `summary`, so the row shows it running. Plugins and other
+AI features are never shown the verdict: the PR metadata they get
+(`--headers`, `MetadataJSON`) leaves `auto_approve` out.
 
 ## Clients
 

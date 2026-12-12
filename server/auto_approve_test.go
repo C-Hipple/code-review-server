@@ -328,3 +328,142 @@ func putPRInSection(t *testing.T, db *database.DB, section string) {
 		t.Fatal(err)
 	}
 }
+
+// A check whose run was lost with its process (a restart mid-run) leaves its
+// row "pending" for good. Once the plugin timeout has passed, the row settles
+// nothing: the check reads as not run, and the section runs it again, so the
+// decision isn't held up until the next push.
+func TestAutoApproveRerunsAChecksLostRun(t *testing.T) {
+	t.Setenv("CRS_HOME", t.TempDir())
+	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
+	db := setupTestDB(t)
+	security, securityLog := runLogScript(t, "security")
+	lint, lintLog := runLogScript(t, "lint")
+	config.SetC(autoApproveConfig(db, security, lint))
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	decider := &verdictDecider{verdict: ai.VerdictYes}
+	useAutoApproveRunner(t, decider)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	putPRInSection(t, db, "Team")
+
+	if _, err := db.UpsertPluginResult(aiOwner, aiRepo, aiNumber, "security", "clean", "success", "sha-1", "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertPluginResult(aiOwner, aiRepo, aiNumber, "lint", "", "pending", "sha-1", "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	checks := func() string {
+		t.Helper()
+		st, ok := readAutoApproveState(aiOwner, aiRepo, aiNumber)
+		if !ok {
+			t.Fatal("no state for a PR in Team")
+		}
+		var out []string
+		for _, c := range st.input.Checks {
+			out = append(out, c.Name+"="+c.Status)
+		}
+		return strings.Join(out, ",")
+	}
+
+	// Within the plugin timeout the run may still be going: it settles the
+	// check, and the section waits for it.
+	if got := checks(); got != "security=success,lint=pending" {
+		t.Errorf("a running check: %s", got)
+	}
+	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
+	if n := len(runs(t, lintLog)); n != 0 {
+		t.Fatalf("lint ran %d times while its run could still be going", n)
+	}
+
+	// Past it, the run is lost.
+	saved := lostPendingAfter
+	lostPendingAfter = time.Millisecond
+	t.Cleanup(func() { lostPendingAfter = saved })
+	time.Sleep(10 * time.Millisecond)
+	if got := checks(); got != "security=success,lint=not-run" {
+		t.Errorf("a lost run: %s", got)
+	}
+	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
+	if len(runs(t, lintLog)) != 1 || len(runs(t, securityLog)) != 0 {
+		t.Fatalf("checks ran %q and %q, want lint alone", runs(t, securityLog), runs(t, lintLog))
+	}
+	if stored := waitForAutoApprove(t, db); stored.Status != ai.StatusSuccess {
+		t.Errorf("stored = %+v", stored)
+	}
+}
+
+// A verdict stored while no section held the PR (asked for by name, say)
+// judged nothing; once a section holds it, its badge waits for the checks
+// rather than repeating that there wasn't enough to decide on.
+func TestAutoApproveBadgeIgnoresAResultFromOutsideTheSections(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	config.SetC(autoApproveConfig(db, "true", "true"))
+	useAIRunner(t, ai.ReviewEase{}, ai.AutoApprove{})
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+
+	encoded, _ := ai.Result{Body: ai.Body{BodyType: ai.BodyMarkdown, BodyContent: "Not in a section."}}.Encode()
+	if err := db.UpsertAIResult(aiOwner, aiRepo, aiNumber, ai.AutoApproveID, encoded, ai.StatusInsufficientInput, "sha-1", ai.NoAutoApproveDigest); err != nil {
+		t.Fatal(err)
+	}
+	putInSection(t, db, "Team", aiOwner, aiRepo, aiNumber)
+	if badge := prAutoApproveBadge(aiOwner, aiRepo, aiNumber); badge == nil || badge.Status != ai.StatusNotRun {
+		t.Errorf("badge = %+v, want not-run", badge)
+	}
+
+	// A result from inside the section is shown as it is.
+	if err := db.UpsertAIResult(aiOwner, aiRepo, aiNumber, ai.AutoApproveID, encoded, ai.StatusInsufficientInput, "sha-1", "d"); err != nil {
+		t.Fatal(err)
+	}
+	if badge := prAutoApproveBadge(aiOwner, aiRepo, aiNumber); badge == nil || badge.Status != ai.StatusInsufficientInput {
+		t.Errorf("badge = %+v, want insufficient-input", badge)
+	}
+}
+
+// A decision starting is announced as a change to the PR's row, so a review
+// list shows its badge running; the review itself follows the AI output.
+func TestAutoApproveAnnouncesADecisionStarting(t *testing.T) {
+	aiTestSetup(t, nil)
+	out := subscribedNotifier(t)
+
+	onAIOutputChanged(aiOwner, aiRepo, aiNumber, ai.AutoApproveID, ai.StatusPending)
+	onAIOutputChanged(aiOwner, aiRepo, aiNumber, ai.ReviewEaseID, ai.StatusPending)
+
+	var updates []string
+	deadline := time.After(2 * time.Second)
+	for len(updates) < 1 {
+		select {
+		case line := <-out:
+			if strings.Contains(line, `"method":"`+PRUpdatedMethod+`"`) {
+				updates = append(updates, line)
+			}
+		case <-deadline:
+			t.Fatal("no PR update for a decision starting")
+		}
+	}
+	if !strings.Contains(updates[0], `"event":"`+AutoApproveEvent+`"`) || !strings.Contains(updates[0], `"sections"`) {
+		t.Errorf("update = %s", updates[0])
+	}
+	select {
+	case line := <-out:
+		if strings.Contains(line, PRUpdatedMethod) {
+			t.Errorf("review-ease starting announced a PR change: %s", line)
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// Plugins and AI features aren't shown the PR's last auto-approve verdict:
+// a check leaning on it would feed the next decision its own answer.
+func TestPluginMetadataLeavesOutTheVerdict(t *testing.T) {
+	md := PRMetadata{Title: "Add greeting helper", AutoApprove: &AutoApproveBadge{Verdict: ai.VerdictYes, Status: ai.StatusSuccess}}
+	data, err := pluginMetadataJSON(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "auto_approve") || !strings.Contains(string(data), "Add greeting helper") {
+		t.Errorf("metadata = %s", data)
+	}
+	if md.AutoApprove == nil {
+		t.Error("the caller's metadata lost its verdict")
+	}
+}

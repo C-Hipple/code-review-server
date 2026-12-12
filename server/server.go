@@ -354,7 +354,7 @@ func dispatchPostUpdateHooks(owner, repo string, number int, details *PRDetails)
 		commentsJSON = rawComments
 	}
 
-	metadataJSON, err := json.Marshal(details.Metadata)
+	metadataJSON, err := pluginMetadataJSON(details.Metadata)
 	if err != nil {
 		slog.Warn("Error marshaling PR metadata for hook dispatch", "repo", repo, "pr", number, "error", err)
 		metadataJSON = []byte("{}")
@@ -1930,7 +1930,7 @@ func (h *RPCHandler) RerunPlugins(args *RerunPluginsArgs, reply *RerunPluginsRep
 
 		_, sha, _ := config.C().DB.GetPullRequest(args.Number, args.Repo)
 
-		metadataJSON, _ := json.Marshal(details.Metadata)
+		metadataJSON, _ := pluginMetadataJSON(details.Metadata)
 		RunPluginsForce(args.Owner, args.Repo, args.Number, sha, details.Diff, commentsJSON, string(metadataJSON), details.Metadata.HeadRef, true, args.Plugins)
 	}()
 

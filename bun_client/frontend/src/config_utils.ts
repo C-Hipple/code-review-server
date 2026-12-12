@@ -366,6 +366,37 @@ export function joinFilter(name: string, arg: string): string {
 }
 
 /**
+ * A workflow's auto-approve checks after `name` is ticked (`on`) or unticked.
+ * Ticked checks keep the order `offered` lists them in (the configured
+ * plugins'), so unticking and ticking one again saves the list it started as:
+ * the order is part of what a decision is keyed by, and a new order would
+ * decide every PR in the section again.
+ */
+export function toggleAutoApproveCheck(
+    selected: readonly string[],
+    offered: readonly string[],
+    name: string,
+    on: boolean
+): string[] {
+    if (!on) return selected.filter(n => n !== name);
+    return offered.filter(n => n === name || selected.includes(n));
+}
+
+/**
+ * The sections auto-approve runs in, each once: a workflow's AutoApprove
+ * switches it on, not its [[AIFeatures]] entry.
+ */
+export function autoApproveSections(workflows: readonly WorkflowEntry[]): string[] {
+    return [
+        ...new Set(
+            workflows
+                .filter(workflow => workflow.AutoApprove)
+                .map(workflow => workflow.SectionTitle?.trim() || '(untitled section)')
+        ),
+    ];
+}
+
+/**
  * Normalizes a draft into what actually gets validated and sent: trimmed
  * strings, no blank list entries, no stray spaces around a filter's argument.
  */

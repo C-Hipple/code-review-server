@@ -159,17 +159,23 @@ func (c Config) SectionAutoApprove() map[string]AutoApproveSettings {
 // sections holding a PR — and false when none of them turns it on. A PR in
 // two such sections is judged once, against both sections' checks and
 // prompts.
+//
+// It walks the workflows in file order, whatever order the sections come in
+// (the DB lists them by name), so the checks and prompts are merged in file
+// order and a PR's settings don't change with a section's name.
 func (c Config) AutoApproveFor(sections []string) (AutoApproveSettings, bool) {
-	bySection := c.SectionAutoApprove()
 	var merged AutoApproveSettings
 	found := false
-	for _, section := range sections {
-		s, ok := bySection[section]
-		if !ok {
+	for _, wf := range c.RawWorkflows {
+		if !wf.AutoApprove || !slices.Contains(sections, wf.SectionTitle) {
 			continue
 		}
 		found = true
-		merged = merged.merge(s)
+		merged = merged.merge(AutoApproveSettings{
+			Sections: []string{wf.SectionTitle},
+			Plugins:  wf.AutoApprovePlugins,
+			Prompts:  []string{wf.AutoApprovePrompt},
+		})
 	}
 	return merged, found
 }

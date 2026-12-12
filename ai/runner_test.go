@@ -279,6 +279,64 @@ func TestRunnerQueuesAutomaticRunsButNotRequestedOnes(t *testing.T) {
 	waitFor(t, func() bool { return f.calls.Load() == 1 })
 }
 
+// A client asking for a feature that a background run for the same PR is
+// still queued for doesn't wait behind the queue: it runs at once, in the
+// queued run's place.
+func TestRunnerRequestedRunOvertakesAQueuedOne(t *testing.T) {
+	for _, tc := range []struct {
+		queued, requested Trigger
+	}{
+		{TriggerAutomatic, TriggerExplicit},
+		{TriggerSection, TriggerExplicit},
+		{TriggerSection, TriggerRerun},
+	} {
+		t.Run(string(tc.queued)+"/"+string(tc.requested), func(t *testing.T) {
+			release := make(chan struct{})
+			f := &fakeFeature{id: "fake", run: func(context.Context, Request) (Result, error) {
+				<-release
+				return Result{Body: Body{BodyType: BodyMarkdown, BodyContent: "done"}}, nil
+			}}
+			r, _, _ := testRunner(t, nil, f)
+			for i := 0; i < MaxAutomaticRuns; i++ {
+				r.slots <- struct{}{}
+			}
+			if got := r.Dispatch(job("fake", tc.queued, "s", "d")); got != OutcomeStarted {
+				t.Fatalf("queued dispatch = %q", got)
+			}
+			// Another background ask joins the queued run.
+			if got := r.Dispatch(job("fake", tc.queued, "s", "d")); got != OutcomeAlreadyRunning {
+				t.Errorf("second background dispatch = %q, want already-running", got)
+			}
+
+			if got := r.Dispatch(job("fake", tc.requested, "s", "d")); got != OutcomeStarted {
+				t.Fatalf("requested dispatch = %q, want started", got)
+			}
+			waitFor(t, func() bool { return f.calls.Load() == 1 })
+			// While it runs, nothing else starts, requested or not.
+			if got := r.Dispatch(job("fake", TriggerRerun, "s", "d")); got != OutcomeAlreadyRunning {
+				t.Errorf("a rerun while the requested run runs = %q", got)
+			}
+			if got := r.Dispatch(job("fake", tc.queued, "s", "d")); got != OutcomeAlreadyRunning {
+				t.Errorf("a background dispatch while the requested run runs = %q", got)
+			}
+			close(release)
+			waitFor(t, func() bool { return !r.Running("acme", "widgets", 42, "fake") })
+
+			// The queued run dropped out: freeing the slots runs nothing more.
+			for i := 0; i < MaxAutomaticRuns; i++ {
+				<-r.slots
+			}
+			time.Sleep(100 * time.Millisecond)
+			if n := f.calls.Load(); n != 1 {
+				t.Errorf("feature ran %d times, want 1", n)
+			}
+			if r.Running("acme", "widgets", 42, "fake") {
+				t.Error("the overtaken run still reads as running")
+			}
+		})
+	}
+}
+
 func TestRunnerRecordsInputFailures(t *testing.T) {
 	f := &fakeFeature{id: "fake"}
 	r, db, crsHome := testRunner(t, nil, f)

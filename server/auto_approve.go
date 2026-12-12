@@ -107,7 +107,12 @@ func readAutoApproveState(owner, repo string, number int) (st autoApproveState, 
 					st.ready = false
 				}
 			case "pending":
-				check.Status = ai.CheckPending
+				// A run lost with its process (a restart mid-run) left this
+				// row behind: the check counts as not run, and the section
+				// runs it again (runSettled).
+				if !pendingRunLost(row) {
+					check.Status = ai.CheckPending
+				}
 			}
 		}
 		if check.Status != ai.StatusSuccess && check.Status != ai.StatusError {
@@ -217,11 +222,16 @@ func prClosed(owner, repo string, number int) bool {
 // follows what auto-approve depends on. A review-ease rating landing may be
 // the last thing a decision waited for; a decision landing may have read
 // checks that have changed since (a rerun landing mid-run), so it looks again
-// — a result that covers the inputs ends it there. A new verdict is announced
-// as a PR change too, so a review list showing the PR reads its row again.
+// — a result that covers the inputs ends it there. A decision starting and a
+// new verdict are announced as a PR change too, so a review list showing the
+// PR reads its row again: its badge shows the decision running, then the
+// verdict.
 func onAIOutputChanged(owner, repo string, number int, feature, status string) {
 	notifyAIOutputChanged(owner, repo, number, feature, status)
 	if status == ai.StatusPending {
+		if feature == ai.AutoApproveID {
+			NotifyPRChanged(autoApproveChange(owner, repo, number, status))
+		}
 		return
 	}
 	switch feature {
@@ -291,7 +301,10 @@ func autoApproveBadge(owner, repo string, number int, sections []string) *AutoAp
 	if err != nil {
 		slog.Warn("Error reading the stored auto-approve verdict", "repo", repo, "pr", number, "error", err)
 	}
-	if found {
+	// A result keyed by NoAutoApproveDigest was stored while no section held
+	// the PR, so it judged nothing; the PR is in one now, and that says
+	// nothing about it there.
+	if found && stored.InputHash != ai.NoAutoApproveDigest {
 		badge.Status = stored.Status
 		if report, ok := ai.StoredAutoApprove(stored.Result); ok && stored.Status == ai.StatusSuccess {
 			badge.Verdict, badge.Label = report.Verdict, report.Label

@@ -9,7 +9,12 @@ import {
     type AutoApproveBadge,
 } from './auto_approve_utils';
 import AutoApproveBadgeView from './components/review/AutoApproveBadge';
-import { validateDraft, type ConfigDraft } from './config_utils';
+import {
+    autoApproveSections,
+    toggleAutoApproveCheck,
+    validateDraft,
+    type ConfigDraft,
+} from './config_utils';
 
 const yes: AutoApproveBadge = {
     verdict: 'yes',
@@ -172,6 +177,43 @@ describe('validateDraft auto-approve', () => {
         const problems = validateDraft(draft, [], []);
         expect(problems.map(p => p.field)).toEqual(['AutoApprovePlugins']);
         expect(problems[0].message).toContain('"lint"');
+    });
+});
+
+describe('toggleAutoApproveCheck', () => {
+    const offered = ['security', 'license', 'lint'];
+
+    test('keeps ticked checks in the order the plugins are configured', () => {
+        expect(toggleAutoApproveCheck(['lint'], offered, 'security', true)).toEqual([
+            'security',
+            'lint',
+        ]);
+    });
+
+    test('unticking and ticking a check again saves the list it started as', () => {
+        const start = ['security', 'license'];
+        const off = toggleAutoApproveCheck(start, offered, 'security', false);
+        expect(off).toEqual(['license']);
+        expect(toggleAutoApproveCheck(off, offered, 'security', true)).toEqual(start);
+    });
+});
+
+describe('autoApproveSections', () => {
+    test('lists each section a workflow turns auto-approve on for, once', () => {
+        const workflow = (SectionTitle: string, AutoApprove: boolean) => ({
+            WorkflowType: 'SyncReviewRequestsWorkflow',
+            Name: SectionTitle,
+            SectionTitle,
+            AutoApprove,
+        });
+        expect(
+            autoApproveSections([
+                workflow('Team', true),
+                workflow('Mine', false),
+                workflow('Deps', true),
+                workflow('Team', true),
+            ])
+        ).toEqual(['Team', 'Deps']);
     });
 });
 

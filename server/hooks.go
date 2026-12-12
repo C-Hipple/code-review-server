@@ -6,7 +6,6 @@ import (
 	"crs/config"
 	"crs/forge"
 	"crs/subprocess"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -115,7 +114,7 @@ func buildAIRequest(owner, repo string, number int) (ai.Request, error) {
 	}
 	sha, digest := currentAIInputs(repo, number)
 	rawComments, _ := config.C().DB.GetPRComments(number, repo)
-	metadataJSON, err := json.Marshal(details.Metadata)
+	metadataJSON, err := pluginMetadataJSON(details.Metadata)
 	if err != nil {
 		metadataJSON = []byte("{}")
 	}

@@ -462,3 +462,26 @@ Automatic = true
 		t.Errorf("problems = %v", problems)
 	}
 }
+
+// A PR in two auto-approve sections gets their checks and prompts in file
+// order, whatever order its sections are listed in (the DB lists them by
+// name), so its settings — and the digest its verdict is keyed by — don't
+// depend on what a section is called.
+func TestAutoApproveForMergesInFileOrder(t *testing.T) {
+	cfg := Config{RawWorkflows: []RawWorkflow{
+		{WorkflowType: "SyncReviewRequestsWorkflow", Name: "First", SectionTitle: "Zeta",
+			AutoApprove: true, AutoApprovePlugins: []string{"a"}, AutoApprovePrompt: "first"},
+		{WorkflowType: "SyncReviewRequestsWorkflow", Name: "Off", SectionTitle: "Beta",
+			AutoApprovePlugins: []string{"ignored"}},
+		{WorkflowType: "SyncReviewRequestsWorkflow", Name: "Second", SectionTitle: "Alpha",
+			AutoApprove: true, AutoApprovePlugins: []string{"b", "a"}, AutoApprovePrompt: "second"},
+	}}
+	for _, sections := range [][]string{{"Alpha", "Beta", "Zeta"}, {"Zeta", "Alpha"}} {
+		got, ok := cfg.AutoApproveFor(sections)
+		if !ok || !slices.Equal(got.Sections, []string{"Zeta", "Alpha"}) ||
+			!slices.Equal(got.Plugins, []string{"a", "b"}) ||
+			!slices.Equal(got.Prompts, []string{"first", "second"}) {
+			t.Errorf("AutoApproveFor(%v) = %+v, %v", sections, got, ok)
+		}
+	}
+}

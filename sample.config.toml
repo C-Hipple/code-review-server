@@ -43,6 +43,14 @@ SectionTitle = "Needs My Team's Review"
 # Anything blocking a release comes first, then small PRs that are quick to
 # unblock. Drafts and PRs with failing CI can wait.
 # """
+# Suggest whether each PR here can be approved without a full review: once
+# these plugins have run on it (they then run on every PR in the section), a
+# decisions model reads their outputs, the review-ease rating and the prompt,
+# and answers yes / maybe / no as a badge. Nothing is approved on GitHub. See
+# docs/configuration.md#auto-approving-a-section.
+# AutoApprove = true
+# AutoApprovePlugins = ["security_check"]
+# AutoApprovePrompt = "Docs and test-only changes are fine; anything touching auth is not."
 
 # AI features are off until enabled here (see docs/ai_features.md). Each one
 # runs on a provider: "command" runs a program on this machine with the prompt

@@ -8,6 +8,7 @@ import {
     listDiffFilters,
     rpcCall,
     rpcErrorMessage,
+    runAIFeature,
 } from '../api';
 import {
     attentionCount,
@@ -17,6 +18,11 @@ import {
     type AIFeatureOutput,
     type ReportItem,
 } from '../ai_utils';
+import {
+    AUTO_APPROVE,
+    currentAutoApproveBadge,
+    parseAutoApproveReport,
+} from '../auto_approve_utils';
 import { Button, Select, Theme, StatusVariant } from '../design';
 import {
     commentsOnFilteredDiff,
@@ -72,6 +78,7 @@ import AIReportPane from './AIReportPane';
 import ChatWidget from './ChatWidget';
 import CodeViewerModal from './CodeViewerModal';
 import AddCommentModal from './review/AddCommentModal';
+import AutoApproveBadge from './review/AutoApproveBadge';
 import CommentTray from './review/CommentTray';
 import DiffView from './review/DiffView';
 import FileIndex from './review/FileIndex';
@@ -186,6 +193,9 @@ export default function Review({
     const [aiFeatures, setAIFeatures] = useState<AIFeatureInfo[]>([]);
     const [aiOutputs, setAIOutputs] = useState<Record<string, AIFeatureOutput>>({});
     const [openAIFeature, setOpenAIFeature] = useState<string | null>(null);
+    // A fresh auto-approve decision asked for from its badge, until the
+    // server's reply says it started.
+    const [rerunningAutoApprove, setRerunningAutoApprove] = useState(false);
     // The PR the view shows now, and blank once the view is gone. Work that
     // lands after a wait — AI loads, a review submit — checks it before
     // applying its results, so a reply for the PR just navigated away from
@@ -1394,6 +1404,40 @@ export default function Review({
 
     const openFeature = aiFeatures.find(f => f.id === openAIFeature);
 
+    // The auto-approve verdict, when a section holding the PR turns that on:
+    // the metadata says whether there is one, the feature's output (which
+    // follows every run) where it stands.
+    const autoApproveBadge = currentAutoApproveBadge(
+        metadata?.auto_approve,
+        aiOutputs[AUTO_APPROVE]
+    );
+    const openAutoApproveReport = () =>
+        findAITab(dockState, AUTO_APPROVE) !== null
+            ? handleDockAIFeature(AUTO_APPROVE)
+            : setOpenAIFeature(AUTO_APPROVE);
+    const rerunAutoApprove = async () => {
+        const key = prKey.current;
+        setRerunningAutoApprove(true);
+        try {
+            const reply = await runAIFeature({
+                Owner: owner,
+                Repo: repo,
+                Number: number,
+                Feature: AUTO_APPROVE,
+                Force: true,
+            });
+            if (prKey.current !== key) return;
+            if (reply.output) setAIOutputs(prev => ({ ...prev, [AUTO_APPROVE]: reply.output! }));
+            if (!reply.okay) showToast(reply.message || 'Auto-approve did not start', 'warning');
+        } catch (e) {
+            if (prKey.current === key) {
+                showToast(`Could not start auto-approve: ${rpcErrorMessage(e)}`, 'danger');
+            }
+        } finally {
+            if (prKey.current === key) setRerunningAutoApprove(false);
+        }
+    };
+
     // Every conversation on the PR, grouped for the tray. Positions count rows
     // of the full diff, so that's where each thread's line is looked up; the
     // files come in the order the diff view shows them.
@@ -1567,6 +1611,16 @@ export default function Review({
                 >
                     {isSubmittingReview ? 'Submitting Review...' : 'Submit Review'}
                 </Button>
+                {autoApproveBadge && (
+                    <AutoApproveBadge
+                        badge={autoApproveBadge}
+                        report={parseAutoApproveReport(aiOutputs[AUTO_APPROVE]?.report)}
+                        onOpenReport={openAutoApproveReport}
+                        onApprove={() => openSubmitModal('APPROVE')}
+                        onRerun={rerunAutoApprove}
+                        rerunning={rerunningAutoApprove}
+                    />
+                )}
                 <Button
                     onClick={() => {
                         setShowPlugins(!showPlugins);
@@ -1580,6 +1634,8 @@ export default function Review({
                         : ''}
                 </Button>
                 {aiFeatures.map(feature => {
+                    // Auto-approve has its badge beside Submit Review instead.
+                    if (feature.id === AUTO_APPROVE) return null;
                     const output = aiOutputs[feature.id];
                     const count = attentionCount(output);
                     const generating = aiRuns.generating(feature.id);

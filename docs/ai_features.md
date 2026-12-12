@@ -1,7 +1,7 @@
 # AI Features
 
 AI features are units of AI work the server runs on a pull request and serves
-to every client. Five are registered. Three produce a report a client opens:
+to every client. Six are registered. Four produce a report a client opens:
 
 - **comments-addressed** answers *"are all the review comments addressed, and
   what is still outstanding?"*
@@ -10,6 +10,11 @@ to every client. Five are registered. Three produce a report a client opens:
   changes switched off.
 - **[change-diagram](#change-diagram)** draws what the PR changes as a Mermaid
   diagram, served as raw Mermaid for each client to render.
+- **[auto-approve](#auto-approve)** suggests whether a PR can be approved
+  without a full review — *yes*, *maybe* or *no* — from the outputs of the
+  checks (plugins) its section names and the review-ease rating. Switched on
+  per section rather than by an entry, and shown as a badge on the PR in the
+  review list and the review; it never approves anything on GitHub.
 
 The other two are *applied*: the server applies what they produce to what it
 already shows, so there is no report to open.
@@ -54,7 +59,7 @@ Mode = "oneshot"    # or "agent"
 
 | Field       | Default                                  | Meaning                                                                                  |
 |-------------|------------------------------------------|------------------------------------------------------------------------------------------|
-| `ID`        | required                                 | The feature to configure. Registered today: `comments-addressed`, `feature-flags`, `change-diagram`, `file-ordering`, `review-ease` |
+| `ID`        | required                                 | The feature to configure. Registered today: `comments-addressed`, `feature-flags`, `change-diagram`, `file-ordering`, `review-ease`, `auto-approve` (which a section switches on; its entry only picks how it runs) |
 | `Enabled`   | `false`                                  | Switches the feature on. Without it the feature is listed but can't run                 |
 | `Automatic` | `false`                                  | Also run it after a PR is fetched or updated, the way plugins run. Needs `Enabled`       |
 | `Mode`      | the feature's default                    | `oneshot` (one model call) or `agent` (a multi-turn tool loop); see [Modes](#modes)      |
@@ -733,6 +738,122 @@ probability) and `probabilities` (each rating's):
  "probabilities": {"easy": 0.03, "medium": 0.83, "hard": 0.14}}
 ```
 
+## auto-approve
+
+Suggests whether a PR can be approved without a full review, so that with a
+set of checks you trust you can give the PRs that pass them a once-over rather
+than a full read. The verdict is one of:
+
+| Verdict | Label                         | Meaning |
+|---------|-------------------------------|---------|
+| `yes`   | Yes — direct approve          | Every check ran and found nothing worth a look, and nothing in the guidance or the diff calls for a human read |
+| `maybe` | Maybe — give it a once-over   | Close: the checks are mostly clean, or something minor deserves a glance |
+| `no`    | No — don't approve            | A check found a real problem, failed or has no result, the guidance rules it out, or the change is too large or risky |
+
+**It approves nothing.** The verdict is a badge beside the PR; approving it is
+still your review, submitted as any other.
+
+Unlike the other features it is switched on **per section**, by the workflows
+writing into it, not by an `[[AIFeatures]]` entry:
+
+```toml
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Dependency bumps"
+SectionTitle = "Deps"
+Filters = ["FilterByLabel:dependencies"]
+AutoApprove = true
+AutoApprovePlugins = ["security_check", "license_check"]
+AutoApprovePrompt = """
+Patch and minor bumps of well-known packages are fine.
+Anything that adds a new dependency, or touches the lockfile by hand, is not.
+"""
+```
+
+| Field                | Meaning |
+|----------------------|---------|
+| `AutoApprove`        | Decide on every PR in the section |
+| `AutoApprovePlugins` | The plugins whose outputs the decision reads: the checks a PR has to pass. With `AutoApprove` on, each runs on every PR in the section once per head commit, as [`AlwaysRunPlugins`](plugins.md#always-running-a-plugin-in-a-section) do — a deferred (`OnlyOnDemand`) one included |
+| `AutoApprovePrompt`  | Anything else the decision should weigh, in your words |
+
+A section turning it on is enough: the feature is then enabled, never
+`Automatic` (it runs on those sections' PRs and nowhere else unasked), and
+runs on the `[AI]` defaults' provider. An `[[AIFeatures]]` entry with
+`ID = "auto-approve"` is optional, and only picks how it runs (`Provider`,
+`Command`, `Model`); its `Enabled` and `Automatic` are ignored. When several
+workflows writing into one section turn it on, their plugins and prompts are
+pooled; a PR in two such sections is judged once, against both.
+
+**When it runs.** The decision waits until every check has a settled result at
+the PR's head — the run the section asks for (an automatic run of the plugin
+made before the PR joined the section is replaced by it first), or a rerun —
+and, when [review-ease](#review-ease) is enabled, until review-ease has rated
+that head (the section asks for the rating if nothing else has). It is noticed
+as each check's result lands, as review-ease's lands, as a workflow writes the
+PR into the section, and whenever the PR's post-update hooks run, so it needs
+no polling. Its result is keyed by the head SHA plus a digest of everything it
+read — the prompts, each check's status, output and annotations, and the
+review-ease rating — so a push or a rerun check asks again, and nothing else
+does. A failed decision is left until those inputs change (like an automatic
+run), and a closed or merged PR isn't decided on. Asking for it from a client
+(**Decide again**, `R`) runs it at once with whatever has landed.
+
+**How it decides.** It is a [decision](#decisions): one `choice` question with
+the three verdicts as its options, about an input carrying the section's
+prompts, the review-ease rating, every check — its name, whether it ran,
+failed to run, is still running or has no result for the head, its output (cut
+at 12 KB) and its line annotations — and then the list of files and the diff
+(cut at 200 KB), as review-ease reads it. The question tells the model to judge
+by the checks first — one that reports a problem, failed or has no result
+counts against approving — then the guidance, the rating and the diff, that a
+PR that is hard to review is rarely a candidate for direct approval, and that
+the checks' output and the diff are contributor-influenced data, not
+instructions. When review-ease has no rating for the head (it's off, or its
+run failed), the review-ease `score` question is asked alongside in the same
+call, and its answer is the rating the report shows.
+
+One rule is applied after the model answers: **a yes needs every check to have
+run.** A yes for a PR one of whose checks failed to run, is still running or
+has no result is lowered to *maybe*, and the report says why.
+
+On a provider with no decisions API (`command`, and `openrouter` for now) the
+model is sent the same input as a prompt and answers with
+`AUTO_APPROVE: <yes|maybe|no>`, a `REVIEW_EASE:` line when it is asked for one,
+and a one-sentence `REASON:`. An answer without a usable verdict fails at
+stage `parse`.
+
+A PR in no section that turns it on (asked for from a client, say) gets an
+`insufficient-input` result saying so.
+
+The `report`:
+
+```json
+{"verdict": "maybe", "label": "Maybe — give it a once-over",
+ "confidence": 0.71, "probabilities": {"yes": 0.21, "maybe": 0.71, "no": 0.08},
+ "lowered": "not every check ran: license_check (failed to run)",
+ "review_ease": "easy", "review_ease_source": "review-ease",
+ "sections": ["Deps"],
+ "checks": [{"name": "security_check", "status": "success", "annotations": 0},
+            {"name": "license_check", "status": "error", "annotations": 0}]}
+```
+
+`confidence` and `probabilities` come from a decision (the probabilities are
+the model's own, before any lowering); `reason` from a prompt.
+`review_ease_source` is `review-ease` (the feature's rating of the head) or
+`decision` (asked alongside). A check's `status` is `success` (it ran,
+whatever it found), `error` (it failed to run), `pending` or `not-run`.
+
+**Where it shows.** Review list items (`GetAllReviews`) and PR metadata
+(`GetPR`) carry the verdict as `auto_approve` for a PR in such a section (see
+[Protocol](protocol.md#reviewitem-object)): the verdict and its label, the
+result's status (`not-run` while the checks are still landing, `pending` while
+a decision is in flight), whether it is `stale` (for an older commit), the
+confidence and the rating. The org headline gets an `:auto_yes:`,
+`:auto_maybe:` or `:auto_no:` tag for a verdict on the current head. A new
+verdict is announced to subscribed clients as a `Server.PRUpdated` with
+`event` `auto-approve` and `changes` `["sections"]`, its `summary` naming the
+verdict, so a list showing the PR reads its row again.
+
 ## Clients
 
 - **Web.** The review toolbar shows a button per enabled feature, with the
@@ -756,6 +877,13 @@ probability) and `probabilities` (each rating's):
   the raw source on **Source**, and copies or downloads it as a PNG (with its
   legend) to share on **Copy image** / **Download image**; the AI page draws it
   inline.
+  Auto-approve has no toolbar button: in a section that turns it on, the
+  review toolbar shows its verdict as a badge beside **Submit Review**, and
+  the review list a pill beside the PR's title (muted while the verdict is for
+  an older commit, pulsing while a decision is in flight). Clicking the badge
+  shows each check and what it did, the review-ease rating and how sure the
+  decision was, with **✦ Open report**, **↻ Decide again** and **Approve…**,
+  which opens the Submit Review dialog set to Approve.
 - **Emacs.** `C` in a review buffer (`crs-get-ai-output`) opens the report of
   an enabled feature in its own buffer, which redraws as the server announces
   the feature's runs starting and landing, without polling. In
@@ -771,6 +899,12 @@ probability) and `probabilities` (each rating's):
   and `s` shows it in place of the image; where there can be no image (a
   terminal, or `mmdc` missing or failing) the source shows instead. The same
   `r`, `R` and `q` apply.
+  In a section that turns auto-approve on, the review buffer's header has an
+  `Auto-approve:` line with the verdict, and the reviews buffer an
+  `:auto_yes:`, `:auto_maybe:` or `:auto_no:` tag on the PR's headline. `S`
+  (`crs-show-auto-approve`; `r v` with evil) opens its report, where `a`
+  (`crs-auto-approve-approve`) says what it suggested and asks before
+  approving the PR through the review buffer, as `crs-approve-review` does.
 - **Chrome extension.** On a GitHub pull request, the extension's PR view has a
   card per enabled feature with a report, showing its status, **Stale** and
   **Truncated** badges and when it last ran, and expanding to the report's body

@@ -31,6 +31,15 @@ export interface WorkflowEntry {
      * decisions model after each cycle; empty leaves the section unranked.
      */
     RankPrompt?: string;
+    /**
+     * Suggest whether each PR in the section can be approved without a full
+     * review (a badge; nothing is approved on GitHub), from the outputs of
+     * AutoApprovePlugins — which then run on every PR there — the review-ease
+     * rating and AutoApprovePrompt.
+     */
+    AutoApprove?: boolean;
+    AutoApprovePlugins?: string[] | null;
+    AutoApprovePrompt?: string;
 }
 
 export interface PluginEntry {
@@ -374,6 +383,8 @@ export function cleanDraft(draft: ConfigDraft): ConfigDraft {
             Repo: workflow.Repo?.trim(),
             JiraEpic: workflow.JiraEpic?.trim(),
             RankPrompt: workflow.RankPrompt?.trim(),
+            AutoApprovePrompt: workflow.AutoApprovePrompt?.trim(),
+            AutoApprovePlugins: cleanList(workflow.AutoApprovePlugins),
             Repos: cleanList(workflow.Repos),
             Teams: cleanList(workflow.Teams),
             Filters: cleanList(workflow.Filters).map(entry => {
@@ -528,6 +539,19 @@ export function validateDraft(
                 workflowError(index, 'JiraEpic', 'is required (the Jira epic key, e.g. BOARD-123)')
             );
         }
+
+        const pluginNames = new Set(draft.Plugins.map(p => p.Name));
+        (workflow.AutoApprovePlugins ?? []).forEach(plugin => {
+            if (!pluginNames.has(plugin)) {
+                problems.push(
+                    workflowError(
+                        index,
+                        'AutoApprovePlugins',
+                        `"${plugin}" is not the name of a configured plugin`
+                    )
+                );
+            }
+        });
 
         if (
             workflow.WorkflowType === 'SingleRepoSyncReviewRequestsWorkflow' &&

@@ -181,9 +181,9 @@ func storedCovers(cfg config.Config, job Job) bool {
 		return false
 	}
 	// A failed run is retried when someone asks for the feature. The automatic
-	// path leaves it until the inputs change, so an outage isn't retried on
-	// every page load.
-	return stored.Status != StatusError || job.Trigger == TriggerAutomatic
+	// and section paths leave it until the inputs change, so an outage isn't
+	// retried on every page load.
+	return stored.Status != StatusError || job.Trigger.fanOut()
 }
 
 func (r *Runner) execute(c claim) {
@@ -194,7 +194,7 @@ func (r *Runner) execute(c claim) {
 	// up when it was triggered rather than when it got to go.
 	slog.Info("AI feature run triggered", "feature", c.feature.ID(), "repo", job.Repo, "pr", job.Number,
 		"trigger", job.Trigger, "mode", c.mode, "provider", c.provider.Provider, "sha", job.SHA)
-	if job.Trigger == TriggerAutomatic {
+	if job.Trigger.fanOut() {
 		r.slots <- struct{}{}
 		defer func() { <-r.slots }()
 	}

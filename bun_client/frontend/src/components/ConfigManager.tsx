@@ -435,6 +435,7 @@ export default function ConfigManager() {
                         workflow={workflow}
                         workflowTypes={workflowTypes}
                         filters={filters}
+                        pluginNames={draft.Plugins.map(p => p.Name.trim()).filter(Boolean)}
                         expanded={expanded === index}
                         problems={showProblems ? (grouped.workflows.get(index) ?? []) : []}
                         onToggle={() => setExpanded(expanded === index ? null : index)}
@@ -591,6 +592,7 @@ function WorkflowCard({
     workflow,
     workflowTypes,
     filters,
+    pluginNames,
     expanded,
     problems,
     onToggle,
@@ -603,6 +605,8 @@ function WorkflowCard({
     workflow: WorkflowEntry;
     workflowTypes: WorkflowTypeInfo[];
     filters: FilterInfo[];
+    /** The configured plugins, for the auto-approve checks. */
+    pluginNames: string[];
     expanded: boolean;
     problems: ConfigValidationError[];
     onToggle: () => void;
@@ -765,6 +769,14 @@ function WorkflowCard({
                 />
             )}
 
+            {shows('AutoApprove') && (
+                <AutoApproveEditor
+                    workflow={workflow}
+                    pluginNames={pluginNames}
+                    onChange={onChange}
+                />
+            )}
+
             {shows('IncludeDiff') && (
                 <Checkbox
                     label="Include the full diff in the section body"
@@ -775,6 +787,75 @@ function WorkflowCard({
 
             <ProblemList problems={problems} />
         </ListCard>
+    );
+}
+
+/**
+ * A workflow's auto-approve settings: whether its section gets an auto-approve
+ * verdict on each PR, the plugins (checks) the decision reads, and anything
+ * else it should weigh.
+ */
+function AutoApproveEditor({
+    workflow,
+    pluginNames,
+    onChange,
+}: {
+    workflow: WorkflowEntry;
+    pluginNames: string[];
+    onChange: (change: Partial<WorkflowEntry>) => void;
+}) {
+    const selected = workflow.AutoApprovePlugins ?? [];
+    // A check named here whose plugin is gone stays listed, so it can be
+    // unticked.
+    const offered = [...pluginNames, ...selected.filter(name => !pluginNames.includes(name))];
+    const toggle = (name: string, on: boolean) =>
+        onChange({
+            AutoApprovePlugins: on
+                ? [...selected.filter(n => n !== name), name]
+                : selected.filter(n => n !== name),
+        });
+
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.sm }}>
+            <Checkbox
+                label="Auto-approve: suggest whether each PR in the section can be approved without a full review (a badge; nothing is approved on GitHub)"
+                checked={!!workflow.AutoApprove}
+                onChange={value => onChange({ AutoApprove: value })}
+            />
+            {workflow.AutoApprove && (
+                <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.xs }}>
+                        <FieldLabel>
+                            Checks the decision reads (each runs on every PR in the section)
+                        </FieldLabel>
+                        {offered.length === 0 ? (
+                            <em style={{ fontSize: fontSize.sm, color: colors.textSecondary }}>
+                                No plugins are configured; the decision reads the diff, the
+                                review-ease rating and the prompt alone.
+                            </em>
+                        ) : (
+                            <div style={{ display: 'flex', gap: spacing.lg, flexWrap: 'wrap' }}>
+                                {offered.map(name => (
+                                    <Checkbox
+                                        key={name}
+                                        label={name}
+                                        checked={selected.includes(name)}
+                                        onChange={value => toggle(name, value)}
+                                    />
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                    <TextArea
+                        label="Auto-approve prompt (anything else the decision should weigh)"
+                        rows={3}
+                        value={workflow.AutoApprovePrompt ?? ''}
+                        onChange={e => onChange({ AutoApprovePrompt: e.target.value })}
+                        placeholder="Dependency bumps and docs changes are fine; anything touching auth or billing is not."
+                    />
+                </>
+            )}
+        </div>
     );
 }
 

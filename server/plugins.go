@@ -172,7 +172,11 @@ func sectionPlugins(owner, repo string, number int) map[string]bool {
 // deferred has had its automatic run by then, which the explicit one replaces.
 // Inputs come from the DB caches, the same ones a manual run reads; it blocks
 // while the plugins run, so callers run it in a goroutine.
+//
+// It then looks at the PR's auto-approve decision (checkAutoApprove), which a
+// PR joining a section that turns it on may already have everything for.
 func RunSectionPlugins(owner, repo string, number int) {
+	defer checkAutoApprove(owner, repo, number)
 	always := sectionPlugins(owner, repo, number)
 	if len(always) == 0 {
 		return
@@ -336,5 +340,9 @@ func storePluginResult(owner, repo string, number int, plugin, result, status, s
 		return written, err
 	}
 	notifyPluginOutputChanged(owner, repo, number, plugin, status)
+	// A check landing may be the last one an auto-approve decision waits for.
+	if status != "pending" {
+		go checkAutoApprove(owner, repo, number)
+	}
 	return true, nil
 }

@@ -517,6 +517,114 @@ tagged PR's headline carries it."
     (should-not (text-property-any (line-beginning-position) (line-end-position)
                                    'face 'crs-list-conflict-face))))
 
+;;; --- Auto-approve ---
+
+(ert-deftest crs-test-list-fontifies-auto-approve-tags ()
+  "Each auto-approve verdict tag has its own face, beside the other tags."
+  (with-temp-buffer
+    (insert "* TODO Needs Review [0/3]\n"
+            "** TODO Bump lodash\t\t:widgets:easy:auto_yes:\n"
+            "** TODO Fix gadget overflow\t\t:gadgets:conflict:auto_maybe:\n"
+            "** TODO Rewrite auth\t\t:auth:hard:auto_no:\n")
+    (crs-list-mode)
+    (font-lock-ensure)
+    (should (eq (crs-test--face-at "auto_yes") 'crs-list-auto-yes-face))
+    (should (eq (crs-test--face-at "auto_maybe") 'crs-list-auto-maybe-face))
+    (should (eq (crs-test--face-at "auto_no") 'crs-list-auto-no-face))
+    (should (eq (crs-test--face-at "conflict") 'crs-list-conflict-face))
+    (should (eq (crs-test--face-at "easy") 'crs-list-ease-easy-face))))
+
+(ert-deftest crs-test-auto-approve-header-line ()
+  "The review header names the verdict, a suggestion, and where it stands."
+  (should-not (crs--auto-approve-header-line nil))
+  (should (equal (crs--auto-approve-header-line
+                  '((verdict . "yes") (label . "Yes — direct approve") (status . "success")
+                    (stale . :json-false) (confidence . 0.87) (review_ease . "easy")))
+                 "Auto-approve: \tYes — direct approve (87% confident), review ease easy  (S: details, and approve from there)\n"))
+  (should (string-match-p
+           "Maybe — give it a once-over — for an older commit — deciding again"
+           (crs--auto-approve-header-line
+            '((verdict . "maybe") (label . "Maybe — give it a once-over") (status . "pending")
+              (stale . t)))))
+  (should (string-match-p
+           "waiting for the section's checks"
+           (crs--auto-approve-header-line '((verdict . "") (status . "not-run")))))
+  (should (string-match-p
+           "the decision failed"
+           (crs--auto-approve-header-line '((verdict . "") (status . "error")))))
+  ;; Outside an auto-approve section the metadata has no badge, and the
+  ;; header no line.
+  (should-not (string-match-p
+               "Auto-approve"
+               (crs--render-header-from-metadata '((number . 42) (title . "T") (ci_status . "success")))))
+  (should (string-match-p
+           "^Auto-approve: \tNo — don't approve"
+           (crs--render-header-from-metadata
+            '((number . 42) (title . "T") (ci_status . "success")
+              (auto_approve . ((verdict . "no") (label . "No — don't approve") (status . "success"))))))))
+
+(ert-deftest crs-test-auto-approve-opens-its-report ()
+  "S opens the auto-approve report for the review's PR without asking for a run.
+The server decides once the section's checks have run; the report shows
+what is stored."
+  (crs-test--with-fake-rpc
+      `(("RPCHandler.GetAIOutput"
+         . ((output . ((auto-approve
+                        . ((feature . "auto-approve") (name . "Auto-approve") (status . "not-run")
+                           (body . ((body_type . "markdown") (body_content . "")))
+                           (annotations . []) (stale . :json-false))))))))
+    (with-temp-buffer
+      (rename-buffer (crs--review-buffer-name "acme" "widgets" 42) t)
+      (crs-show-auto-approve)
+      (let ((buffer (get-buffer (crs--ai-buffer-name "auto-approve" "acme" "widgets" 42))))
+        (unwind-protect
+            (progn
+              (should (equal (mapcar #'car calls) '("RPCHandler.GetAIOutput")))
+              (should (equal (json-encode (cdar calls))
+                             "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,\"Feature\":\"auto-approve\"}]"))
+              (with-current-buffer buffer
+                (should (string-match-p "Not run for this PR yet" (buffer-string)))))
+          (kill-buffer buffer))))))
+
+(ert-deftest crs-test-auto-approve-never-runs-on-open ()
+  "Opening auto-approve never asks for a run: the server decides when its checks land."
+  (should-not (crs--ai-should-run-p '((feature . "auto-approve") (status . "not-run"))))
+  (should-not (crs--ai-should-run-p '((feature . "auto-approve") (status . "success") (stale . t))))
+  (should (crs--ai-should-run-p '((feature . "feature-flags") (status . "not-run")))))
+
+(ert-deftest crs-test-auto-approve-approves-only-when-asked ()
+  "a in the auto-approve report says what it suggested and asks before approving."
+  (let ((review (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42)))
+        (submitted nil)
+        (asked nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'crs-submit-review)
+                   (lambda (event) (push (list event (buffer-name)) submitted)))
+                  ((symbol-function 'yes-or-no-p)
+                   (lambda (prompt) (push prompt asked) (equal (length asked) 2))))
+          (with-current-buffer review
+            (setq crs--buffer-metadata
+                  '((auto_approve . ((verdict . "yes") (label . "Yes — direct approve")
+                                     (status . "success") (stale . :json-false))))))
+          (with-temp-buffer
+            (setq crs--ai-owner "acme" crs--ai-repo "widgets" crs--ai-number 42
+                  crs--ai-feature '((id . "auto-approve") (name . "Auto-approve")))
+            ;; Declined: nothing is submitted.
+            (crs-auto-approve-approve)
+            (should-not submitted)
+            (should (equal (car asked)
+                           "Auto-approve says: Yes — direct approve.  Approve acme/widgets #42 on GitHub? "))
+            ;; Accepted: the review buffer submits the approval.
+            (crs-auto-approve-approve)
+            (should (equal submitted
+                           (list (list "APPROVE" (crs--review-buffer-name "acme" "widgets" 42))))))
+          ;; Any other feature's report has nothing to approve with.
+          (with-temp-buffer
+            (setq crs--ai-owner "acme" crs--ai-repo "widgets" crs--ai-number 42
+                  crs--ai-feature crs-test--ai-feature)
+            (should-error (crs-auto-approve-approve) :type 'user-error)))
+      (kill-buffer review))))
+
 ;;; --- JSON-RPC transport ---
 
 (defun crs-tests--filter-lines (chunks)

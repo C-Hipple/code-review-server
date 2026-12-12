@@ -1021,7 +1021,7 @@ func TestBuildItemLinesRenderOptions(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := strings.Join(r.buildItemLines(item, 2, tc.opts), "")
+			got := strings.Join(r.buildItemLines(item, "", 2, tc.opts), "")
 			for _, want := range tc.want {
 				if !strings.Contains(got, want) {
 					t.Errorf("rendered output missing %q:\n%s", want, got)
@@ -1080,7 +1080,7 @@ func TestBuildItemLinesIncludesReviewEaseTag(t *testing.T) {
 		ai.Result{Report: ai.ReviewEaseReport{Rating: "medium"}})
 
 	r := NewOrgRenderer(db)
-	lines := r.buildItemLines(item, 2, FullRenderOptions())
+	lines := r.buildItemLines(item, "", 2, FullRenderOptions())
 	if len(lines) == 0 {
 		t.Fatal("no lines rendered")
 	}
@@ -1090,7 +1090,7 @@ func TestBuildItemLinesIncludesReviewEaseTag(t *testing.T) {
 
 	// With the feature off, the headline keeps only the stored tags.
 	config.SetC(config.Config{DB: db})
-	lines = r.buildItemLines(item, 2, FullRenderOptions())
+	lines = r.buildItemLines(item, "", 2, FullRenderOptions())
 	if !strings.Contains(lines[0], ":code-review-server:") || strings.Contains(lines[0], "medium") {
 		t.Errorf("title line %q should not include review-ease tag when disabled", lines[0])
 	}

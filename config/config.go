@@ -55,6 +55,24 @@ type RawWorkflow struct {
 	// section lists them highest first. Leave it out for the usual ordering.
 	// See SectionRankPrompts.
 	RankPrompt string `toml:"RankPrompt,omitempty"`
+	// AutoApprove, when set, has the auto-approve AI feature suggest whether
+	// each PR in this workflow's section can be approved without a full
+	// review: once the AutoApprovePlugins have run at the PR's head (and
+	// review-ease has rated it, when that feature is on), a decisions model
+	// reads their outputs, the review-ease rating, the diff and
+	// AutoApprovePrompt, and answers yes (approve it directly), maybe (give it
+	// a once-over) or no. Nothing is approved on GitHub: clients show the
+	// answer as a badge. See SectionAutoApprove.
+	AutoApprove bool `toml:"AutoApprove,omitempty"`
+	// AutoApprovePlugins names the plugins whose outputs the auto-approve
+	// decision reads: the checks a PR has to pass. With AutoApprove on, each
+	// runs on every PR in the section once per head SHA, as AlwaysRunPlugins
+	// do.
+	AutoApprovePlugins []string `toml:"AutoApprovePlugins,omitempty"`
+	// AutoApprovePrompt is anything else the auto-approve decision should
+	// weigh, in your words (e.g. "Dependency bumps and docs changes are fine;
+	// anything touching auth or billing is not").
+	AutoApprovePrompt string `toml:"AutoApprovePrompt,omitempty"`
 }
 
 // RepoConfig holds per-repository configuration settings.
@@ -85,19 +103,97 @@ type Plugin struct {
 }
 
 // SectionPlugins maps each section title to the plugins that always run on
-// every PR in it: the AlwaysRunPlugins of each workflow writing into it, in
-// file order without repeats. Sections none of them name are left out, so an
-// empty map means no section always runs a plugin.
+// every PR in it: the AlwaysRunPlugins of each workflow writing into it, and
+// the AutoApprovePlugins of each one that turns AutoApprove on (the checks
+// its decision reads), in file order without repeats. Sections none of them
+// name are left out, so an empty map means no section always runs a plugin.
 func (c Config) SectionPlugins() map[string][]string {
 	sections := map[string][]string{}
-	for _, wf := range c.RawWorkflows {
-		for _, name := range wf.AlwaysRunPlugins {
-			if !slices.Contains(sections[wf.SectionTitle], name) {
-				sections[wf.SectionTitle] = append(sections[wf.SectionTitle], name)
+	add := func(section string, names []string) {
+		for _, name := range names {
+			if !slices.Contains(sections[section], name) {
+				sections[section] = append(sections[section], name)
 			}
 		}
 	}
+	for _, wf := range c.RawWorkflows {
+		add(wf.SectionTitle, wf.AlwaysRunPlugins)
+		if wf.AutoApprove {
+			add(wf.SectionTitle, wf.AutoApprovePlugins)
+		}
+	}
 	return sections
+}
+
+// AutoApproveSettings is how a section, or the sections holding one PR, set
+// up the auto-approve AI feature.
+type AutoApproveSettings struct {
+	// Sections are the sections the settings come from, in file order.
+	Sections []string
+	// Plugins are the plugins whose outputs the decision reads, in file order
+	// without repeats.
+	Plugins []string
+	// Prompts are the AutoApprovePrompts, each once, in file order.
+	Prompts []string
+}
+
+// SectionAutoApprove maps each section title a workflow turns AutoApprove on
+// for to its settings: the AutoApprovePlugins and AutoApprovePrompts of every
+// workflow writing into it that turns it on, merged. Sections none of them
+// turn it on for are left out, so an empty map means auto-approve is off.
+func (c Config) SectionAutoApprove() map[string]AutoApproveSettings {
+	sections := map[string]AutoApproveSettings{}
+	for _, wf := range c.RawWorkflows {
+		if !wf.AutoApprove {
+			continue
+		}
+		s := sections[wf.SectionTitle]
+		s.Sections = []string{wf.SectionTitle}
+		s = s.merge(AutoApproveSettings{Plugins: wf.AutoApprovePlugins, Prompts: []string{wf.AutoApprovePrompt}})
+		sections[wf.SectionTitle] = s
+	}
+	return sections
+}
+
+// AutoApproveFor merges the auto-approve settings of the given sections — the
+// sections holding a PR — and false when none of them turns it on. A PR in
+// two such sections is judged once, against both sections' checks and
+// prompts.
+func (c Config) AutoApproveFor(sections []string) (AutoApproveSettings, bool) {
+	bySection := c.SectionAutoApprove()
+	var merged AutoApproveSettings
+	found := false
+	for _, section := range sections {
+		s, ok := bySection[section]
+		if !ok {
+			continue
+		}
+		found = true
+		merged = merged.merge(s)
+	}
+	return merged, found
+}
+
+// AutoApproveOn reports whether any section turns auto-approve on.
+func (c Config) AutoApproveOn() bool {
+	return slices.ContainsFunc(c.RawWorkflows, func(wf RawWorkflow) bool { return wf.AutoApprove })
+}
+
+// merge adds other's sections, plugins and prompts to s, each once.
+func (s AutoApproveSettings) merge(other AutoApproveSettings) AutoApproveSettings {
+	appendNew := func(to []string, from []string) []string {
+		for _, v := range from {
+			if v = strings.TrimSpace(v); v != "" && !slices.Contains(to, v) {
+				to = append(to, v)
+			}
+		}
+		return to
+	}
+	return AutoApproveSettings{
+		Sections: appendNew(slices.Clone(s.Sections), other.Sections),
+		Plugins:  appendNew(slices.Clone(s.Plugins), other.Plugins),
+		Prompts:  appendNew(slices.Clone(s.Prompts), other.Prompts),
+	}
 }
 
 // SectionRankPrompts maps each section title to the prompt its PRs are
@@ -259,6 +355,12 @@ const (
 	legacyReviewEaseID   = "review-ease"
 )
 
+// AutoApproveFeatureID is the ID of the auto-approve AI feature, which the
+// sections a workflow's AutoApprove names switch on (see AIFeatureSettings).
+// Spelled out here for the same reason as the legacy IDs; ai's tests check it
+// against its registry.
+const AutoApproveFeatureID = "auto-approve"
+
 // legacyLLMKeys are the root-level keys that configured the diff file ordering
 // and the review-ease rating before those were AI features. A config that
 // still sets them keeps working: for either feature without an [[AIFeatures]]
@@ -291,11 +393,25 @@ func (k legacyLLMKeys) entry(id string) (AIFeature, bool) {
 // and review-ease, a legacy flag that is on stands in for a missing entry
 // (legacyLLMKeys), so code asking whether a feature is enabled goes through
 // here rather than reading AIFeatures.
+//
+// auto-approve is switched on by the sections, not an entry: it is enabled
+// whenever a workflow turns AutoApprove on, and an [[AIFeatures]] entry for it
+// only picks how it runs (Provider, Command, Model, Mode). It is never
+// Automatic: it runs on the PRs of those sections as their checks land, and
+// nowhere else unasked.
 func (c Config) AIFeatureSettings(id string) (AIFeature, bool) {
-	if f, ok := c.fileEntry(id); ok {
-		return f, true
+	f, ok := c.fileEntry(id)
+	if !ok {
+		f, ok = c.legacy.entry(id)
 	}
-	return c.legacy.entry(id)
+	if id == AutoApproveFeatureID {
+		f.ID = id
+		f.Automatic = false
+		if c.AutoApproveOn() {
+			f.Enabled, ok = true, true
+		}
+	}
+	return f, ok
 }
 
 // LegacyAIFeature returns the root-level key that switches the feature id on
@@ -320,7 +436,8 @@ func (c Config) LegacyAIFeature(id string) (key string, entry AIFeature, ok bool
 func (c Config) AutomaticAIFeatures() []string {
 	var ids []string
 	for _, f := range c.AIFeatures {
-		if f.Enabled && f.Automatic {
+		// auto-approve runs per section, never on every PR (AIFeatureSettings).
+		if f.Enabled && f.Automatic && f.ID != AutoApproveFeatureID {
 			ids = append(ids, f.ID)
 		}
 	}

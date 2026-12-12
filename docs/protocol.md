@@ -86,7 +86,7 @@ As with plugins, a client that (re)subscribes reads `GetAIOutput` once to catch 
 
 Sent when a [GitHub webhook](webhooks.md) delivery has changed what the server holds for a PR: once the delivery is applied to the caches, for each PR it rewrote anything for, and again when the check that follows rewrites the PR's [section rows](webhooks.md#sections-follow-deliveries). Nothing is sent for a delivery about a PR the server doesn't hold, or one that found nothing cached to patch. Without `[Webhooks]` none comes from a delivery.
 
-It is also sent, with `event` `ranking` and `changes` `["sections"]`, for each PR whose place changed when a [ranked section](configuration.md#ranking-a-section) is ranked again at the end of a workflow cycle: only the PR's row moved, so a client listing it reads the list again and one showing the PR has nothing to refetch.
+It is also sent, with `event` `ranking` and `changes` `["sections"]`, for each PR whose place changed when a [ranked section](configuration.md#ranking-a-section) is ranked again at the end of a workflow cycle: only the PR's row moved, so a client listing it reads the list again and one showing the PR has nothing to refetch. And with `event` `auto-approve` and `changes` `["sections"]` each time an [auto-approve](ai_features.md#auto-approve) decision lands, its `summary` naming the verdict (`auto-approve: Yes — direct approve`) when there is one: the PR's row reads differently.
 
 The notification says what changed, not what it changed to: a client showing the PR fetches it again with `GetPR` (or the list with `GetAllReviews`), which the delivery's changes are already cached for, so the refetch never waits on GitHub.
 
@@ -99,7 +99,7 @@ The notification says what changed, not what it changed to: a client showing the
 | `owner`    | string   | The PR's owner, as GitHub spells it (compare case-insensitively with the config's spelling) |
 | `repo`     | string   | The repository's short name, as `GetPR` takes it |
 | `number`   | int      | The PR number |
-| `event`    | string   | The delivery's event and action (`pull_request.synchronize`, `issue_comment.created`, `check_run.completed`, `status.success`, ...), `sections` for a change to the PR's section rows, or `ranking` for a move in its section's ranking |
+| `event`    | string   | The delivery's event and action (`pull_request.synchronize`, `issue_comment.created`, `check_run.completed`, `status.success`, ...), `sections` for a change to the PR's section rows, `ranking` for a move in its section's ranking, or `auto-approve` for a new auto-approve verdict |
 | `changes`  | string[] | What was rewritten: `head` (the head or base moved and the PR was fetched again in full, diff included), `pr` (title, description, state, draft, labels, assignees, review requests, and the list rows built from them), the cache fields a delivery patched (`reviews`, `comments`, `review_threads`, `ci_status`, `metadata`, `requested_reviewers`, `team_reviews`), or `sections` (the PR joined, left or had its rows rewritten in a section). Never empty |
 | `head_sha` | string   | The PR's head as the delivery saw it; omitted when the delivery carries no PR (a conversation comment, a check run, a commit status) |
 | `actor`    | string   | Who did it, from the delivery's sender; omitted for CI and `sections` |
@@ -209,6 +209,7 @@ when that feature has one — e.g. `** TODO Fix overflow    :gadgets:conflict:ha
 | `url`              | string | GitHub HTML URL                                                   |
 | `release_status`   | string | Release status from the configured release check command, if any  |
 | `review_ease`      | string | How easy the PR is to review: `easy`, `medium`, or `hard`. Empty unless the [review-ease](ai_features.md#review-ease) AI feature is enabled and has rated the PR |
+| `auto_approve`     | object | The [auto-approve](ai_features.md#auto-approve) verdict on the PR, when a workflow writing into its section turns `AutoApprove` on; absent otherwise. See [the auto-approve object](#auto-approve-object) |
 | `created_at`       | Time   | PR creation timestamp                                             |
 | `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing. Empty until a workflow cycle has resolved them |
 | `comment_count`    | int    | Conversation plus review comments on the PR, the number GitHub's pull request list shows, less the authors the review view hides. Counted from the server's comment cache, never from GitHub, so it is `0` until a workflow cycle has fetched the PR's comments |
@@ -235,6 +236,22 @@ with `approved` rather than disappearing.
 
 Entries are ordered with the personal request first, then the user's own teams,
 then the rest alphabetically.
+
+#### Auto-approve Object
+
+The [auto-approve](ai_features.md#auto-approve) verdict on a PR in a section
+that turns `AutoApprove` on: a suggestion for the reviewer, never an approval.
+Review items and PR metadata carry it, read from the stored result — neither
+ever starts a decision. The full report is the feature's `GetAIOutput` result.
+
+| Field         | Type   | Description |
+|---------------|--------|-------------|
+| `verdict`     | string | `yes` (approve it directly), `maybe` (give it a once-over) or `no` (don't approve it without a full review); empty until there is one |
+| `label`       | string | The verdict in words: `Yes — direct approve`, `Maybe — give it a once-over`, `No — don't approve`; empty with `verdict` |
+| `status`      | string | The stored result's status — `success`, `error` or `insufficient-input` — or `pending` while a decision is in flight, or `not-run` before the first (the section's checks are still landing at the head) |
+| `stale`       | bool   | The verdict is for an older head commit; a new one follows once the checks have run at the new head |
+| `confidence`  | float  | The decision's probability for `verdict`; absent when a model's prompt, not a decisions API, gave it |
+| `review_ease` | string | The review-ease rating the decision weighed; absent when it had none |
 
 ---
 
@@ -332,6 +349,7 @@ AI annotations come from [`GetAIOutput`](#rpchandlergetaioutput).
 | `worktree_path`        | string   | Absolute path to the local git worktree (if managed by server) |
 | `release_status`       | string   | Release status from the configured release check command, if any |
 | `review_ease`          | string   | How easy the PR is to review: `easy`, `medium`, or `hard`. Empty unless the [review-ease](ai_features.md#review-ease) AI feature is enabled and has rated the PR |
+| `auto_approve`         | object   | The [auto-approve](ai_features.md#auto-approve) verdict on the PR, when a section holding it turns `AutoApprove` on; absent otherwise. See [the auto-approve object](#auto-approve-object) |
 | `changed_files`        | int      | Number of files changed by the PR                         |
 | `additions`            | int      | Lines added by the PR                                     |
 | `deletions`            | int      | Lines removed by the PR                                   |
@@ -1350,6 +1368,9 @@ Field names match the TOML keys. See [Configuration](configuration.md) for what 
 | `DesktopNotifications` | bool/null | Per-workflow override; `null` inherits the global setting                 |
 | `AlwaysRunPlugins`     | []string  | Plugins run on every PR in the section as an explicit run, deferred (`OnlyOnDemand`) ones included (see [Plugins](plugins.md#always-running-a-plugin-in-a-section)) |
 | `RankPrompt`           | string    | How to rank the section's PRs in the order to review them; empty leaves it unranked (see [Ranking a Section](configuration.md#ranking-a-section)) |
+| `AutoApprove`          | bool      | Suggest whether each PR in the section can be approved without a full review (see [Auto-approving a Section](configuration.md#auto-approving-a-section)) |
+| `AutoApprovePlugins`   | []string  | The plugins whose outputs the auto-approve decision reads; with `AutoApprove` on they run on every PR in the section |
+| `AutoApprovePrompt`    | string    | Anything else the auto-approve decision should weigh |
 
 #### `WorkflowTypeInfo` Object
 

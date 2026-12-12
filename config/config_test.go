@@ -351,3 +351,114 @@ RankPrompt = "   "
 		t.Errorf("expected no problems, got %v", problems)
 	}
 }
+
+func TestSectionAutoApproveMergesEachSectionsSettings(t *testing.T) {
+	got, err := parseConfig([]byte(`
+[[Plugins]]
+Name = "Style"
+Command = "style_guidelines"
+OnlyOnDemand = true
+
+[[Plugins]]
+Name = "Security"
+Command = "security_check"
+
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Team PRs"
+SectionTitle = "Team"
+AlwaysRunPlugins = ["Style"]
+AutoApprove = true
+AutoApprovePlugins = ["Security"]
+AutoApprovePrompt = "Docs changes are fine."
+
+[[Workflows]]
+WorkflowType = "WaitingOnMeWorkflow"
+Name = "Team PRs waiting on me"
+SectionTitle = "Team"
+AutoApprove = true
+AutoApprovePlugins = ["Style", "Security"]
+AutoApprovePrompt = "Nothing touching auth."
+
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Mine"
+SectionTitle = "My PRs"
+AutoApprovePlugins = ["Security"]
+AutoApprovePrompt = "Switched off, so ignored."
+`))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if problems := Validate(got); len(problems) != 0 {
+		t.Fatalf("expected no problems, got %v", problems)
+	}
+
+	// The workflows writing into a section pool their checks and prompts; one
+	// that doesn't turn AutoApprove on adds nothing.
+	sections := got.SectionAutoApprove()
+	team, ok := sections["Team"]
+	if len(sections) != 1 || !ok {
+		t.Fatalf("SectionAutoApprove() = %+v", sections)
+	}
+	if !slices.Equal(team.Plugins, []string{"Security", "Style"}) ||
+		!slices.Equal(team.Prompts, []string{"Docs changes are fine.", "Nothing touching auth."}) ||
+		!slices.Equal(team.Sections, []string{"Team"}) {
+		t.Errorf("Team = %+v", team)
+	}
+	// Its checks run on every PR there, like AlwaysRunPlugins; a switched-off
+	// section's don't.
+	if want := map[string][]string{"Team": {"Style", "Security"}}; !maps.EqualFunc(got.SectionPlugins(), want, slices.Equal) {
+		t.Errorf("SectionPlugins() = %v, want %v", got.SectionPlugins(), want)
+	}
+
+	// A PR's settings are its sections' merged; none, and it's off.
+	if s, ok := got.AutoApproveFor([]string{"My PRs", "Team"}); !ok || !slices.Equal(s.Sections, []string{"Team"}) {
+		t.Errorf("AutoApproveFor = %+v, %v", s, ok)
+	}
+	if _, ok := got.AutoApproveFor([]string{"My PRs"}); ok {
+		t.Error("My PRs doesn't turn auto-approve on")
+	}
+}
+
+func TestAutoApproveIsSwitchedOnBySections(t *testing.T) {
+	cfg, err := parseConfig([]byte(`
+[[AIFeatures]]
+ID = "auto-approve"
+Provider = "openrouter"
+Model = "openai/gpt-5"
+Automatic = true
+`))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	// No section turns it on: the entry alone enables nothing.
+	if entry, _ := cfg.AIFeatureSettings(AutoApproveFeatureID); entry.Enabled || entry.Automatic || entry.Provider != "openrouter" {
+		t.Errorf("entry = %+v", entry)
+	}
+	if problems := Validate(cfg); len(problems) != 0 {
+		t.Errorf("a switched-off feature's settings aren't checked: %v", problems)
+	}
+
+	cfg.RawWorkflows = []RawWorkflow{{WorkflowType: "SyncReviewRequestsWorkflow", Name: "w", SectionTitle: "S", AutoApprove: true}}
+	entry, ok := cfg.AIFeatureSettings(AutoApproveFeatureID)
+	if !ok || !entry.Enabled || entry.Automatic || entry.Provider != "openrouter" || entry.Model != "openai/gpt-5" {
+		t.Errorf("entry = %+v, %v", entry, ok)
+	}
+	// It runs per section, never on every PR.
+	if slices.Contains(cfg.AutomaticAIFeatures(), AutoApproveFeatureID) {
+		t.Errorf("AutomaticAIFeatures() = %v", cfg.AutomaticAIFeatures())
+	}
+
+	// Without an entry, the [AI] defaults pick its provider.
+	cfg.AIFeatures = nil
+	if entry, ok := cfg.AIFeatureSettings(AutoApproveFeatureID); !ok || !entry.Enabled || entry.ID != AutoApproveFeatureID {
+		t.Errorf("entry = %+v, %v", entry, ok)
+	}
+
+	// Once on, its provider is checked like any enabled feature's.
+	cfg.AIFeatures = []AIFeature{{ID: AutoApproveFeatureID, Provider: "openrouter"}}
+	if problems := Validate(cfg); len(problems) != 1 || problems[0].Field != "AIFeatures[0].Model" {
+		t.Errorf("problems = %v", problems)
+	}
+}

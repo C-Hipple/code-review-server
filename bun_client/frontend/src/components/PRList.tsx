@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { listAIFeatures, rpcCall } from '../api';
 import { reportFeatures, type AIFeatureInfo } from '../ai_utils';
+import { autoApproveDisplay, type AutoApproveDisplay } from '../auto_approve_utils';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { usePRUpdates } from '../hooks/usePRUpdates';
 import {
     Button,
     Input,
     Select,
+    cn,
     getStatusTone,
     mapReviewEase,
     reviewEaseDisplay,
@@ -225,6 +227,24 @@ function ConflictPill() {
         >
             {CONFLICT_ICON}
             Conflicts
+        </span>
+    );
+}
+
+/** An auto-approve verdict as the pill a row carries: a suggestion, never an approval. */
+function AutoApprovePill({ display }: { display: AutoApproveDisplay }) {
+    const tone = getStatusTone(display.variant);
+    return (
+        <span
+            className={cn(
+                'crs-auto-approve-pill',
+                display.stale && 'crs-auto-approve-pill--stale',
+                display.pending && 'crs-auto-approve-pill--pending'
+            )}
+            style={{ color: tone.fg, background: tone.bg, borderColor: tone.border }}
+            title={display.title}
+        >
+            {display.text}
         </span>
     );
 }
@@ -910,6 +930,7 @@ function PRRow({
     const state = prState(item);
     const tone = stateTone(state);
     const ease = mapReviewEase(item.review_ease);
+    const autoApprove = autoApproveDisplay(item.auto_approve);
     const relative = formatRelativeTime(item.created_at);
     const teams = teamChips(item.required_teams);
     const comments = item.comment_count ?? 0;
@@ -956,6 +977,7 @@ function PRRow({
                         <span className="crs-row-title">{item.title}</span>
                         {isPR && item.merge_conflicts && <ConflictPill />}
                         {ease && <EasePill ease={ease} />}
+                        {isPR && autoApprove && <AutoApprovePill display={autoApprove} />}
                     </span>
                     <span className="crs-row-meta">
                         {isPR ? (

@@ -1343,6 +1343,36 @@ SHOW-FULL-COMMENTS determines whether to show full content or indicators."
           ;; Normal insert
           (insert content))))))
 
+(defun crs--auto-approve-header-line (badge)
+  "The review header's line for BADGE, the metadata's `auto_approve', or nil.
+BADGE is absent outside a section that turns auto-approve on.  The line
+names the verdict — a suggestion, never an approval — and the keys that
+open its report (S, `crs-show-auto-approve') and approve the PR."
+  (when badge
+    (let* ((verdict (cdr (assq 'verdict badge)))
+           (label (cdr (assq 'label badge)))
+           (status (cdr (assq 'status badge)))
+           (stale (eq (cdr (assq 'stale badge)) t))
+           (confidence (cdr (assq 'confidence badge)))
+           (ease (cdr (assq 'review_ease badge)))
+           (text
+            (cond
+             ((and (stringp verdict) (not (string-empty-p verdict)))
+              (concat (or label verdict)
+                      (if (numberp confidence)
+                          (format " (%d%% confident)" (round (* 100 confidence)))
+                        "")
+                      (if (and (stringp ease) (not (string-empty-p ease)))
+                          (format ", review ease %s" ease)
+                        "")
+                      (if stale " — for an older commit" "")
+                      (if (equal status "pending") " — deciding again" "")))
+             ((equal status "pending") "deciding...")
+             ((equal status "error") "the decision failed")
+             ((equal status "insufficient-input") "not enough to decide on")
+             (t "waiting for the section's checks to run"))))
+      (format "Auto-approve: \t%s  (S: details, and approve from there)\n" text))))
+
 (defun crs--render-header-from-metadata (metadata)
   "Render the PR header from METADATA alist."
   (if (null metadata)
@@ -1413,6 +1443,10 @@ SHOW-FULL-COMMENTS determines whether to show full content or indicators."
               (dolist (fail (append ci-failures nil))
                 (setq sb (concat sb (format "  - %s\n" fail))))))
         (setq sb (concat sb "CI Status: \tUnknown\n")))
+
+      ;; The auto-approve verdict, in a section that turns it on
+      (when-let* ((line (crs--auto-approve-header-line (cdr (assq 'auto_approve metadata)))))
+        (setq sb (concat sb line)))
 
       ;; Description/Body (rendered as HTML)
       (setq sb (concat sb "\nDescription\n"))

@@ -41,8 +41,9 @@ func RunServer() {
 	// Replies and notifications share stdout; out keeps their lines whole.
 	out := &syncWriter{w: os.Stdout}
 	notifier = newNotifier(out)
-	// A subscribed client hears each AI run start and land.
-	aiRunner.OnChange = notifyAIOutputChanged
+	// A subscribed client hears each AI run start and land, and auto-approve
+	// follows the runs it waits on.
+	aiRunner.OnChange = onAIOutputChanged
 	// And each step of a review chat.
 	chatManager.OnChange = notifyChatChanged
 	stopChatAgentsOnSignal()
@@ -331,6 +332,10 @@ func dispatchPostUpdateHooks(owner, repo string, number int, details *PRDetails)
 	// Also ahead of it: a review or comment moves a filter's baseline without
 	// moving the head. Only a commit pair not stored yet costs a request.
 	go warmFilteredDiffs(owner, repo, number)
+
+	// And the auto-approve decision, should its checks have all landed while
+	// nothing was watching: a stored result that covers them ends it there.
+	go checkAutoApprove(owner, repo, number)
 
 	_, sha, err := config.C().DB.GetPullRequest(number, repo)
 	if err != nil {
@@ -1083,6 +1088,9 @@ func aiFeatureOutput(owner, repo string, number int, f ai.Feature) (AIFeatureOut
 	}
 	sha, digest := currentAIInputs(repo, number)
 	out.CurrentSHA, out.CurrentDigest = sha, ai.KeyDigest(f, digest)
+	if f.ID() == ai.AutoApproveID {
+		out.CurrentDigest = autoApproveDigest(owner, repo, number)
+	}
 
 	stored, ok, err := config.C().DB.GetAIResult(owner, repo, number, f.ID())
 	if err != nil {
@@ -1366,6 +1374,8 @@ func normalizeWorkflows(wfs *[]config.RawWorkflow) *[]config.RawWorkflow {
 		wf.Teams = trimList(wf.Teams)
 		wf.AlwaysRunPlugins = trimList(wf.AlwaysRunPlugins)
 		wf.RankPrompt = strings.TrimSpace(wf.RankPrompt)
+		wf.AutoApprovePlugins = trimList(wf.AutoApprovePlugins)
+		wf.AutoApprovePrompt = strings.TrimSpace(wf.AutoApprovePrompt)
 		cleaned = append(cleaned, wf)
 	}
 	return &cleaned

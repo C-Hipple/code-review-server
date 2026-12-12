@@ -132,7 +132,21 @@ const (
 	TriggerExplicit Trigger = "explicit"
 	// TriggerRerun is a client forcing a fresh run whatever is cached.
 	TriggerRerun Trigger = "rerun"
+	// TriggerSection is a run a section's settings ask for on a PR in it — a
+	// workflow's AutoApprove, and the review-ease rating its decision reads —
+	// as though someone had asked: it runs whether or not the feature is
+	// Automatic. It is fan-out work all the same, so like an automatic run it
+	// queues behind the automatic-run cap and leaves a failed result alone
+	// until the inputs change.
+	TriggerSection Trigger = "section"
 )
+
+// fanOut reports whether a run with this trigger is background work nobody is
+// waiting on: it queues behind the automatic-run cap, and a failed result
+// stands until the inputs change.
+func (t Trigger) fanOut() bool {
+	return t == TriggerAutomatic || t == TriggerSection
+}
 
 // Request is everything a feature may read about the PR it runs for.
 type Request struct {
@@ -185,6 +199,11 @@ type Request struct {
 	// a fixed string, for agent tools, one "path:line:text" per match. Nil when
 	// there is no local clone to search.
 	SearchCode func(ctx context.Context, query string) (string, error)
+	// AutoApprove is what the auto-approve feature judges the PR by besides
+	// its diff: the settings of the sections holding it that turn auto-approve
+	// on, and the outputs of their checks at the PR's head. Nil for every
+	// other feature, and when the PR is in no such section.
+	AutoApprove *AutoApproveInput
 	// FilteredDiff returns the PR's diff narrowed to a range of its commits by
 	// a filter — filtereddiff.SinceLastReview, filtereddiff.SinceLastInteraction
 	// or any other registered — the same diff clients switch the review to,

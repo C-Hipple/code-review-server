@@ -456,6 +456,7 @@ details[open] > summary.crs-sidebar-label::after {
 /* Review-ease rating: beside a row's title, and on the ease filter's options.
    The merge-conflict flag beside a title shares its shape. */
 .crs-ease-pill,
+.crs-auto-approve-pill,
 .crs-conflict-pill {
     padding: 1px 6px;
     border: 1px solid transparent;
@@ -463,6 +464,103 @@ details[open] > summary.crs-sidebar-label::after {
     font-size: 10px;
     font-weight: 700;
     letter-spacing: 0.04em;
+}
+
+.crs-auto-approve-pill {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+/* A verdict for an older commit or older checks: still shown, but muted
+   until the new one lands. */
+.crs-auto-approve-pill--stale {
+    opacity: 0.55;
+    border-style: dashed;
+}
+
+.crs-auto-approve-pill--pending {
+    animation: crs-auto-approve-pulse 1.4s ease-in-out infinite;
+}
+
+/* On the review toolbar the pill is a button opening its details. */
+.crs-auto-approve {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.crs-auto-approve-button {
+    font-family: inherit;
+    font-size: 12px;
+    padding: 4px 10px;
+    cursor: pointer;
+}
+
+.crs-auto-approve-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 30;
+    width: min(340px, calc(100vw - 32px));
+    padding: 12px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    font-size: 13px;
+}
+
+.crs-auto-approve-heading {
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.crs-auto-approve-note {
+    margin: 0 0 6px;
+}
+
+.crs-auto-approve-muted {
+    color: var(--text-secondary);
+    font-weight: 400;
+    font-size: 12px;
+}
+
+.crs-auto-approve-checks {
+    list-style: none;
+    margin: 6px 0 8px;
+    padding: 0;
+}
+
+.crs-auto-approve-checks li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.crs-auto-approve-check-status {
+    white-space: nowrap;
+}
+
+.crs-auto-approve-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+@keyframes crs-auto-approve-pulse {
+    50% {
+        opacity: 0.5;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .crs-auto-approve-pill--pending {
+        animation: none;
+    }
 }
 
 .crs-conflict-pill {

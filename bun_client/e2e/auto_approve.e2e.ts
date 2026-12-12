@@ -1,0 +1,104 @@
+import { expect, modal, openReview, PR42, test } from './harness/test';
+
+// With auto-approve on (backend.setAutoApprove, as a workflow's AutoApprove
+// turns it on for its section), every open PR carries a verdict badge: waiting
+// until the feature's run lands, then the fake's canned yes for acme/widgets#42.
+// The run lands a moment after it starts, announcing itself — and, as the
+// server does, a Server.PRUpdated for the row.
+
+test.describe('Auto-approve', () => {
+    test('the review list shows each PR’s verdict, and follows it landing', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setAutoApprove(true);
+        await page.goto('/');
+        const row = page.locator('.crs-row').filter({ hasText: 'Add greeting helper' });
+        const pill = row.locator('.crs-auto-approve-pill');
+        await expect(pill).toHaveText('… Auto-approve');
+        await expect(pill).toHaveAttribute('title', /waiting for the section's checks/);
+
+        // The decision lands: the list reads the row again.
+        await backend.runAIFeature('auto-approve');
+        await expect(pill).toHaveText('✓ Auto-approve');
+        await expect(pill).toHaveAttribute('title', /Yes — direct approve \(87% confident\)/);
+        await expect(pill).toHaveAttribute('title', /nothing is approved on GitHub/);
+
+        // Without auto-approve, no row has one.
+        await backend.setAutoApprove(false);
+        await page.reload();
+        await expect(row).toBeVisible();
+        await expect(page.locator('.crs-auto-approve-pill')).toHaveCount(0);
+    });
+
+    test('the review’s badge shows what was decided, and approves only through the submit dialog', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setAutoApprove(true);
+        await backend.runAIFeature('auto-approve');
+        await openReview(page);
+
+        // The verdict sits beside Submit Review; auto-approve gets no AI
+        // toolbar button of its own.
+        const badge = page.locator('button.crs-auto-approve-button');
+        await expect(badge).toHaveText('✓ Auto-approve');
+        await expect(page.getByRole('button', { name: '✦ Auto-approve' })).toHaveCount(0);
+
+        // Its details: the verdict, how sure, the checks.
+        await badge.click();
+        const details = page.getByRole('dialog', { name: 'Auto-approve' });
+        await expect(details).toContainText('Yes — direct approve');
+        await expect(details).toContainText('87% confident');
+        await expect(details).toContainText('security');
+        await expect(details).toContainText('ran');
+        await expect(details).toContainText('nothing is approved on GitHub');
+
+        // The report opens without asking for another decision.
+        await details.getByRole('button', { name: '✦ Open report' }).click();
+        const report = modal(page, 'Auto-approve');
+        await expect(report.getByText('Auto-approve: Yes — direct approve.')).toBeVisible();
+        expect(await backend.calls('RunAIFeature')).toHaveLength(0);
+        await page.keyboard.press('Escape');
+        await expect(report).toHaveCount(0);
+
+        // Approve… opens the usual submit dialog, set to Approve; nothing is
+        // submitted until the reviewer does.
+        await badge.click();
+        await page
+            .getByRole('dialog', { name: 'Auto-approve' })
+            .getByRole('button', { name: 'Approve…' })
+            .click();
+        const submit = modal(page, 'Submit Review');
+        await expect(submit).toBeVisible();
+        expect(await backend.calls('SubmitReview')).toHaveLength(0);
+        await submit.getByRole('button', { name: 'Submit', exact: true }).click();
+        await expect.poll(async () => (await backend.calls('SubmitReview')).length).toBe(1);
+        const [sent] = await backend.calls('SubmitReview');
+        expect(sent.params).toMatchObject({ ...ownerRepoNumber(PR42), Event: 'APPROVE' });
+    });
+
+    test('Decide again forces a fresh decision', async ({ page, backend }) => {
+        await backend.setAutoApprove(true);
+        await openReview(page);
+        const badge = page.locator('button.crs-auto-approve-button');
+        await expect(badge).toHaveText('… Auto-approve');
+        // Opening the review asks for no decision: the server makes it once
+        // the section's checks have landed.
+        expect(await backend.calls('RunAIFeature')).toHaveLength(0);
+
+        await badge.click();
+        await page
+            .getByRole('dialog', { name: 'Auto-approve' })
+            .getByRole('button', { name: '↻ Decide again' })
+            .click();
+        await expect.poll(async () => (await backend.calls('RunAIFeature')).length).toBe(1);
+        const [run] = await backend.calls('RunAIFeature');
+        expect(run.params).toMatchObject({ Feature: 'auto-approve', Force: true });
+        await expect(badge).toHaveText('✓ Auto-approve');
+    });
+});
+
+function ownerRepoNumber(pr: { owner: string; repo: string; number: number }) {
+    return { Owner: pr.owner, Repo: pr.repo, Number: pr.number };
+}

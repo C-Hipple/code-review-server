@@ -107,6 +107,9 @@ interface State {
     // keyed by PR and feature.
     aiEnabled: boolean;
     reviewEaseEnabled: boolean;
+    // Whether a section turns auto-approve on: then every open PR carries an
+    // auto_approve badge, from the feature's run (E2E.SetAutoApprove).
+    autoApproveEnabled: boolean;
     diagramEnabled: boolean;
     diagramSource: string;
     diagramSources: Record<string, unknown> | undefined;
@@ -222,6 +225,7 @@ function freshState(): State {
         nextReviewId: 800,
         aiEnabled: true,
         reviewEaseEnabled: true,
+        autoApproveEnabled: false,
         // The README screenshots show the diagram; the specs turn it on.
         diagramEnabled: demo,
         diagramSource: DIAGRAM_SOURCE,
@@ -357,6 +361,7 @@ function payload(pr: PRFixture) {
             worktree_path: '',
             release_status: '',
             review_ease: reviewEase(pr),
+            auto_approve: autoApproveBadge(pr),
             changed_files: (pr.diff.match(/^diff --git /gm) || []).length,
             additions: (pr.diff.match(/^\+(?!\+\+)/gm) || []).length,
             deletions: (pr.diff.match(/^-(?!--)/gm) || []).length,
@@ -638,6 +643,37 @@ const DIAGRAM_FEATURE = {
     provider: 'gemini',
 };
 
+// auto-approve: off unless a spec turns it on (E2E.SetAutoApprove), as a
+// workflow's AutoApprove would. It has a report, but no toolbar button: the
+// review shows its verdict as a badge instead.
+const AUTO_APPROVE_FEATURE = {
+    id: 'auto-approve',
+    name: 'Auto-approve',
+    description: 'Suggests whether the PR can be approved without a full review.',
+    automatic: false,
+    mode: 'oneshot',
+    modes: ['oneshot'],
+    provider: 'gemini',
+};
+
+// The auto-approve verdict a PR's row and metadata carry: none while
+// auto-approve is off or for a closed PR, else where its run stands — a yes
+// once it has landed.
+function autoApproveBadge(pr: PRFixture) {
+    if (!state.autoApproveEnabled || pr.item.status === 'DONE') return undefined;
+    const k = `${key(pr.item.owner, pr.item.repo, pr.item.number)}:${AUTO_APPROVE_FEATURE.id}`;
+    if (state.aiRuns.has(k)) return { verdict: '', label: '', status: 'pending', stale: false };
+    if (!state.aiDone.has(k)) return { verdict: '', label: '', status: 'not-run', stale: false };
+    return {
+        verdict: 'yes',
+        label: 'Yes — direct approve',
+        status: 'success',
+        stale: false,
+        confidence: 0.87,
+        review_ease: pr.item.review_ease || undefined,
+    };
+}
+
 // Every AI feature as GetConfig describes it for the config editor. The
 // fixtures' review-ease ratings stand for a config that still switches it on
 // with the legacy root-level key.
@@ -690,11 +726,30 @@ function reportFeatures() {
     return [
         { ...AI_FEATURE, enabled: state.aiEnabled },
         { ...DIAGRAM_FEATURE, enabled: state.diagramEnabled },
+        { ...AUTO_APPROVE_FEATURE, enabled: state.autoApproveEnabled },
     ];
 }
 
 // A feature's canned result, once its run has landed.
 function aiResult(pr: PRFixture, feature: string) {
+    if (feature === AUTO_APPROVE_FEATURE.id) {
+        return {
+            body:
+                '**Auto-approve: Yes — direct approve.** Every check ran and found nothing worth a look.\n\n' +
+                '| Check | Result | Annotations |\n|---|---|---|\n| security | ran | 0 |\n',
+            report: {
+                verdict: 'yes',
+                label: 'Yes — direct approve',
+                confidence: 0.87,
+                probabilities: { yes: 0.87, maybe: 0.1, no: 0.03 },
+                review_ease: pr.item.review_ease || undefined,
+                review_ease_source: 'review-ease',
+                sections: ['Needs Review'],
+                checks: [{ name: 'security', status: 'success', annotations: 0 }],
+            },
+            outstanding: null,
+        };
+    }
     if (feature === DIAGRAM_FEATURE.id) {
         const mermaid = pr.diagram ?? state.diagramSource;
         const sources = pr.diagram ? pr.diagramSources : state.diagramSources;
@@ -796,6 +851,19 @@ function startAIRun(pr: PRFixture, feature: string) {
             state.aiRuns.delete(k);
             state.aiDone.add(k);
             aiOutputChanged(pr, feature, 'success');
+            // A new auto-approve verdict changes the PR's row, as the server
+            // announces it.
+            if (feature === AUTO_APPROVE_FEATURE.id) {
+                notify('Server.PRUpdated', {
+                    ...prRef(pr),
+                    event: 'auto-approve',
+                    changes: ['sections'],
+                    actor: '',
+                    own: false,
+                    summary: 'auto-approve: Yes — direct approve',
+                    time: new Date().toISOString(),
+                });
+            }
         },
         { lands: true }
     );
@@ -905,6 +973,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         items: state.prs.map(p => ({
             ...p.item,
             review_ease: reviewEase(p),
+            auto_approve: autoApproveBadge(p),
             comment_count: p.comments.length,
         })),
     }),
@@ -1363,6 +1432,12 @@ const handlers: Record<string, (args: any) => unknown> = {
     // Turn review-ease on or off: while it is off no PR carries a rating.
     'E2E.SetReviewEase': args => {
         state.reviewEaseEnabled = !!args.enabled;
+        return { okay: true };
+    },
+
+    // Turn auto-approve on or off, as a workflow's AutoApprove does.
+    'E2E.SetAutoApprove': args => {
+        state.autoApproveEnabled = !!args.enabled;
         return { okay: true };
     },
 

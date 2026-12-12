@@ -80,6 +80,7 @@ import MobileReviewBar from './review/MobileReviewBar';
 import OutdatedCommentsPanel from './review/OutdatedCommentsPanel';
 import PluginsPanel from './review/PluginsPanel';
 import PROverview from './review/PROverview';
+import ReviewNav from './review/ReviewNav';
 import ReviewSubmitModal from './review/ReviewSubmitModal';
 import { buildDiffTheme } from './review/diff_theme';
 import {
@@ -119,6 +120,12 @@ interface ReviewProps {
     // submit that lands after the reviewer has gone back to the list still
     // reports how it went.
     onToast: (message: string, variant?: StatusVariant) => void;
+    // Leaving the review for the previous or next PR, or the list: offered
+    // in the sticky toolbar, which stays on screen however far down the
+    // diff the reviewer is. Without them the toolbar offers no way out.
+    onNavigatePR?: (previous: boolean) => void;
+    onBackToList?: () => void;
+    navigating?: boolean;
 }
 
 export default function Review({
@@ -128,6 +135,9 @@ export default function Review({
     theme,
     onThemeChange: _onThemeChange,
     onToast: showToast,
+    onNavigatePR,
+    onBackToList,
+    navigating = false,
 }: ReviewProps) {
     const [content, setContent] = useState<string>('');
     // The diff on screen: the PR's full diff, or a filtered one (see
@@ -213,9 +223,9 @@ export default function Review({
         });
     };
     const [activeOutdatedFile, setActiveOutdatedFile] = useState<string | null>(null);
-    // The Conversation (description and timeline) starts open — it's the
-    // context for everything below it — unless the reader folded it away last
-    // time, which is remembered across PRs.
+    // The Conversation (the timeline under the description) starts open —
+    // it's the context for everything below it — unless the reader folded it
+    // away last time, which is remembered across PRs.
     const [conversationCollapsed, setConversationCollapsed] = useState(loadConversationCollapsed);
     const toggleConversation = () =>
         setConversationCollapsed(c => {
@@ -1457,8 +1467,8 @@ export default function Review({
 
     return (
         <div className="review-container" style={isMobile ? { paddingBottom: '72px' } : undefined}>
-            {/* The PR's title, then its Conversation: the description and
-                every commit, comment and review since, beside its reviewers */}
+            {/* The PR's title and description, then its Conversation: every
+                commit, comment and review since, beside its reviewers */}
             {metadata && (
                 <PROverview
                     metadata={metadata}
@@ -1624,23 +1634,38 @@ export default function Review({
                 )}
 
                 <span
-                    title="Click any line of code to comment. Click a file pill below to jump to that file."
                     style={{
                         marginLeft: 'auto',
                         display: 'inline-flex',
                         alignItems: 'center',
-                        justifyContent: 'center',
-                        width: '24px',
-                        height: '24px',
-                        borderRadius: '50%',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-secondary)',
-                        fontSize: '12px',
-                        cursor: 'help',
-                        userSelect: 'none',
+                        gap: '10px',
                     }}
                 >
-                    ?
+                    <span
+                        title="Click any line of code to comment. Click a file pill below to jump to that file."
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: '24px',
+                            height: '24px',
+                            borderRadius: '50%',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-secondary)',
+                            fontSize: '12px',
+                            cursor: 'help',
+                            userSelect: 'none',
+                        }}
+                    >
+                        ?
+                    </span>
+                    {onNavigatePR && onBackToList && (
+                        <ReviewNav
+                            onNavigatePR={onNavigatePR}
+                            onBackToList={onBackToList}
+                            navigating={navigating}
+                        />
+                    )}
                 </span>
             </div>
 

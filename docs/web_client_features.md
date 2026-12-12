@@ -500,8 +500,12 @@ markdown is not just markdown:
 - On mobile, a sticky bottom bar with thumb-sized Approve / Request / Comment buttons
   that open the same modal pre-set to the chosen event.
 - After `SubmitReview` succeeds, the client immediately runs a `SyncPR` to pick up the
-  server-side state (local comments are gone, the review is on GitHub, section
-  membership may have changed).
+  server-side state (local comments are gone, the review is on GitHub).
+- The server runs the PR through every section's filters again in the background,
+  with the review in hand, and announces the change to its sections
+  (`Server.PRUpdated`, `sections`): the review list reloads its rows (§3.18), so an
+  approved PR is gone from *Review Requested* by the time you go back to the list,
+  or moments after, without waiting for the next workflow cycle.
 
 ### 3.8 Sync
 
@@ -814,7 +818,8 @@ Both run and render a report the same way (`useAIReport`, `AIReportView`):
 ### 3.18 Live updates from webhooks (`usePRUpdates.ts`, `server_events.ts`)
 
 With [`[Webhooks]`](webhooks.md) configured, the server sends a
-[`Server.PRUpdated`](protocol.md#serverprupdated) for each PR a delivery changes,
+[`Server.PRUpdated`](protocol.md#serverprupdated) for each PR a delivery changes —
+and, webhooks or not, for a PR whose sections a submitted review changed (§3.7) —
 and the bridge relays it over `/api/events` like the heartbeat. `onPRUpdates`
 collects a burst — a push sets off a delivery per check, then the section change —
 into one batch: the first update opens it and the rest join it for 400 ms, so the

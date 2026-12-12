@@ -45,17 +45,19 @@ const (
 	memberNo
 )
 
-// webhookMember is a workflow that can judge, from a PR alone, whether the PR
+// sectionMember is a workflow that can judge, from a PR alone, whether the PR
 // belongs in its section — the way its Run would if its listing turned up just
-// that PR.
-type webhookMember interface {
+// that PR. listed says whether the workflow lists the PR now. Both a webhook
+// delivery's re-evaluation and the reprocess after a submitted review
+// (reprocess.go) ask it, through syncSections.
+type sectionMember interface {
 	Workflow
-	webhookMembership(pr *github.PullRequest) membership
+	membershipOf(pr *github.PullRequest, listed bool) membership
 	includesDiff() bool
 	ShouldNotify() bool
 }
 
-func (w SyncReviewRequestsWorkflow) webhookMembership(pr *github.PullRequest) membership {
+func (w SyncReviewRequestsWorkflow) membershipOf(pr *github.PullRequest, _ bool) membership {
 	repo := pr.GetBase().GetRepo()
 	for _, req := range w.GetPRRequirements() {
 		if strings.EqualFold(req.Owner, repo.GetOwner().GetLogin()) && strings.EqualFold(req.Repo, repo.GetName()) &&
@@ -69,7 +71,7 @@ func (w SyncReviewRequestsWorkflow) webhookMembership(pr *github.PullRequest) me
 
 func (w SyncReviewRequestsWorkflow) includesDiff() bool { return w.IncludeDiff }
 
-func (w SearchWorkflow) webhookMembership(pr *github.PullRequest) membership {
+func (w SearchWorkflow) membershipOf(pr *github.PullRequest, _ bool) membership {
 	login := strings.TrimSpace(w.Login)
 	if login == "" {
 		return memberUnknown
@@ -96,10 +98,14 @@ func (w SearchWorkflow) webhookMembership(pr *github.PullRequest) membership {
 func (w SearchWorkflow) includesDiff() bool { return w.IncludeDiff }
 
 // A project list's PRs are the ones its Jira epic links, which a PR can't
-// say; only its filters can be applied again, to drop one that fails them.
-func (w ProjectListWorkflow) webhookMembership(pr *github.PullRequest) membership {
+// say: one it lists is kept while it passes the filters and dropped when it
+// stops, and one it doesn't is left for the next cycle's Jira lookup.
+func (w ProjectListWorkflow) membershipOf(pr *github.PullRequest, listed bool) membership {
 	if filtersMembership(pr, w.Filters) == memberNo {
 		return memberNo
+	}
+	if listed {
+		return memberYes
 	}
 	return memberUnknown
 }
@@ -283,10 +289,9 @@ func reevaluateMembershipSafely(db *database.DB, key PRKey, pr *github.PullReque
 	reevaluateMembership(db, key, pr)
 }
 
-// reevaluateMembership checks pr against every workflow and brings its section
-// rows in line: added where it now belongs, rewritten — details included, from
-// the caches — where it still does, and dropped where it no longer does. A
-// client is then told the rows changed (ChangeSections), so a review list on
+// reevaluateMembership checks pr against every workflow, from the caches a
+// delivery just updated, and brings its section rows in line (syncSections).
+// A client is then told the rows changed (ChangeSections), so a review list on
 // screen can fetch them again. The caller holds membershipMu.
 func reevaluateMembership(db *database.DB, key PRKey, pr *github.PullRequest) {
 	if db == nil || !webhookHandles(key) || !cacheServes(db, key, pr) || pr.Number == nil {
@@ -296,12 +301,6 @@ func reevaluateMembership(db *database.DB, key PRKey, pr *github.PullRequest) {
 	if len(workflows) == 0 {
 		return
 	}
-	fullName := pr.GetBase().GetRepo().GetFullName()
-	if fullName == "" {
-		return
-	}
-	identifier := fmt.Sprintf("%s-%d", fullName, pr.GetNumber())
-	prName := fmt.Sprintf("%s#%d", fullName, pr.GetNumber())
 
 	// The filters and Details() read the aux store, as they do in a cycle.
 	store := NewAuxDataStore()
@@ -309,15 +308,66 @@ func reevaluateMembership(db *database.DB, key PRKey, pr *github.PullRequest) {
 	SetCurrentAuxDataStore(store)
 	defer SetCurrentAuxDataStore(nil)
 
+	result := syncSections(db, workflows, key, pr, "webhook")
+	webhookActivity.sectionAdds.Add(int64(result.added))
+	webhookActivity.sectionDrops.Add(int64(result.dropped))
+	if result.changed {
+		notifyPRChanged(PRChange{
+			Key:     key,
+			Event:   ChangeSections,
+			Changes: []string{ChangeSections},
+			HeadSHA: pr.GetHead().GetSHA(),
+		})
+	}
+}
+
+// sectionSync is what syncSections did to a PR's section rows.
+type sectionSync struct {
+	// added and dropped count the sections the PR joined and left.
+	added, dropped int
+	// changed: any row was written or removed, rewrites included.
+	changed bool
+}
+
+// syncSections checks pr against every workflow and brings its section rows
+// in line: added where it now belongs, rewritten — details included — where it
+// still does, and dropped where it no longer does; a row no workflow claims
+// any more is pruned. source says what prompted it ("webhook", "review
+// submitted"), for the logs and the workflow action log.
+//
+// The caller holds membershipMu, so no cycle is writing sections meanwhile,
+// and has put pr's aux data in the current aux store, which the filters and
+// Details() read.
+func syncSections(db *database.DB, workflows []Workflow, key PRKey, pr *github.PullRequest, source string) sectionSync {
+	var result sectionSync
+	if db == nil || pr == nil || pr.Number == nil {
+		return result
+	}
+	fullName := pr.GetBase().GetRepo().GetFullName()
+	if fullName == "" {
+		return result
+	}
+	identifier := fmt.Sprintf("%s-%d", fullName, pr.GetNumber())
+	prName := fmt.Sprintf("%s#%d", fullName, pr.GetNumber())
+
 	ttl := time.Now().Add(2 * time.Hour).Unix()
-	dropped, changed := false, false
 	prForge := key.Forge().ID()
 	for _, wf := range workflows {
-		member, ok := wf.(webhookMember)
+		member, ok := wf.(sectionMember)
 		if !ok {
 			continue
 		}
-		verdict := member.webhookMembership(pr)
+		section, err := db.GetSection(wf.GetOrgSectionName())
+		if err != nil {
+			section = nil
+		}
+		var item *database.Item
+		if section != nil {
+			item, _ = db.GetItem(section.ID, identifier)
+		}
+		listed := item != nil && slices.Contains(item.GetWorkflows(), wf.GetName())
+
+		verdict := member.membershipOf(pr, listed)
 		// A workflow on another forge never lists this PR, whatever its
 		// filters would say of it. Two names for one service (two forges of
 		// kind github, say) are the same forge here: a search on either finds
@@ -325,15 +375,6 @@ func reevaluateMembership(db *database.DB, key PRKey, pr *github.PullRequest) {
 		if !forge.Same(workflowForgeID(wf), prForge) {
 			verdict = memberNo
 		}
-		if verdict == memberUnknown {
-			continue
-		}
-		section, err := db.GetSection(wf.GetOrgSectionName())
-		if err != nil || section == nil {
-			continue
-		}
-		item, _ := db.GetItem(section.ID, identifier)
-		listed := item != nil && slices.Contains(item.GetWorkflows(), wf.GetName())
 
 		switch {
 		case verdict == memberNo && listed:
@@ -346,35 +387,37 @@ func reevaluateMembership(db *database.DB, key PRKey, pr *github.PullRequest) {
 				SectionName:  section.SectionName,
 				WorkflowName: wf.GetName(),
 				HeadSHA:      pr.GetHead().GetSHA(),
-			}}, "webhook: no longer matches the workflow")
-			webhookActivity.sectionDrops.Add(1)
-			dropped, changed = true, true
-			slog.Info("Webhook took a PR out of a section", "pr", prName, "section", section.SectionName, "workflow", wf.GetName())
+			}}, source+": no longer matches the workflow")
+			result.dropped++
+			result.changed = true
+			slog.Info("Took a PR out of a section", "source", source, "pr", prName, "section", section.SectionName, "workflow", wf.GetName())
 
 		case verdict == memberYes:
+			if section == nil {
+				// The workflow hasn't run since it was configured.
+				sectionName := wf.GetOrgSectionName()
+				section, err = db.GetOrCreateSection(sectionName, config.C().SectionPriority[sectionName])
+				if err != nil {
+					slog.Error("Error creating a section for a PR that belongs in it", "section", sectionName, "workflow", wf.GetName(), "error", err)
+					continue
+				}
+			}
 			change := SyncTODOToSectionDB(db, wf.GetName(), pr, section, member.includesDiff())
 			if change.ChangeType == "No Change" {
 				continue
 			}
 			change.TTL = ttl
 			change.NotifyOnAdd = member.ShouldNotify()
-			applyChange(SerializedFileChange{FileChange: &change, Lines: change.GetLines(2)}, "webhook: matches the workflow")
-			changed = true
+			applyChange(SerializedFileChange{FileChange: &change, Lines: change.GetLines(2)}, source+": matches the workflow")
+			result.changed = true
 			if !listed {
-				webhookActivity.sectionAdds.Add(1)
-				slog.Info("Webhook put a PR into a section", "pr", prName, "section", section.SectionName, "workflow", wf.GetName())
+				result.added++
+				slog.Info("Put a PR into a section", "source", source, "pr", prName, "section", section.SectionName, "workflow", wf.GetName())
 			}
 		}
 	}
-	if dropped {
+	if result.dropped > 0 {
 		pruneOrphanedItems()
 	}
-	if changed {
-		notifyPRChanged(PRChange{
-			Key:     key,
-			Event:   ChangeSections,
-			Changes: []string{ChangeSections},
-			HeadSHA: pr.GetHead().GetSHA(),
-		})
-	}
+	return result
 }

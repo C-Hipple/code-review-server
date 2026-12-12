@@ -214,7 +214,7 @@ func TestSyncWorkflowFiltersDecideMembership(t *testing.T) {
 	// A PR in a repository the workflow doesn't list never joins it.
 	other := whPR(2, "head2")
 	other.Base.Repo = &github.Repository{Name: github.Ptr("gadgets"), FullName: github.Ptr("acme/gadgets"), Owner: &github.User{Login: github.Ptr("acme")}}
-	if got := wf.(webhookMember).webhookMembership(other); got != memberNo {
+	if got := wf.(sectionMember).membershipOf(other, false); got != memberNo {
 		t.Errorf("membership of another repository's PR = %v", got)
 	}
 }
@@ -315,15 +315,20 @@ func TestNoReevaluationUnlessWebhooksAreTrusted(t *testing.T) {
 	}
 }
 
-func TestProjectListMembershipOnlyDrops(t *testing.T) {
+func TestProjectListMembershipNeverAdopts(t *testing.T) {
 	wf := ProjectListWorkflow{Name: "epic", SectionTitle: "Epic", Filters: []git_tools.PRFilter{git_tools.FilterNotDraft}}
-	if got := wf.webhookMembership(whPR(1, "head1")); got != memberUnknown {
+	if got := wf.membershipOf(whPR(1, "head1"), false); got != memberUnknown {
 		t.Errorf("membership = %v, want unknown: only Jira knows the epic's PRs", got)
+	}
+	if got := wf.membershipOf(whPR(1, "head1"), true); got != memberYes {
+		t.Errorf("membership = %v of a PR the epic lists and the filters pass, want yes", got)
 	}
 	draft := whPR(1, "head1")
 	draft.Draft = github.Ptr(true)
-	if got := wf.webhookMembership(draft); got != memberNo {
-		t.Errorf("membership = %v for a PR its filters reject", got)
+	for _, listed := range []bool{false, true} {
+		if got := wf.membershipOf(draft, listed); got != memberNo {
+			t.Errorf("membership = %v for a PR its filters reject (listed %v)", got, listed)
+		}
 	}
 }
 

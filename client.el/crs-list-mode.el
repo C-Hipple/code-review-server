@@ -103,6 +103,14 @@ can't merge until the conflicts are resolved.  Drawn reversed, so
 it stands apart from the red :hard: review-ease tag."
   :group 'crs)
 
+(defface crs-list-ci-failing-face
+  '((t (:foreground "#fdf6e3" :background "#cb4b16" :weight bold)))
+  "Face for the :ci_failing: tag in the PR list.
+The server tags an open or draft PR when a check or status on its
+head commit failed.  Drawn reversed like :conflict:, in orange so
+the two can be told apart side by side."
+  :group 'crs)
+
 (defface crs-list-auto-yes-face
   '((t (:foreground "#fdf6e3" :background "#859900" :weight bold)))
   "Face for the :auto_yes: tag in the PR list.
@@ -151,8 +159,9 @@ approved without a full review."
     (":\\(easy\\):" 1 'crs-list-ease-easy-face t)
     (":\\(medium\\):" 1 'crs-list-ease-medium-face t)
     (":\\(hard\\):" 1 'crs-list-ease-hard-face t)
-    ;; Merge conflicts, refontified the same way.
+    ;; Merge conflicts and failing CI, refontified the same way.
     (":\\(conflict\\):" 1 'crs-list-conflict-face t)
+    (":\\(ci_failing\\):" 1 'crs-list-ci-failing-face t)
     ;; Auto-approve verdicts, likewise.
     (":\\(auto_yes\\):" 1 'crs-list-auto-yes-face t)
     (":\\(auto_maybe\\):" 1 'crs-list-auto-maybe-face t)

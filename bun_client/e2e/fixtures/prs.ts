@@ -28,6 +28,8 @@ export interface ReviewItem {
     created_at: string;
     required_teams: unknown[];
     merge_conflicts: boolean;
+    ci_status: string;
+    ci_failed_checks?: string[];
 }
 
 export interface CommentJSON {
@@ -113,6 +115,7 @@ function item(fields: Partial<ReviewItem> & Pick<ReviewItem, 'title' | 'repo' | 
         created_at: created(1),
         required_teams: [],
         merge_conflicts: false,
+        ci_status: '',
         ...fields,
     } satisfies ReviewItem;
 }
@@ -244,6 +247,8 @@ export function buildFixtures(): PRFixture[] {
                 repo: 'widgets',
                 number: 42,
                 review_ease: 'easy',
+                // Every check passed: no pill.
+                ci_status: 'success',
             }),
             body: 'Adds a `formatGreeting` helper and uses it from the CLI.\n\nCloses #12.',
             baseRef: 'main',
@@ -348,6 +353,9 @@ export function buildFixtures(): PRFixture[] {
                 review_ease: 'hard',
                 // GitHub reports its branch conflicts with main.
                 merge_conflicts: true,
+                // And two of its checks failed.
+                ci_status: 'failure',
+                ci_failed_checks: ['lint', 'unit tests'],
             }),
             body: 'Widens the gadget.',
             baseRef: 'main',

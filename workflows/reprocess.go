@@ -6,79 +6,66 @@ package workflows
 // — the review request GitHub was tracking is gone, my latest review is no
 // longer DISMISSED, the ball is now in the author's court — but nothing in the
 // dashboard reflects that until the next workflow cycle, up to ten minutes
-// later. ReprocessPR closes that gap for a single PR by re-asking every
-// workflow that draws from the PR's repo whether the PR still belongs in its
-// section, and writing the answer through the same DB path a cycle uses.
+// later. ReprocessPR closes that gap for a single PR: it fetches the PR and
+// what the filters read about it afresh, then checks it against every
+// workflow, as a webhook delivery's re-evaluation does (syncSections), and
+// writes the answer through the same DB path a cycle uses.
 //
-// Every workflow targeting the repo is consulted, not just the ones that
-// currently hold the PR: a filter can just as easily start matching after a
-// review (a "waiting on author" section) as stop matching (a "needs review"
-// section), and a section the PR has never been in has no way to notice it
-// otherwise.
+// Every workflow is consulted, not just the ones that currently hold the PR: a
+// filter can just as easily start matching after a review (a "waiting on
+// author" section) as stop matching (a "needs review" section), and a section
+// the PR has never been in has no way to notice it otherwise. That includes
+// the search workflows ("Review Requested", "Waiting on me"), which list no
+// repositories: whether a PR belongs in one is a question about the PR.
 //
 // What this deliberately does NOT do is re-run the workflows. A workflow's Run
 // treats its PR list as the complete contents of its section and emits a Delete
 // for every item not in that list, so handing it a one-PR slice would empty the
-// section. Membership for the single PR is decided by MatchesPR instead, and
-// only that PR's row is touched.
+// section. Membership for the single PR is decided by sectionMember instead,
+// and only that PR's rows are touched.
 
 import (
 	"crs/config"
 	"crs/database"
-	"crs/forge"
 	"crs/git_tools"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/go-github/v74/github"
 )
 
-// reprocessItemTTL matches the TTL ProcessPRsDB stamps on items during a normal
-// cycle, so an item written by a reprocess expires on the same schedule as one
-// written by the background manager.
-const reprocessItemTTL = 2 * time.Hour
+// reprocessSource names a reprocess in the logs and the workflow action log.
+const reprocessSource = "review submitted"
 
-// RepoTargeter is implemented by workflows that can say which repos they draw
-// PRs from. It answers "which sections could this PR possibly belong to" without
-// running the workflow.
-type RepoTargeter interface {
-	TargetsRepo(owner, repo string) bool
-}
-
-// SinglePRMatcher is implemented by workflows that can decide membership for one
-// PR without re-fetching their whole PR set.
-//
-// ownedByWorkflow reports whether the workflow already claims this PR in its
-// section. It matters for workflows whose PR set comes from somewhere other than
-// the PR's own attributes (ProjectListWorkflow gets its PR numbers from a Jira
-// epic): for those, the existing item is the only record of membership we have
-// here, so they can drop a PR that no longer passes their filters but must never
-// adopt one they were never given.
-type SinglePRMatcher interface {
-	MatchesPR(pr *github.PullRequest, ownedByWorkflow bool) bool
-}
-
-// ReprocessPR re-evaluates a single PR against every configured workflow that
-// targets its repo and syncs the PR's membership in each of those workflows'
-// sections. Call it after an action that changes how the filters see a PR —
-// submitting a review, most notably.
+// ReprocessPR re-evaluates a single PR against every configured workflow and
+// syncs the PR's membership in their sections. Call it after an action that
+// changes how the filters see a PR — submitting a review, most notably.
 //
 // It fetches the PR and its auxiliary data fresh: the whole point is to judge
-// the PR by its post-action state, and the caches still hold the pre-action one.
+// the PR by its post-action state, and the caches — the webhook caches among
+// them, which a delivery for the action may not have reached yet — still hold
+// the pre-action one.
+//
+// Once the sections are written, a client is told (ChangeSections), so a
+// review list on screen — or one the reviewer goes back to before this
+// finishes — fetches its rows again.
 func ReprocessPR(owner, repo string, number int) error {
 	cfg := config.C()
-	targets := WorkflowsTargetingRepo(MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, cfg.JiraDomain), owner, repo)
-	if len(targets) == 0 {
-		slog.Debug("No workflows target this repo, nothing to reprocess",
-			"owner", owner, "repo", repo, "pr", number)
+	workflows := activeWorkflowsSnapshot()
+	if workflows == nil {
+		// Not the process running the sync, or its first cycle hasn't
+		// started yet.
+		workflows = MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, cfg.JiraDomain)
+	}
+	if len(workflows) == 0 {
+		slog.Debug("No workflows to reprocess the PR against", "owner", owner, "repo", repo, "pr", number)
 		return nil
 	}
 
-	f := forge.ForRepo(owner, repo)
+	key := PRKey{Owner: owner, Repo: repo, Number: number}
+	f := key.Forge()
 	prs, err := f.GetPRs(owner, repo, []int{number})
 	if err != nil {
 		return fmt.Errorf("fetching PR %s/%s#%d for reprocess: %w", owner, repo, number, err)
@@ -86,161 +73,108 @@ func ReprocessPR(owner, repo string, number int) error {
 	if len(prs) == 0 || prs[0] == nil {
 		return fmt.Errorf("PR %s/%s#%d not found", owner, repo, number)
 	}
+	pr := prs[0]
+	rememberPR(key, pr)
 
-	names := make([]string, 0, len(targets))
-	for _, wf := range targets {
+	names := make([]string, 0, len(workflows))
+	for _, wf := range workflows {
 		names = append(names, wf.GetName())
 	}
-	// Refreshes the DB caches as a side effect, so the PR the user is still
-	// looking at reads back its new review state rather than a cache miss.
-	prefetchAuxDataForPRs(f, strings.Join(names, ","), owner, repo, prs,
-		reprocessAuxRequirements(targets, owner, repo))
+	// Fetched rather than read from the caches even where webhooks keep
+	// them: a delivery for the review may not have landed. Writing the
+	// caches as it goes, the PR the user is still looking at reads back its
+	// new review state.
+	data := fetchAuxDataForPR(f, &apiCallCounter{}, strings.Join(names, ","), key,
+		reprocessAuxRequirements(workflows, owner, repo), pr)
+	fillCachedCIStatus(cfg.DB, key, data)
 
-	applyReprocessedPR(config.C().DB, targets, prs[0])
+	result := applyReprocessedPR(cfg.DB, workflows, key, pr, data)
+	slog.Info("Reprocessed a PR through the workflows", "owner", owner, "repo", repo, "pr", number,
+		"sections_joined", result.added, "sections_left", result.dropped)
 	return nil
 }
 
-// WorkflowsTargetingRepo returns the workflows that draw PRs from owner/repo,
-// on the forge it is on or another name for that service (forge.Same).
-// Workflows that can't report their repos are skipped: without that answer we
-// would have to run them to find out, which is exactly what reprocessing
-// avoids.
-func WorkflowsTargetingRepo(wfs []Workflow, owner, repo string) []Workflow {
-	targets := []Workflow{}
-	repoForge := forge.IDForRepo(owner, repo)
-	for _, wf := range wfs {
-		if !forge.Same(workflowForgeID(wf), repoForge) {
-			continue
-		}
-		targeter, ok := wf.(RepoTargeter)
-		if !ok {
-			slog.Warn("Workflow cannot report its repos; skipping it during reprocess",
-				"workflow", wf.GetName())
-			continue
-		}
-		if targeter.TargetsRepo(owner, repo) {
-			targets = append(targets, wf)
-		}
-	}
-	return targets
-}
-
-// applyReprocessedPR decides, for each workflow, whether pr belongs in that
-// workflow's section and writes the difference: an upsert when it belongs, a
-// release of this workflow's ownership when it does not. Items left with no
-// owners are pruned, which is what actually clears a PR out of a section.
-func applyReprocessedPR(db *database.DB, wfs []Workflow, pr *github.PullRequest) {
+// applyReprocessedPR judges pr, with data its freshly fetched aux data, against
+// each workflow and writes the difference to its section rows (syncSections),
+// telling a client when any changed.
+//
+// It waits for a cycle in progress to finish writing its sections
+// (membershipMu): a cycle that listed the PR before the review would otherwise
+// put back what this takes out. For the same reason the interaction state
+// GetInteractionState memoized for the PR is dropped only once it has the
+// lock, after any cycle that could have memoized it from before the review:
+// the waiting-on filters fetch it again, review included.
+func applyReprocessedPR(db *database.DB, workflows []Workflow, key PRKey, pr *github.PullRequest, data *PRAuxData) sectionSync {
 	if db == nil || pr == nil {
-		return
+		return sectionSync{}
 	}
-	identifier := PRToOrgBridge{PR: pr}.Identifier()
-	ttl := time.Now().Add(reprocessItemTTL).Unix()
+	membershipMu.Lock()
+	defer membershipMu.Unlock()
 
-	changes := []FileChanges{}
-	for _, wf := range wfs {
-		matcher, ok := wf.(SinglePRMatcher)
-		if !ok {
-			slog.Warn("Workflow cannot evaluate a single PR; skipping it during reprocess",
-				"workflow", wf.GetName())
-			continue
+	git_tools.ForgetInteractionState(pr)
+
+	// A private store, as a webhook re-evaluation uses: no cycle is running
+	// to share one with. Under the key the filters look the PR up by, as
+	// GitHub spells its repository, and the one the client named it by.
+	store := NewAuxDataStore()
+	if data != nil {
+		store.Set(key, data)
+		if prKey, ok := prKey(pr); ok && prKey != key {
+			store.Set(prKey, data)
 		}
+	}
+	SetCurrentAuxDataStore(store)
+	defer SetCurrentAuxDataStore(nil)
 
-		sectionName := wf.GetOrgSectionName()
-		section, err := db.GetOrCreateSection(sectionName, config.C().SectionPriority[sectionName])
-		if err != nil {
-			slog.Error("Error getting section during reprocess",
-				"section", sectionName, "workflow", wf.GetName(), "error", err)
-			continue
-		}
-
-		item, err := db.GetItem(section.ID, identifier)
-		owned := err == nil && item != nil && slices.Contains(item.GetWorkflows(), wf.GetName())
-
-		if matcher.MatchesPR(pr, owned) {
-			change := SyncTODOToSectionDB(db, wf.GetName(), pr, section, workflowIncludesDiff(wf))
-			change.TTL = ttl
-			change.NotifyOnAdd = workflowShouldNotify(wf)
-			changes = append(changes, change)
-			continue
-		}
-
-		if !owned {
-			continue
-		}
-		// Mirrors the cycle's Delete: ownership is released here and the row is
-		// removed by the prune below only if no other workflow still claims it.
-		// Details and tags are omitted because nothing on the Delete path reads
-		// them.
-		changes = append(changes, FileChanges{
-			ChangeType:   "Delete",
-			Identifier:   identifier,
-			Status:       item.Status,
-			Title:        item.Title,
-			SectionID:    section.ID,
-			SectionName:  section.SectionName,
-			TTL:          0,
-			WorkflowName: wf.GetName(),
+	result := syncSections(db, workflows, key, pr, reprocessSource)
+	if result.changed {
+		notifyPRChanged(PRChange{
+			Key:     key,
+			Event:   ChangeSections,
+			Changes: []string{ChangeSections},
+			HeadSHA: pr.GetHead().GetSHA(),
 		})
 	}
-
-	applyReprocessChanges(changes)
-	pruneOrphanedItems()
+	return result
 }
 
-// applyReprocessChanges runs the changes through the same ApplyChanges consumer
-// the background cycle uses, so item writes, worktree handling, and the workflow
-// action log all behave identically to a cycle.
-func applyReprocessChanges(changes []FileChanges) {
-	pending := make([]FileChanges, 0, len(changes))
-	for _, change := range changes {
-		if change.ChangeType == "No Change" {
-			continue
-		}
-		change.Report()
-		pending = append(pending, change)
-	}
-	if len(pending) == 0 {
-		return
-	}
-
-	serialized := make(chan SerializedFileChange)
-	var wg sync.WaitGroup
-	go ApplyChanges(serialized, &wg)
-	for i := range pending {
-		var lines []string
-		if pending[i].ChangeType != "Delete" {
-			lines = pending[i].GetLines(2)
-		}
-		wg.Add(1)
-		serialized <- SerializedFileChange{FileChange: &pending[i], Lines: lines}
-	}
-	close(serialized)
-	wg.Wait()
-}
-
-// reprocessAuxRequirements is the union of what the targeted workflows' filters
-// need, plus comments, reviews and team standing unconditionally. Reviews are
-// the data the reprocess exists to act on — the identity filters read them out
-// of the aux store and the section display summarizes them — team standing is
+// reprocessAuxRequirements is the union of what the workflows that could hold
+// a PR of owner/repo need — their filters' data and their rows' — plus
+// comments, reviews and team standing unconditionally. Reviews are the data
+// the reprocess exists to act on — the identity filters read them out of the
+// aux store and the section display summarizes them — team standing is
 // derived from them, so the review that triggered this reprocess is reflected
 // in the row's team chips, and comments come along because Details() would
 // otherwise fetch them one PR at a time anyway.
+//
+// A workflow listing other repositories contributes nothing; a search
+// workflow can find a PR in any, so it always does.
 func reprocessAuxRequirements(wfs []Workflow, owner, repo string) AuxDataRequirement {
 	req := AuxDataRequirement{Comments: true, Reviews: true, Teams: true}
 	for _, wf := range wfs {
-		for _, prReq := range wf.GetPRRequirements() {
-			if !strings.EqualFold(prReq.Owner, owner) || !strings.EqualFold(prReq.Repo, repo) {
+		switch w := wf.(type) {
+		case SyncReviewRequestsWorkflow:
+			lists := false
+			for _, prReq := range w.GetPRRequirements() {
+				if !strings.EqualFold(prReq.Owner, owner) || !strings.EqualFold(prReq.Repo, repo) {
+					continue
+				}
+				lists = true
+				req = mergeAuxRequirements(req, prReq.AuxData)
+			}
+			if !lists {
 				continue
 			}
-			req = mergeAuxRequirements(req, prReq.AuxData)
-		}
-		if srw, ok := wf.(SyncReviewRequestsWorkflow); ok {
-			// Fetched for survivors only during a cycle; here there is exactly
-			// one candidate, so the distinction costs nothing.
-			req = mergeAuxRequirements(req, srw.PostFilterAux)
-		}
-		if workflowIncludesDiff(wf) {
-			req.Diff = true
+			// Fetched for survivors only during a cycle; here there is
+			// exactly one candidate, so the distinction costs nothing.
+			req = mergeAuxRequirements(req, w.PostFilterAux)
+			req.Diff = req.Diff || w.IncludeDiff
+		case SearchWorkflow:
+			req = mergeAuxRequirements(req, w.AuxDataReq)
+			req = mergeAuxRequirements(req, w.PostFilterAux)
+			req.Diff = req.Diff || w.IncludeDiff
+		case ProjectListWorkflow:
+			req.Diff = req.Diff || w.IncludeDiff
 		}
 	}
 	return req
@@ -260,120 +194,73 @@ func mergeAuxRequirements(a, b AuxDataRequirement) AuxDataRequirement {
 	}
 }
 
-func workflowIncludesDiff(wf Workflow) bool {
-	switch w := wf.(type) {
-	case SyncReviewRequestsWorkflow:
-		return w.IncludeDiff
-	case ProjectListWorkflow:
-		return w.IncludeDiff
-	}
-	return false
+// reprocessRuns is the PRs a background reprocess is running for, keyed
+// "owner/repo#number", each with whether another was asked for meanwhile.
+var reprocessRuns struct {
+	sync.Mutex
+	again map[string]bool
 }
 
-func workflowShouldNotify(wf Workflow) bool {
-	switch w := wf.(type) {
-	case SyncReviewRequestsWorkflow:
-		return w.ShouldNotify()
-	case ProjectListWorkflow:
-		return w.ShouldNotify()
-	}
-	return false
-}
-
-// repoEntriesInclude reports whether any configured repo entry names owner/repo.
-// defaultOwner covers the deprecated single-repo config shape, where the entry
-// is a bare repo name and the owner lives in a separate field.
-func repoEntriesInclude(entries []string, defaultOwner, owner, repo string) bool {
-	for _, entry := range entries {
-		entryOwner, entryRepo, err := git_tools.ParseRepoName(strings.TrimSpace(entry))
-		if err != nil {
-			entryOwner, entryRepo = defaultOwner, strings.TrimSpace(entry)
-		}
-		if entryOwner == "" || entryRepo == "" {
-			continue
-		}
-		if strings.EqualFold(entryOwner, owner) && strings.EqualFold(entryRepo, repo) {
-			return true
-		}
-	}
-	return false
-}
-
-// TargetsRepo reports whether this workflow fetches PRs from owner/repo.
-func (w SyncReviewRequestsWorkflow) TargetsRepo(owner, repo string) bool {
-	return repoEntriesInclude(w.Repos, w.Owner, owner, repo)
-}
-
-// MatchesPR reports whether pr belongs in this workflow's section right now.
-// The workflow's PR set is "every PR of my repos in my state", so membership is
-// exactly: right state, survives the filters. Whether the workflow already owns
-// the PR is irrelevant — that is the point of reprocessing every targeting
-// workflow rather than only the ones currently holding the PR.
-func (w SyncReviewRequestsWorkflow) MatchesPR(pr *github.PullRequest, _ bool) bool {
-	if pr == nil {
-		return false
-	}
-	state := w.PRState
-	if state == "" {
-		state = "open"
-	}
-	if state != "all" && !strings.EqualFold(pr.GetState(), state) {
-		return false
-	}
-	return len(git_tools.ApplyPRFilters([]*github.PullRequest{pr}, w.Filters)) > 0
-}
-
-// TargetsRepo reports whether this workflow can draw PRs from owner/repo.
-func (w ProjectListWorkflow) TargetsRepo(owner, repo string) bool {
-	return repoEntriesInclude(w.Repos, "", owner, repo)
-}
-
-// MatchesPR reports whether pr belongs in this workflow's section right now.
-//
-// Membership in a project list is decided by the Jira epic, not by anything on
-// the PR, and resolving the epic is the slow lookup this path exists to avoid.
-// So a reprocess can only ever narrow the section: a PR the workflow already
-// holds is kept while it still passes the filters and dropped when it stops,
-// and a PR the workflow does not hold is left alone for the next cycle's Jira
-// lookup to add.
-func (w ProjectListWorkflow) MatchesPR(pr *github.PullRequest, ownedByWorkflow bool) bool {
-	if pr == nil || !ownedByWorkflow {
-		return false
-	}
-	return len(git_tools.ApplyPRFilters([]*github.PullRequest{pr}, w.Filters)) > 0
-}
-
-// reprocessInFlight tracks the PRs a background reprocess is currently running
-// for, keyed "owner/repo#number".
-var reprocessInFlight sync.Map
+// reprocessRun is a seam for tests; production always points it at ReprocessPR.
+var reprocessRun = ReprocessPR
 
 // ReprocessPRAsync runs ReprocessPR in the background and returns immediately.
 //
 // The work is a GitHub fan-out — the PR itself plus its comments, reviews,
 // commits, CI status and review threads — and nothing the caller returns to the
 // client reads its result: an RPC that reprocesses serves its own response from
-// its own fresh fetch, and the dashboard re-reads the sections the next time it
-// is loaded. Running it inline only makes the caller wait out a second round
-// trip to GitHub before answering.
+// its own fresh fetch, and the review list hears when the sections change
+// (Server.PRUpdated) and re-reads them. Running it inline only makes the caller
+// wait out a second round trip to GitHub — and any workflow cycle in progress —
+// before answering.
 //
-// A reprocess already in flight for the same PR wins: a second one started
-// behind it would fetch the same post-action state the first is already
-// fetching, so dropping it costs nothing.
+// One reprocess runs per PR at a time. Asked again while one runs — a second
+// review submitted while the first waited out a cycle — it runs once more when
+// that one finishes, since what the first fetched may predate the second
+// review; any number of asks meanwhile make one more run.
 //
 // Errors are logged rather than returned — the caller has already finished by
 // the time they happen, and the next workflow cycle re-syncs the PR anyway.
 func ReprocessPRAsync(owner, repo string, number int) {
 	key := fmt.Sprintf("%s/%s#%d", owner, repo, number)
-	if _, loaded := reprocessInFlight.LoadOrStore(key, struct{}{}); loaded {
-		slog.Debug("Reprocess already in flight for this PR; skipping duplicate",
+	reprocessRuns.Lock()
+	if reprocessRuns.again == nil {
+		reprocessRuns.again = map[string]bool{}
+	}
+	if _, running := reprocessRuns.again[key]; running {
+		reprocessRuns.again[key] = true
+		reprocessRuns.Unlock()
+		slog.Debug("Reprocess already running for this PR; it will run again once it finishes",
 			"owner", owner, "repo", repo, "pr", number)
 		return
 	}
+	reprocessRuns.again[key] = false
+	reprocessRuns.Unlock()
+
 	go func() {
-		defer reprocessInFlight.Delete(key)
-		if err := ReprocessPR(owner, repo, number); err != nil {
-			slog.Error("Error reprocessing PR through workflows",
-				"owner", owner, "repo", repo, "pr", number, "error", err)
+		for {
+			reprocessSafely(owner, repo, number)
+			reprocessRuns.Lock()
+			if !reprocessRuns.again[key] {
+				delete(reprocessRuns.again, key)
+				reprocessRuns.Unlock()
+				return
+			}
+			reprocessRuns.again[key] = false
+			reprocessRuns.Unlock()
 		}
 	}()
+}
+
+// reprocessSafely runs one reprocess, logging its error or panic.
+func reprocessSafely(owner, repo string, number int) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("Panic reprocessing a PR through the workflows", "owner", owner, "repo", repo, "pr", number, "panic", p)
+		}
+	}()
+	if err := reprocessRun(owner, repo, number); err != nil {
+		slog.Error("Error reprocessing PR through workflows",
+			"owner", owner, "repo", repo, "pr", number, "error", err)
+	}
 }

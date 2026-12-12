@@ -8,15 +8,21 @@ test.describe('review view', () => {
         await expect(page.getByText('#42', { exact: true })).toBeVisible();
         await expect(page.getByText('Closes #12.')).toBeVisible();
 
-        // The Conversation starts open: the description, then the commits,
-        // then bob's review with the thread it opened, oldest first.
+        // The description leads the overview, apart from the timeline.
+        const description = page.getByRole('region', { name: 'Description' });
+        await expect(description).toContainText('Adds a formatGreeting helper');
+        await expect(description).toContainText('Closes #12.');
+
+        // The Conversation starts open: the PR being opened, then the
+        // commits, then bob's review with the thread it opened, oldest first.
         const conversation = page.getByRole('button', { name: /^Conversation/ });
         await expect(conversation).toHaveAttribute('aria-expanded', 'true');
         await expect(conversation).toContainText('2 commits');
         await expect(conversation).toContainText('1 unresolved thread');
         const timeline = page.getByRole('list', { name: 'Timeline' });
         const events = timeline.locator(':scope > li');
-        await expect(events.nth(0)).toContainText('Closes #12.');
+        await expect(events.nth(0)).toContainText('opened this pull request');
+        await expect(timeline).not.toContainText('Closes #12.');
         await expect(events.nth(1)).toContainText('Add formatGreeting');
         await expect(events.nth(1)).toContainText('Use formatGreeting from the CLI');
         await expect(events.nth(2)).toContainText('A couple of questions.');
@@ -48,8 +54,11 @@ test.describe('review view', () => {
         await conversation.click();
         await expect(conversation).toHaveAttribute('aria-expanded', 'false');
         await expect(page.getByText('A couple of questions.')).toHaveCount(0);
-        // Folded, the title line still says what the PR is.
+        // Folded, the title line and the description still say what the PR is.
         await expect(page.getByRole('heading', { name: 'Add greeting helper' })).toBeVisible();
+        await expect(page.getByRole('region', { name: 'Description' })).toContainText(
+            'Closes #12.'
+        );
 
         await page.reload();
         await expect(page.getByRole('button', { name: /^Conversation/ })).toHaveAttribute(
@@ -60,6 +69,36 @@ test.describe('review view', () => {
 
         await page.getByRole('button', { name: /^Conversation/ }).click();
         await expect(page.getByText('A couple of questions.')).toBeVisible();
+    });
+
+    test('the sticky toolbar leads on to the next PR, or back to the list', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        // At the bottom of the diff, where a review is submitted, the
+        // toolbar's way out is still on screen.
+        await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+        const nav = page.locator('.toolbar').getByRole('group', { name: 'Pull requests' });
+        await expect(nav).toBeInViewport();
+
+        await nav.getByRole('button', { name: 'Next PR' }).click();
+        await expect(page.getByRole('heading', { name: 'Refactor build scripts' })).toBeVisible();
+        await expect(page).toHaveURL(/number=43/);
+        const [adjacent] = await backend.calls('GetAdjacentPR');
+        expect(adjacent.params).toEqual({
+            Owner: 'acme',
+            Repo: 'widgets',
+            Number: 42,
+            Previous: false,
+        });
+
+        await nav.getByRole('button', { name: 'Previous PR' }).click();
+        await expect(page.getByRole('heading', { name: 'Add greeting helper' })).toBeVisible();
+
+        await nav.getByRole('button', { name: 'Back to the list' }).click();
+        await expect(page.getByText('4 reviews tracked')).toBeVisible();
+        await expect(page).toHaveURL(/\/$/);
     });
 
     test('a thread in the timeline opens in the comment tray', async ({ page }) => {

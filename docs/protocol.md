@@ -86,7 +86,7 @@ As with plugins, a client that (re)subscribes reads `GetAIOutput` once to catch 
 
 Sent when a [GitHub webhook](webhooks.md) delivery has changed what the server holds for a PR: once the delivery is applied to the caches, for each PR it rewrote anything for, and again when the check that follows rewrites the PR's [section rows](webhooks.md#sections-follow-deliveries). Nothing is sent for a delivery about a PR the server doesn't hold, or one that found nothing cached to patch. Without `[Webhooks]` none comes from a delivery.
 
-It is also sent, with `event` `ranking` and `changes` `["sections"]`, for each PR whose place changed when a [ranked section](configuration.md#ranking-a-section) is ranked again at the end of a workflow cycle: only the PR's row moved, so a client listing it reads the list again and one showing the PR has nothing to refetch. And with `event` `auto-approve` and `changes` `["sections"]` each time an [auto-approve](ai_features.md#auto-approve) decision lands, its `summary` naming the verdict (`auto-approve: Yes — direct approve`) when there is one: the PR's row reads differently.
+It is also sent, with `event` `sections` and `changes` `["sections"]`, once the check that follows a [submitted review](#rpchandlersubmitreview) has changed the PR's section rows — with or without webhooks — and, with `event` `ranking` and `changes` `["sections"]`, for each PR whose place changed when a [ranked section](configuration.md#ranking-a-section) is ranked again at the end of a workflow cycle: only the PR's row moved, so a client listing it reads the list again and one showing the PR has nothing to refetch. And with `event` `auto-approve` and `changes` `["sections"]` each time an [auto-approve](ai_features.md#auto-approve) decision lands, its `summary` naming the verdict (`auto-approve: Yes — direct approve`) when there is one: the PR's row reads differently.
 
 The notification says what changed, not what it changed to: a client showing the PR fetches it again with `GetPR` (or the list with `GetAllReviews`), which the delivery's changes are already cached for, so the refetch never waits on GitHub.
 
@@ -150,7 +150,7 @@ A simple health check / test method.
 
 ### `RPCHandler.Subscribe`
 
-Turns on [server notifications](#server-notifications) for this connection: a `Server.Heartbeat` every interval, and any event the server sends — [`Server.PluginOutputChanged`](#serverpluginoutputchanged) and [`Server.AIOutputChanged`](#serveraioutputchanged) as plugin and AI runs start and land, and a [`Server.PRUpdated`](#serverprupdated) for each PR a webhook delivery changes. Calling it again changes the interval.
+Turns on [server notifications](#server-notifications) for this connection: a `Server.Heartbeat` every interval, and any event the server sends — [`Server.PluginOutputChanged`](#serverpluginoutputchanged) and [`Server.AIOutputChanged`](#serveraioutputchanged) as plugin and AI runs start and land, and a [`Server.PRUpdated`](#serverprupdated) for each PR a webhook delivery or a submitted review changes. Calling it again changes the interval.
 
 **Arguments** (`SubscribeArgs`):
 | Field             | Type | Required | Description                                                          |
@@ -190,8 +190,9 @@ Fetches all review sections from the local database, rendered as org-mode format
 | `items`   | []ReviewItem | Structured metadata for each PR in the list       |
 
 In `content`, a PR's headline carries its tags: the repository, `draft` or
-`merged`, `conflict` when `merge_conflicts` is true, and the review-ease rating
-when that feature has one — e.g. `** TODO Fix overflow    :gadgets:conflict:hard:`.
+`merged`, `conflict` when `merge_conflicts` is true, `ci_failing` when
+`ci_status` is `failure`, and the review-ease rating when that feature has one
+— e.g. `** TODO Fix overflow    :gadgets:conflict:ci_failing:hard:`.
 
 #### ReviewItem Object
 
@@ -214,6 +215,8 @@ when that feature has one — e.g. `** TODO Fix overflow    :gadgets:conflict:ha
 | `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing. Empty until a workflow cycle has resolved them |
 | `comment_count`    | int    | Conversation plus review comments on the PR, the number GitHub's pull request list shows, less the authors the review view hides. Counted from the server's comment cache, never from GitHub, so it is `0` until a workflow cycle has fetched the PR's comments |
 | `merge_conflicts`  | bool   | GitHub reports that the PR's branch conflicts with its base, so it can't merge until they are resolved. Only ever true for an open or draft PR. Read from the server's cache, which each workflow cycle refreshes for the PRs it lists, so it is `false` until GitHub has answered for the PR's current head |
+| `ci_status`        | string | Where the CI on an open or draft PR's head commit stands: `failure` when any check run or commit status failed (failed, timed out, cancelled, action required or a startup failure; a status in `failure` or `error`), even while others are still running; `pending` when none failed and one hasn't finished; `success` when every one finished without failing (neutral and skipped runs count as finished). A check re-run counts only its latest run. Empty when the head has no CI, for a closed or merged PR, and until the server has cached the CI of the PR's current head. Read from the server's cache, never from GitHub: each workflow cycle refreshes it for the open, non-draft PRs it lists (a draft's at each push), and with [webhooks](webhooks.md) check-run and status deliveries keep it current |
+| `ci_failed_checks` | []string | The names of the commit statuses and check runs that failed, commit statuses first. Absent unless `ci_status` is `failure` |
 | `rank`             | int    | The PR's place, from 1, in its section's ranking — the order to review it in — when a workflow writing into the section has a `RankPrompt` (see [Ranking a Section](configuration.md#ranking-a-section)). Absent when the section isn't ranked, or the PR hasn't been yet. Items are already listed in this order |
 | `rank_score`       | float  | The expected review-priority level behind `rank`, from `0` (can wait) to `4` (review first). Absent with `rank` |
 
@@ -802,12 +805,23 @@ Submits a review to GitHub. This will:
 2. Submit reply comments individually to maintain threading
 3. Submit top-level comments as part of a GitHub review
 4. Delete all local comments after successful submission
-5. Re-evaluate the PR against every workflow that targets its repo, updating the
-   PR's membership in those workflows' sections immediately rather than at the
-   next workflow cycle. A PR that no longer matches a section's filters (e.g. a
-   "needs review" section, now that the review request is gone) drops out of it;
-   one that now matches a section it wasn't in is added. Reprocessing failures
-   are logged, not returned — the review itself has already been submitted.
+5. Once anything reached GitHub, re-evaluate the PR against every workflow in the
+   background, updating its membership in their sections rather than at the next
+   workflow cycle. The PR and what the filters read about it (reviews, comments,
+   review requests, team standing) are fetched afresh, and the interaction state
+   the "waiting on" filters memoize is dropped, so the check sees the review just
+   submitted. A PR that no longer matches a section (*Review Requested* and
+   *Waiting on me* once you approve, a "needs review" section now that the request
+   is gone) drops out of it; one that now matches a section it wasn't in ("waiting
+   on author") is added — repository-list and search workflows alike, as a
+   [webhook delivery's check](webhooks.md#sections-follow-deliveries) decides it.
+   If a workflow cycle is writing sections, the check waits for it to finish, so
+   a cycle that listed the PR before the review can't put it back. When the
+   sections change, a subscribed client is sent a
+   [`Server.PRUpdated`](#serverprupdated) with `changes` `["sections"]`, and the
+   web client's review list reloads its rows. A second submit on the PR while the
+   check runs gets a check of its own once it finishes. Failures are logged, not
+   returned — the review itself has already been submitted.
 
 **Arguments** (`SubmitReviewArgs`):
 | Field    | Type   | Required | Description                                              |

@@ -79,7 +79,7 @@ FullRefreshInterval = 10   # every cycle refreshes everything
 
 A review, comment, CI result or review request then shows up within seconds rather than at the next cycle, and anything a delivery gets wrong or misses — one lost while the laptop slept, two arriving out of order — is put right by that next cycle, no more than `SleepDuration` later. It saves no API calls: every row in `APICallStats` reads `mode = full_refresh`, and `webhook_api_calls` is what the deliveries added on top (a push's full fetch, which the next cycle then finds already done, and a new review thread's lookup).
 
-Once the deliveries have proved reliable — the log's `Webhook delivery updated a PR` and `Webhook ... section` lines agree with what you see on GitHub — raise `FullRefreshInterval` (to an hour, then the default six) to start saving calls, and compare the modes in `APICallStats` (see [Measuring What It Saves](#measuring-what-it-saves)).
+Once the deliveries have proved reliable — the log's `Webhook delivery updated a PR` and `... a section source=webhook` lines agree with what you see on GitHub — raise `FullRefreshInterval` (to an hour, then the default six) to start saving calls, and compare the modes in `APICallStats` (see [Measuring What It Saves](#measuring-what-it-saves)).
 
 ## Receiving Deliveries from Pub/Sub
 
@@ -197,7 +197,9 @@ A delivery can change which sections a PR belongs in, not only what its rows say
 - **rewritten** — details included — in one it still matches,
 - **dropped** from one it no longer matches; a row no workflow claims any more is removed.
 
-What "matches" means is what the workflow's own run would decide: for a repository-list workflow, the PR's repository and state and its filters; for *Review Requested*, a review request to you or one of your teams, then its filters; for *Waiting on me*, its filters. A project-list workflow's PRs are whatever its Jira epic links, which a PR can't tell, so there a delivery can only drop a PR its filters now reject.
+What "matches" means is what the workflow's own run would decide: for a repository-list workflow, the PR's repository and state and its filters; for *Review Requested*, a review request to you or one of your teams, then its filters; for *Waiting on me*, its filters. A project-list workflow's PRs are whatever its Jira epic links, which a PR can't tell, so there a delivery keeps (and rewrites) a PR the section already lists while its filters pass, drops one they now reject, and adds none.
+
+The same check runs, with or without webhooks, when you submit a review from a client: see [`SubmitReview`](protocol.md#rpchandlersubmitreview).
 
 This happens only while webhooks are trusted for the PR, and only when its caches hold its current head, so it never asks GitHub for anything. A delivery that lands while a cycle is refreshing everything is checked as soon as that cycle finishes. A delivery with no PR in it (a conversation comment, a check run, a commit status) is judged against the PR as the last listing or delivery showed it. If a cycle is writing sections when a delivery lands, the check waits for it to finish, so a cycle working from an older listing can't undo it. A burst of deliveries about one PR — a push sets off a check run delivery per check — is checked once.
 
@@ -220,7 +222,7 @@ A cycle that refreshes everything logs `Refreshing every PR ...`; one that leave
 
 - **Reactions.** GitHub has no webhook for them, so who reacted to what is refreshed when the PR is next fetched in full: after a push, at the periodic full refresh, or when you sync the PR from a client.
 - **Mergeability after the base branch moves**, unless *Pushes* is ticked: without it, a PR's conflict flag is re-checked only when its own head moves or at the full refresh.
-- **The details text of a review-list row** (the org-mode body the Emacs client shows) for a PR whose sections can't be re-checked from a delivery — a project-list workflow's, or one while webhooks aren't trusted — is rebuilt on the next cycle; a delivery still updates the row's status, title and tags straight away.
+- **The details text of a review-list row** (the org-mode body the Emacs client shows) for a PR whose sections can't be re-checked from a delivery — one while webhooks aren't trusted — is rebuilt on the next cycle; a delivery still updates the row's status, title and tags straight away.
 - **CI lines on a review-list row** come from the commit's check runs and statuses rather than the Actions runs on the PR's branch, so `FilterCIPassing` / `FilterCIFailing` judge a webhook-covered PR by those too.
 
 ## Measuring What It Saves
@@ -248,7 +250,7 @@ GROUP BY mode;
 
 Two things to keep in mind: the budget is shared with anything else using the same token, which `rate_limit_remaining` sees but `requests` doesn't; and the review view's cache misses count in whichever mode they happen in.
 
-The log carries the same, per cycle: `GitHub API calls this cycle mode=...`, `GitHub rate limit post-cycle mode=... requests_since_last_cycle=...`, and, with webhooks, `Webhook activity since the last cycle` (deliveries applied, ignored and rejected, refetches, API calls, section rows added and dropped). Each delivery that changes something logs `Webhook delivery updated a PR`, `Fetched a PR in full after a webhook delivery`, or `Webhook put a PR into a section` / `took a PR out of a section`, and every request to GitHub is logged as `GitHub API Call`. Set `CRS_LOG_FILE` and `CRS_LOG_FORMAT=json` to have it in a file one JSON object per line (see [Command-Line Interface](cli.md#logging)).
+The log carries the same, per cycle: `GitHub API calls this cycle mode=...`, `GitHub rate limit post-cycle mode=... requests_since_last_cycle=...`, and, with webhooks, `Webhook activity since the last cycle` (deliveries applied, ignored and rejected, refetches, API calls, section rows added and dropped). Each delivery that changes something logs `Webhook delivery updated a PR`, `Fetched a PR in full after a webhook delivery`, or `Put a PR into a section` / `Took a PR out of a section` (with `source=webhook`), and every request to GitHub is logged as `GitHub API Call`. Set `CRS_LOG_FILE` and `CRS_LOG_FORMAT=json` to have it in a file one JSON object per line (see [Command-Line Interface](cli.md#logging)).
 
 ## Security
 

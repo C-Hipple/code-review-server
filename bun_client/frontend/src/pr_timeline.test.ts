@@ -79,7 +79,7 @@ const metadata = (over: Partial<PRMetadata> = {}): PRMetadata => ({
 const kinds = (events: TimelineEvent[]) => events.map(e => e.kind);
 
 describe('buildPRTimeline', () => {
-    test('opens with the description, then everything in the order it happened', () => {
+    test('opens with the PR being opened, then everything in the order it happened', () => {
         const events = buildPRTimeline({
             metadata: metadata(),
             reviews: [review({ id: 1, body: 'Looks close', submitted_at: '2026-01-03T00:00:00Z' })],
@@ -87,11 +87,16 @@ describe('buildPRTimeline', () => {
             commits: [commit('aaa', '2026-01-04T00:00:00Z')],
         });
         expect(kinds(events)).toEqual(['opened', 'comment', 'review', 'commits']);
-        expect(events[0]).toMatchObject({ author: 'alice', body: 'The description.' });
+        expect(events[0]).toEqual({
+            kind: 'opened',
+            key: 'opened',
+            author: 'alice',
+            timestamp: '2026-01-01T00:00:00Z',
+        });
     });
 
     // Commits written before the PR was opened still come after it.
-    test('keeps the description first even when commits predate it', () => {
+    test('keeps the opening first even when commits predate it', () => {
         const events = buildPRTimeline({
             metadata: metadata({ created_at: '2026-01-05T00:00:00Z' }),
             reviews: [],
@@ -322,7 +327,7 @@ describe('foldTimeline', () => {
         expect(folded.hidden).toEqual([]);
     });
 
-    test('keeps the description and the newest events of a long one', () => {
+    test('keeps the opening and the newest events of a long one', () => {
         const folded = foldTimeline(events(20));
         expect(folded.head.map(e => e.key)).toEqual(['e0']);
         expect(folded.hidden).toHaveLength(11);

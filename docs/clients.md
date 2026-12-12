@@ -92,7 +92,9 @@ workflow matched nothing is left out rather than shown as a bare `[0/0]` heading
 
 In the reviews buffer, each PR's headline carries its tags: the repository,
 `draft` or `merged`, `conflict` when GitHub reports that the PR's branch conflicts
-with its base (drawn in `crs-list-conflict-face`), and the
+with its base (drawn in `crs-list-conflict-face`), `ci_failing` when a check or
+status on an open or draft PR's head commit failed (drawn in
+`crs-list-ci-failing-face`), and the
 [review-ease](ai_features.md#review-ease) rating when that feature is on.
 
 ![The Emacs client's reviews buffer](img/emacs-list.png)

@@ -224,30 +224,36 @@ func TestValidateRepoForges(t *testing.T) {
 	}
 }
 
-func TestWorkflowsTargetingRepoKeepsToTheRepositorysForge(t *testing.T) {
-	useForges(t, config.Config{}, "lab")
+// A reprocess judges a PR only by the workflows on the forge its repository
+// is on: one listing the same owner/repo on another forge never takes it.
+func TestReprocessKeepsToTheRepositorysForge(t *testing.T) {
+	useForges(t, config.Config{DB: warmTestDB(t)}, "lab")
 	forgetRepos(t, "forgetest/api")
 	forge.Remember("forgetest", "api", "lab")
 
-	onLab := SyncReviewRequestsWorkflow{Name: "lab", Forge: "lab", Repos: []string{"forgetest/api"}}
-	onGitHub := SyncReviewRequestsWorkflow{Name: "github", Repos: []string{"forgetest/api"}}
-	targets := WorkflowsTargetingRepo([]Workflow{onLab, onGitHub}, "forgetest", "api")
-	if len(targets) != 1 || targets[0].GetName() != "lab" {
-		t.Errorf("only the workflow on the repository's forge should be reprocessed, got %v", targets)
+	onLab := SyncReviewRequestsWorkflow{Name: "lab", Forge: "lab", Repos: []string{"forgetest/api"}, SectionTitle: "Lab"}
+	onGitHub := SyncReviewRequestsWorkflow{Name: "github", Repos: []string{"forgetest/api"}, SectionTitle: "GitHub"}
+	reprocess(config.C().DB, []Workflow{onLab, onGitHub}, reprocessTestPR("forgetest", "api", 5))
+
+	if itemInSection(t, config.C().DB, onLab.SectionTitle, "forgetest/api-5") == nil {
+		t.Error("the workflow on the repository's forge didn't take the PR")
+	}
+	if itemInSection(t, config.C().DB, onGitHub.SectionTitle, "forgetest/api-5") != nil {
+		t.Error("a workflow on another forge took the PR")
 	}
 }
 
-func TestWorkflowsTargetingRepoTakesTwoNamesForOneForgeAsOne(t *testing.T) {
+func TestReprocessTakesTwoNamesForOneForgeAsOne(t *testing.T) {
 	// lab and lab2 have equal settings: one service under two names, as two
 	// forges of kind github are.
-	useForges(t, config.Config{}, "lab", "lab2")
+	useForges(t, config.Config{DB: warmTestDB(t)}, "lab", "lab2")
 	forgetRepos(t, "forgetest/api")
 	forge.Remember("forgetest", "api", "lab")
 
-	onLab2 := SyncReviewRequestsWorkflow{Name: "lab2", Forge: "lab2", Repos: []string{"forgetest/api"}}
-	targets := WorkflowsTargetingRepo([]Workflow{onLab2}, "forgetest", "api")
-	if len(targets) != 1 {
-		t.Errorf("a workflow on another name for the repository's forge should be reprocessed, got %v", targets)
+	onLab2 := SyncReviewRequestsWorkflow{Name: "lab2", Forge: "lab2", Repos: []string{"forgetest/api"}, SectionTitle: "Lab2"}
+	reprocess(config.C().DB, []Workflow{onLab2}, reprocessTestPR("forgetest", "api", 5))
+	if itemInSection(t, config.C().DB, onLab2.SectionTitle, "forgetest/api-5") == nil {
+		t.Error("a workflow on another name for the repository's forge should take the PR")
 	}
 }
 

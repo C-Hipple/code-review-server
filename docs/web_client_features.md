@@ -188,6 +188,7 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
   with its own count, plus a global collapse/expand toggle in the toolbar.
 - **Per-item row** — lifecycle pill (open / draft / merged / closed, in a fixed-width
   column so titles align), title, a conflicts pill when the PR has merge conflicts,
+  a CI failing pill when a check on its head commit failed,
   `review_ease` pill once the review-ease AI feature has rated the PR,
   and a meta line of repo, `#number`, author login, a relative timestamp from
   `created_at` (full timestamp on hover), and the required-team chips.
@@ -196,6 +197,14 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
   so it can't merge until they are resolved. The warning glyph and mixed case keep
   it apart from the red HARD review-ease pill. The server checks every listed open
   or draft PR each workflow cycle, so a PR it hasn't heard back about yet shows none.
+- **Failing CI** — a red ⊗ CI failing pill beside the title when `ci_status` is
+  `failure`: a check run or commit status on the open or draft PR's head commit
+  failed. Hovering it names the failed checks (`ci_failed_checks`, the first five).
+  It shows as soon as one check fails, even while others are still running, and
+  goes once a re-run of that check passes. The server reads it from its CI cache,
+  which each workflow cycle refreshes for open PRs; with webhooks, check-run and
+  status deliveries update it as checks finish, and the row updates live with a
+  "Checks failed" toast.
 - **Comment count** — a speech bubble with `comment_count` at the row's right edge,
   so the counts line up in a column as on GitHub's pull request list. Like GitHub's,
   it counts conversation and review comments together and is left off at zero, which
@@ -259,7 +268,9 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
 - **Prev / Next PR** — header buttons calling `GetAdjacentPR` with `Previous`
   true/false. Navigation state is taken from `adjacent_owner` / `adjacent_repo` /
   `adjacent_number` in the reply (never parsed out of `metadata.url`), and wraps at
-  both ends.
+  both ends. The review's sticky toolbar ends with the same three as icons — ← ☰ →
+  (`ReviewNav.tsx`) — since the top bar scrolls away with the overview: having
+  approved at the bottom of a long diff, the next PR or the list is one click away.
 - **Dynamic document title** — `Code Review` on the list, `{title} (#{number})` in a
   review, `Plugins {owner}/{repo}::{number}` in the plugin view and
   `AI {owner}/{repo}::{number}` in the AI view.
@@ -278,25 +289,31 @@ it.
   saying what the PR is: state pill (Open / Draft / Merged / Closed),
   `alice wants to merge 3 commits into main from alice/branch · opened 3 hours ago`,
   its size (`changed_files`, `+additions`, `−deletions`) and whether its checks pass.
-- **Conversation bar** — folds the rest away to leave the diff, remembered across
-  PRs (`crs.conversationCollapsed` in localStorage). While folded it still says what
-  is there: commits, comments and reviews counted, unresolved threads, approvals,
-  and whether changes were requested.
-- **Sidebar** — every reviewer once, at their weightiest standing
-  (`reviewerStandings`: a pending re-request outranks changes requested, which
-  outranks an approval, which outranks a comment; the author answering their own
-  threads is left out), requested teams, checks with their failures, assignees,
-  labels and milestone. Below 1000px it moves above the timeline.
+- **Description** — the PR's body, leading the overview under the title line as
+  what the PR is, not as a comment in the timeline: no card or byline (the title
+  line says who opened it), a size up from the comments, HTML comments stripped (PR
+  templates are full of them) and embedded images rendered — see
+  [3.6](#36-comments). A long one is cut off with a fade and opened in place, not
+  scrolled inside a box. It stays when the Conversation is folded.
+- **Conversation bar** — the heading of the timeline below the description, folding
+  it away to leave the diff, remembered across PRs (`crs.conversationCollapsed` in
+  localStorage). While folded it still says what is there: commits, comments and
+  reviews counted, unresolved threads, approvals, and whether changes were
+  requested.
+- **Sidebar** — beside the description and the timeline: every reviewer once, at
+  their weightiest standing (`reviewerStandings`: a pending re-request outranks
+  changes requested, which outranks an approval, which outranks a comment; the
+  author answering their own threads is left out), requested teams, checks with
+  their failures, assignees, labels and milestone. Below 1000px it moves between the
+  description and the Conversation.
 
 ### 3.4 PR timeline (`pr_timeline.ts`, `discussion_utils.ts`)
 
 The Conversation is the PR's history as GitHub's Conversation tab tells it, oldest
 first (`buildPRTimeline`):
 
-- **The description leads**, as a card like any comment, with HTML comments stripped
-  (PR templates are full of them) and embedded images rendered — see
-  [3.6](#36-comments). A long one is cut off with a fade and opened in place, not
-  scrolled inside a box.
+- **The opening leads**, as a one-line event — `alice opened this pull request` —
+  since the description it was opened with is drawn above the timeline.
 - **Commits** (`commits[]`) pushed together are one event — `Alice added 2 commits`
   — each with its title, its full message on request, and its short SHA linking to
   GitHub. `author` is the commit's author name, not a login.
@@ -315,7 +332,7 @@ first (`buildPRTimeline`):
 - **It ends with the merge or close**, from `merged_at` / `closed_at` /
   `merged_by`.
 - **A long timeline folds its middle** (`foldTimeline`): past 14 events it keeps the
-  description and the newest eight, with the rest behind a button.
+  opening and the newest eight, with the rest behind a button.
 
 Counting rule, which is easy to get wrong: **resolved and outdated overlap.** A
 thread can be both, so the bar counts unresolved threads, and outdated only among
@@ -492,8 +509,12 @@ markdown is not just markdown:
 - On mobile, a sticky bottom bar with thumb-sized Approve / Request / Comment buttons
   that open the same modal pre-set to the chosen event.
 - After `SubmitReview` succeeds, the client immediately runs a `SyncPR` to pick up the
-  server-side state (local comments are gone, the review is on GitHub, section
-  membership may have changed).
+  server-side state (local comments are gone, the review is on GitHub).
+- The server runs the PR through every section's filters again in the background,
+  with the review in hand, and announces the change to its sections
+  (`Server.PRUpdated`, `sections`): the review list reloads its rows (§3.18), so an
+  approved PR is gone from *Review Requested* by the time you go back to the list,
+  or moments after, without waiting for the next workflow cycle.
 
 ### 3.8 Sync
 
@@ -806,7 +827,8 @@ Both run and render a report the same way (`useAIReport`, `AIReportView`):
 ### 3.18 Live updates from webhooks (`usePRUpdates.ts`, `server_events.ts`)
 
 With [`[Webhooks]`](webhooks.md) configured, the server sends a
-[`Server.PRUpdated`](protocol.md#serverprupdated) for each PR a delivery changes,
+[`Server.PRUpdated`](protocol.md#serverprupdated) for each PR a delivery changes —
+and, webhooks or not, for a PR whose sections a submitted review changed (§3.7) —
 and the bridge relays it over `/api/events` like the heartbeat. `onPRUpdates`
 collects a burst — a push sets off a delivery per check, then the section change —
 into one batch: the first update opens it and the rest join it for 400 ms, so the

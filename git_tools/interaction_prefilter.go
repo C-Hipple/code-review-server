@@ -70,6 +70,10 @@
 // a lagging entry is a PR I just acted on — precisely a PR that is not waiting
 // on me right now. Signal 1 (an open review request) never goes through the
 // set at all, so a fresh request or re-request still matches the same cycle.
+// Signal 4 is the exception: a PR I just acted on is precisely one that may be
+// waiting on its author. So a review submitted through this server is added
+// to the set at once, and to sets searched while the index catches up
+// (NoteOpenInteraction).
 
 package git_tools
 
@@ -78,7 +82,9 @@ import (
 	"crs/forge"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/go-github/v74/github"
@@ -173,8 +179,94 @@ func SearchMyOpenInteractions(login string) InteractionSet {
 	}
 
 	slog.Info("Interaction prefilter refreshed", "login", login, "open_prs_interacted", len(set))
+	// The search index lags: a review submitted a moment ago may not be in
+	// what it just returned.
+	set = withInteractions(set, recentInteractionKeys(login)...)
 	GlobalCache.Set(cacheKey, set, interactionSetTTL)
 	return set
+}
+
+// recentInteractionTTL is how long a review or comment made through this
+// server is added to login's interaction set: well past the search index
+// catching up with it.
+const recentInteractionTTL = 30 * time.Minute
+
+// recentInteractions is, by lowercased login, the PRs (interactionKey) that
+// login reviewed or commented on through this server, and when.
+var recentInteractions struct {
+	sync.Mutex
+	byLogin map[string]map[string]time.Time
+}
+
+// NoteOpenInteraction records that login has just reviewed or commented on
+// owner/repo#number. Getting into the interaction set takes an action of the
+// login's, and the searches behind it can't see one that recent — so without
+// this the filters would go on skipping the PR's interaction state, taking
+// the review that put the ball in the author's court as never having
+// happened, until the set is searched again and the index has caught up.
+// The cached set has the PR added at once; a set searched afresh in the
+// next recentInteractionTTL gets it too.
+func NoteOpenInteraction(login, owner, repo string, number int) {
+	login = strings.ToLower(strings.TrimSpace(login))
+	if login == "" || owner == "" || repo == "" || number <= 0 {
+		return
+	}
+	key := interactionKey(owner, repo, number)
+	recentInteractions.Lock()
+	if recentInteractions.byLogin == nil {
+		recentInteractions.byLogin = map[string]map[string]time.Time{}
+	}
+	if recentInteractions.byLogin[login] == nil {
+		recentInteractions.byLogin[login] = map[string]time.Time{}
+	}
+	recentInteractions.byLogin[login][key] = time.Now()
+	recentInteractions.Unlock()
+
+	GlobalCache.Update(interactionSetCacheKey(login), func(value interface{}) interface{} {
+		set, _ := value.(InteractionSet)
+		return withInteractions(set, key)
+	})
+}
+
+// recentInteractionKeys returns the PRs noted for login within
+// recentInteractionTTL, forgetting older ones.
+func recentInteractionKeys(login string) []string {
+	login = strings.ToLower(login)
+	recentInteractions.Lock()
+	defer recentInteractions.Unlock()
+	noted := recentInteractions.byLogin[login]
+	keys := make([]string, 0, len(noted))
+	for key, at := range noted {
+		if time.Since(at) > recentInteractionTTL {
+			delete(noted, key)
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// withInteractions returns set with keys in it. The set may be shared by
+// filters reading it, so a set missing any is copied rather than written to;
+// a nil set (searches unavailable) stays nil, since it already fails open.
+func withInteractions(set InteractionSet, keys ...string) InteractionSet {
+	if set == nil {
+		return nil
+	}
+	var grown InteractionSet
+	for _, key := range keys {
+		if set[key] || grown[key] {
+			continue
+		}
+		if grown == nil {
+			grown = maps.Clone(set)
+		}
+		grown[key] = true
+	}
+	if grown == nil {
+		return set
+	}
+	return grown
 }
 
 func fetchInteractionSetFromGithub(login string) (InteractionSet, error) {

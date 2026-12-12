@@ -1076,6 +1076,28 @@ func (c *DataCache) Get(key string) (interface{}, bool) {
 	return entry.Value, true
 }
 
+// Delete drops key, so the next Get misses and the caller asks again.
+func (c *DataCache) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.store, key)
+}
+
+// Update replaces key's value with fn's answer, keeping when it expires, and
+// reports whether it did: a missing or expired entry is left alone. fn runs
+// under the cache's lock, so it must not touch the cache itself.
+func (c *DataCache) Update(key string, fn func(value interface{}) interface{}) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, found := c.store[key]
+	if !found || time.Now().After(entry.Expiration) {
+		return false
+	}
+	entry.Value = fn(entry.Value)
+	c.store[key] = entry
+	return true
+}
+
 var GlobalCache = NewDataCache()
 
 func GetCIStatus(owner string, repo string, branch string) CIStatusInfo {
@@ -1558,6 +1580,25 @@ func ciStatusForPR(pr *github.PullRequest) CIStatusInfo {
 	return forge.ForPR(pr).CIStatus(*pr.Base.Repo.Owner.Login, *pr.Head.Repo.Name, *pr.Head.Label)
 }
 
+// interactionStateCacheKey is where GetInteractionState memoizes a PR's
+// state, under the owner and repository as the filters pass them: as GitHub
+// spells them on the PR.
+func interactionStateCacheKey(owner, repo string, number int) string {
+	return fmt.Sprintf("interaction_state:%s/%s:%d", owner, repo, number)
+}
+
+// ForgetInteractionState drops the state GetInteractionState memoized for pr,
+// so the next filter to ask fetches it again. Called once something has
+// changed it — a review just submitted — since the memo would otherwise go on
+// answering from before for up to ten minutes.
+func ForgetInteractionState(pr *github.PullRequest) {
+	if pr == nil || pr.Number == nil {
+		return
+	}
+	repo := pr.GetBase().GetRepo()
+	GlobalCache.Delete(interactionStateCacheKey(repo.GetOwner().GetLogin(), repo.GetName(), pr.GetNumber()))
+}
+
 func GetInteractionState(owner, repo string, pr *github.PullRequest) InteractionState {
 	if pr == nil || pr.Number == nil {
 		return InteractionState{}
@@ -1571,7 +1612,7 @@ func GetInteractionState(owner, repo string, pr *github.PullRequest) Interaction
 		}
 	}
 
-	cacheKey := fmt.Sprintf("interaction_state:%s/%s:%d", owner, repo, *pr.Number)
+	cacheKey := interactionStateCacheKey(owner, repo, *pr.Number)
 	if val, found := GlobalCache.Get(cacheKey); found {
 		return val.(InteractionState)
 	}

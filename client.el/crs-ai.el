@@ -32,6 +32,8 @@
 (require 'markdown-mode)
 
 (declare-function crs--get-current-review-info "crs-review")
+(declare-function crs--review-buffer-name "crs-review")
+(declare-function crs-submit-review "crs-review-actions")
 (declare-function crs--diagram-open "crs-diagram")
 
 (defun crs--ai-true-p (value)
@@ -45,9 +47,13 @@
 (defun crs--ai-should-run-p (output)
   "Non-nil when opening OUTPUT's feature should start a run.
 That is when the feature has never run for the PR, or its result no longer
-describes it, and no run is already in flight."
+describes it, and no run is already in flight.  Never for auto-approve:
+the server decides it once its section's checks have landed at the PR's
+head, and a run asked for before then would decide on checks still
+running.  R in its report asks for one anyway."
   (and output
        (not (crs--ai-pending-p output))
+       (not (equal (cdr (assq 'feature output)) "auto-approve"))
        (or (equal (cdr (assq 'status output)) "not-run")
            (crs--ai-true-p (cdr (assq 'stale output))))))
 
@@ -315,6 +321,61 @@ already covers the PR."
          (crs--ai-run (crs--ai-feature-buffer owner repo number
                                               (crs--ai-choose-feature crs-ai-features))
                       force))))))
+
+(defconst crs--auto-approve-feature
+  '((id . "auto-approve") (name . "Auto-approve"))
+  "The server's auto-approve AI feature, as ListAIFeatures names it.")
+
+(defun crs--auto-approve-badge (owner repo number)
+  "The `auto_approve' badge OWNER/REPO #NUMBER's review buffer shows, or nil."
+  (let ((buffer (get-buffer (crs--review-buffer-name owner repo number))))
+    (when (buffer-live-p buffer)
+      (cdr (assq 'auto_approve (buffer-local-value 'crs--buffer-metadata buffer))))))
+
+(defun crs--auto-approve-pr ()
+  "The (owner repo number) an auto-approve command acts on.
+That is the PR of the current auto-approve report buffer, else of the
+current review buffer."
+  (if (and crs--ai-feature crs--ai-number)
+      (progn
+        (unless (equal (cdr (assq 'id crs--ai-feature)) (cdr (assq 'id crs--auto-approve-feature)))
+          (user-error "Not an auto-approve report"))
+        (list crs--ai-owner crs--ai-repo crs--ai-number))
+    (crs--get-current-review-info)))
+
+;;;###autoload (autoload 'crs-show-auto-approve "crs-client" nil t)
+(defun crs-show-auto-approve ()
+  "Show the auto-approve report for the current PR.
+It says whether the PR can be approved without a full review — yes,
+maybe or no — and what the decision read: each check its section
+names, the review-ease rating, how sure it was.  The server decides
+once the section's checks have run at the PR's head; press R in the
+report to decide again now, and a to approve the PR.  Nothing is
+approved on GitHub until you do."
+  (interactive)
+  (pcase-let ((`(,owner ,repo ,number) (crs--auto-approve-pr)))
+    (crs--ai-fetch (crs--ai-open owner repo number crs--auto-approve-feature) nil)))
+
+;;;###autoload (autoload 'crs-auto-approve-approve "crs-client" nil t)
+(defun crs-auto-approve-approve ()
+  "Approve the PR of the current auto-approve report or review buffer.
+Says what the auto-approve decision suggested and asks first: the
+approval goes to GitHub as your review, through `crs-submit-review'
+from the PR's review buffer, with its review feedback as the body."
+  (interactive)
+  (pcase-let* ((`(,owner ,repo ,number) (crs--auto-approve-pr))
+               (review (get-buffer (crs--review-buffer-name owner repo number)))
+               (badge (crs--auto-approve-badge owner repo number))
+               (label (cdr (assq 'label badge)))
+               (said (if (and (stringp label) (not (string-empty-p label)))
+                         (format "Auto-approve says: %s%s.  " label
+                                 (if (eq (cdr (assq 'stale badge)) t) " (for an older commit)" ""))
+                       "")))
+    (unless (buffer-live-p review)
+      (user-error "Open the review of %s/%s #%d to approve it" owner repo number))
+    (when (yes-or-no-p (format "%sApprove %s/%s #%d on GitHub? " said owner repo number))
+      (with-current-buffer review
+        (crs-submit-review "APPROVE")))))
 
 (defun crs-ai-refresh ()
   "Fetch the report in the current AI output buffer again."

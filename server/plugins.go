@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crs/config"
+	"crs/database"
 	"crs/subprocess"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,20 @@ import (
 )
 
 const pluginTimeout = 5 * time.Minute
+
+// lostPendingAfter is how old a "pending" plugin row has to be before its run
+// counts as lost: the plugin timeout, with a minute more to store the result.
+// A run that old was cut off with its process (a server restarted or killed
+// mid-run), and nothing else would ever replace its row. A variable so tests
+// can shorten it.
+var lostPendingAfter = pluginTimeout + time.Minute
+
+// pendingRunLost reports whether a stored row is a "pending" one whose run
+// can't still be going (see lostPendingAfter). Such a row settles nothing: the
+// plugin counts as not run at its SHA.
+func pendingRunLost(row database.PluginResultRow) bool {
+	return row.Status == "pending" && !row.UpdatedAt.IsZero() && time.Since(row.UpdatedAt) > lostPendingAfter
+}
 
 // maxAutomaticPluginProcs caps how many automatic plugin runs execute at once.
 // Automatic runs are fan-out work: opening the dashboard warms every visible
@@ -172,7 +187,11 @@ func sectionPlugins(owner, repo string, number int) map[string]bool {
 // deferred has had its automatic run by then, which the explicit one replaces.
 // Inputs come from the DB caches, the same ones a manual run reads; it blocks
 // while the plugins run, so callers run it in a goroutine.
+//
+// It then looks at the PR's auto-approve decision (checkAutoApprove), which a
+// PR joining a section that turns it on may already have everything for.
 func RunSectionPlugins(owner, repo string, number int) {
+	defer checkAutoApprove(owner, repo, number)
 	always := sectionPlugins(owner, repo, number)
 	if len(always) == 0 {
 		return
@@ -202,7 +221,7 @@ func RunSectionPlugins(owner, repo string, number int) {
 		commentsJSON = rawComments
 	}
 	sha, _, _ := db.GetPullRequestSHAs(number, repo)
-	metadataJSON, err := json.Marshal(details.Metadata)
+	metadataJSON, err := pluginMetadataJSON(details.Metadata)
 	if err != nil {
 		metadataJSON = []byte("{}")
 	}
@@ -210,24 +229,35 @@ func RunSectionPlugins(owner, repo string, number int) {
 	RunPluginsForce(owner, repo, number, sha, details.Diff, commentsJSON, string(metadataJSON), details.Metadata.HeadRef, false, due)
 }
 
+// pluginMetadataJSON is a PR's metadata as plugins (--headers) and AI
+// features (ai.Request.MetadataJSON) are shown it: without the auto-approve
+// verdict, which is the server's judgement of the PR rather than part of it. A
+// check shown the last verdict could lean toward it, and the next decision
+// reads that check.
+func pluginMetadataJSON(md PRMetadata) ([]byte, error) {
+	md.AutoApprove = nil
+	return json.Marshal(md)
+}
+
 // runSettled reports whether the stored result for a plugin settles an
 // unforced run of callType at sha, so that run isn't made: any result at sha
-// does - pending, success or error - apart from the "deferred" placeholder,
-// except that an automatic result doesn't settle a requested run. That is the
-// run a section that always runs the plugin makes in place of the automatic
-// one, which a PR new to the section has had by the time the section is
-// written. A result stored before call types were (an empty one) settles
-// either, as it did then. A failed read settles nothing: the plugin runs.
+// does - pending, success or error - apart from the "deferred" placeholder and
+// a pending row whose run was lost (pendingRunLost), except that an automatic
+// result doesn't settle a requested run. That is the run a section that
+// always runs the plugin makes in place of the automatic one, which a PR new
+// to the section has had by the time the section is written. A result stored
+// before call types were (an empty one) settles either, as it did then. A
+// failed read settles nothing: the plugin runs.
 func runSettled(owner, repo string, number int, plugin, sha string, callType PluginCallType) bool {
-	storedSHA, status, storedCallType, err := config.C().DB.GetPluginResultState(owner, repo, number, plugin)
+	row, ok, err := config.C().DB.GetPluginResultRow(owner, repo, number, plugin)
 	if err != nil {
 		slog.Error("Failed to get stored SHA for plugin", "plugin", plugin, "error", err)
 		return false
 	}
-	if storedSHA == "" || storedSHA != sha || status == "deferred" {
+	if !ok || row.SHA == "" || row.SHA != sha || row.Status == "deferred" || pendingRunLost(row) {
 		return false
 	}
-	return callType == PluginCallAutomatic || storedCallType != string(PluginCallAutomatic)
+	return callType == PluginCallAutomatic || row.CallType != string(PluginCallAutomatic)
 }
 
 // executePlugin runs a single plugin binary and stores its result. callType
@@ -336,5 +366,9 @@ func storePluginResult(owner, repo string, number int, plugin, result, status, s
 		return written, err
 	}
 	notifyPluginOutputChanged(owner, repo, number, plugin, status)
+	// A check landing may be the last one an auto-approve decision waits for.
+	if status != "pending" {
+		go checkAutoApprove(owner, repo, number)
+	}
 	return true, nil
 }

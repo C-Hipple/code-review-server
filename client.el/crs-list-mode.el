@@ -111,6 +111,27 @@ head commit failed.  Drawn reversed like :conflict:, in orange so
 the two can be told apart side by side."
   :group 'crs)
 
+(defface crs-list-auto-yes-face
+  '((t (:foreground "#fdf6e3" :background "#859900" :weight bold)))
+  "Face for the :auto_yes: tag in the PR list.
+The server tags a PR its auto-approve decision says can be approved
+directly.  A suggestion only: nothing is approved on GitHub."
+  :group 'crs)
+
+(defface crs-list-auto-maybe-face
+  '((t (:foreground "#b58900" :weight bold :box (:line-width -1))))
+  "Face for the :auto_maybe: tag in the PR list.
+The server tags a PR its auto-approve decision says deserves a
+once-over before approving."
+  :group 'crs)
+
+(defface crs-list-auto-no-face
+  '((t (:foreground "#dc322f" :weight bold :box (:line-width -1))))
+  "Face for the :auto_no: tag in the PR list.
+The server tags a PR its auto-approve decision says shouldn't be
+approved without a full review."
+  :group 'crs)
+
 (defvar crs-list--heading-regexp "^\\(\\*+\\) "
   "Regexp matching org-style heading lines by leading stars.")
 
@@ -140,7 +161,11 @@ the two can be told apart side by side."
     (":\\(hard\\):" 1 'crs-list-ease-hard-face t)
     ;; Merge conflicts and failing CI, refontified the same way.
     (":\\(conflict\\):" 1 'crs-list-conflict-face t)
-    (":\\(ci_failing\\):" 1 'crs-list-ci-failing-face t))
+    (":\\(ci_failing\\):" 1 'crs-list-ci-failing-face t)
+    ;; Auto-approve verdicts, likewise.
+    (":\\(auto_yes\\):" 1 'crs-list-auto-yes-face t)
+    (":\\(auto_maybe\\):" 1 'crs-list-auto-maybe-face t)
+    (":\\(auto_no\\):" 1 'crs-list-auto-no-face t))
   "Font-lock keywords for `crs-list-mode'.")
 
 (defun crs-list--heading-level ()

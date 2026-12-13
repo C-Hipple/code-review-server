@@ -103,6 +103,7 @@ Plugins and AI features:
 - A plugin is missing its `Name` or `Command`, two plugins share a `Name`, a plugin's `Provider` is not `gemini` or `openrouter`, or it names `openrouter` without a `Model`.
 - A workflow's `AlwaysRunPlugins` names a plugin that isn't configured.
 - Two workflows writing into the same section have different `RankPrompt`s (see [Ranking a Section](#ranking-a-section)).
+- A workflow's `AutoApprovePlugins` names a plugin that isn't configured (see [Auto-approving a Section](#auto-approving-a-section)).
 - See [AI Features](ai_features.md#enabling-a-feature) for what an `[AI]` table or an `[[AIFeatures]]` entry is rejected for.
 
 ## Workflows
@@ -121,6 +122,9 @@ Teams: list[str]
 DesktopNotifications: bool [optional]
 AlwaysRunPlugins: list[str] [optional]
 RankPrompt: str [optional]
+AutoApprove: bool [optional]
+AutoApprovePlugins: list[str] [optional]
+AutoApprovePrompt: str [optional]
 Forge: str [optional]
 ```
 
@@ -133,6 +137,8 @@ The `GithubUsername` can be set at the top level of the config file. If a workfl
 `AlwaysRunPlugins` names plugins to run on every PR in the workflow's section as though you had clicked Run on each (`--call-type explicit`): a deferred plugin (`OnlyOnDemand = true`) runs there anyway, and one that runs on its own gets an explicit run there instead of an automatic one — see [Always running a plugin in a section](plugins.md#always-running-a-plugin-in-a-section).
 
 `RankPrompt` ranks the workflow's section in the order you should review its PRs, guided by what you write — see [Ranking a Section](#ranking-a-section).
+
+`AutoApprove`, `AutoApprovePlugins` and `AutoApprovePrompt` have the workflow's section suggest whether each PR can be approved without a full review — see [Auto-approving a Section](#auto-approving-a-section).
 
 ### Workflow Types
 
@@ -168,6 +174,24 @@ A section is ranked again only when something it was asked about changed — a P
 The ranking uses the decisions API of the `[AI]` table's `DefaultProvider` when it has one, and Gemini's (`gemini-decision-1`, which needs `GEMINI_API_KEY`) otherwise — the `command` provider has none. Up to 200 PRs in a section are ranked.
 
 The ranking belongs to the section, so when several workflows write into one, give them the same `RankPrompt` or leave it out of all but one; two that differ are rejected by validation.
+
+### Auto-approving a Section
+
+Turn `AutoApprove` on for a workflow and every PR in its section gets a verdict from the [auto-approve](ai_features.md#auto-approve) AI feature: *yes — direct approve*, *maybe — give it a once-over*, or *no — don't approve*. It is a badge, never an approval: the server approves nothing on GitHub.
+
+```toml
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Dependency bumps"
+SectionTitle = "Deps"
+AutoApprove = true
+AutoApprovePlugins = ["security_check", "license_check"]
+AutoApprovePrompt = "Patch and minor bumps of well-known packages are fine; a new dependency is not."
+```
+
+The verdict is decided once every plugin in `AutoApprovePlugins` — the checks — has run at the PR's head (they run on every PR in the section, as `AlwaysRunPlugins` do), and once [review-ease](ai_features.md#review-ease) has rated it when that feature is on, which the decision leans on: a PR that is hard to review is rarely a candidate. A decisions model reads the checks' outputs, the rating, `AutoApprovePrompt` and the diff; a yes for a PR one of whose checks didn't run is lowered to maybe. It runs on the `[AI]` table's default provider unless an `[[AIFeatures]]` entry for `auto-approve` picks another — no entry is needed to switch it on. A push or a rerun check decides again.
+
+When several workflows writing into one section turn it on, their plugins and prompts are pooled.
 
 ### IncludeDiff
 

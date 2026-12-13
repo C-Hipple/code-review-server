@@ -31,6 +31,15 @@ export interface WorkflowEntry {
      * decisions model after each cycle; empty leaves the section unranked.
      */
     RankPrompt?: string;
+    /**
+     * Suggest whether each PR in the section can be approved without a full
+     * review (a badge; nothing is approved on GitHub), from the outputs of
+     * AutoApprovePlugins — which then run on every PR there — the review-ease
+     * rating and AutoApprovePrompt.
+     */
+    AutoApprove?: boolean;
+    AutoApprovePlugins?: string[] | null;
+    AutoApprovePrompt?: string;
 }
 
 export interface PluginEntry {
@@ -357,6 +366,37 @@ export function joinFilter(name: string, arg: string): string {
 }
 
 /**
+ * A workflow's auto-approve checks after `name` is ticked (`on`) or unticked.
+ * Ticked checks keep the order `offered` lists them in (the configured
+ * plugins'), so unticking and ticking one again saves the list it started as:
+ * the order is part of what a decision is keyed by, and a new order would
+ * decide every PR in the section again.
+ */
+export function toggleAutoApproveCheck(
+    selected: readonly string[],
+    offered: readonly string[],
+    name: string,
+    on: boolean
+): string[] {
+    if (!on) return selected.filter(n => n !== name);
+    return offered.filter(n => n === name || selected.includes(n));
+}
+
+/**
+ * The sections auto-approve runs in, each once: a workflow's AutoApprove
+ * switches it on, not its [[AIFeatures]] entry.
+ */
+export function autoApproveSections(workflows: readonly WorkflowEntry[]): string[] {
+    return [
+        ...new Set(
+            workflows
+                .filter(workflow => workflow.AutoApprove)
+                .map(workflow => workflow.SectionTitle?.trim() || '(untitled section)')
+        ),
+    ];
+}
+
+/**
  * Normalizes a draft into what actually gets validated and sent: trimmed
  * strings, no blank list entries, no stray spaces around a filter's argument.
  */
@@ -374,6 +414,8 @@ export function cleanDraft(draft: ConfigDraft): ConfigDraft {
             Repo: workflow.Repo?.trim(),
             JiraEpic: workflow.JiraEpic?.trim(),
             RankPrompt: workflow.RankPrompt?.trim(),
+            AutoApprovePrompt: workflow.AutoApprovePrompt?.trim(),
+            AutoApprovePlugins: cleanList(workflow.AutoApprovePlugins),
             Repos: cleanList(workflow.Repos),
             Teams: cleanList(workflow.Teams),
             Filters: cleanList(workflow.Filters).map(entry => {
@@ -528,6 +570,19 @@ export function validateDraft(
                 workflowError(index, 'JiraEpic', 'is required (the Jira epic key, e.g. BOARD-123)')
             );
         }
+
+        const pluginNames = new Set(draft.Plugins.map(p => p.Name));
+        (workflow.AutoApprovePlugins ?? []).forEach(plugin => {
+            if (!pluginNames.has(plugin)) {
+                problems.push(
+                    workflowError(
+                        index,
+                        'AutoApprovePlugins',
+                        `"${plugin}" is not the name of a configured plugin`
+                    )
+                );
+            }
+        });
 
         if (
             workflow.WorkflowType === 'SingleRepoSyncReviewRequestsWorkflow' &&

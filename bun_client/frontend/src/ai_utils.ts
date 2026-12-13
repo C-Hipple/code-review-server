@@ -23,6 +23,8 @@ import type { PluginBody, PRAnnotation } from './plugin_utils';
 
 export const COMMENTS_ADDRESSED = 'comments-addressed';
 export const CHANGE_DIAGRAM = 'change-diagram';
+/** auto-approve; auto_approve_utils.ts reads its report. */
+const AUTO_APPROVE_FEATURE = 'auto-approve';
 
 /** A registered feature, merged with how the server's config sets it up. */
 export interface AIFeatureInfo {
@@ -272,9 +274,13 @@ export function hasResult(output: AIFeatureOutput | null | undefined): boolean {
  * Whether opening a feature should start a run: it has never run for this
  * PR, or its result no longer describes it. The server answers a run for
  * unchanged inputs from its cache, so this never costs a needless model call.
+ *
+ * Auto-approve never does: the server decides it once its section's checks
+ * have landed at the PR's head, and a run asked for before then would decide
+ * on checks still running. Its report's Re-run asks for one anyway.
  */
 export function shouldRunOnOpen(output: AIFeatureOutput | null | undefined): boolean {
-    if (!output || isPending(output)) return false;
+    if (!output || isPending(output) || output.feature === AUTO_APPROVE_FEATURE) return false;
     return output.status === 'not-run' || output.stale;
 }
 

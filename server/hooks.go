@@ -6,7 +6,6 @@ import (
 	"crs/config"
 	"crs/forge"
 	"crs/subprocess"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -69,8 +68,12 @@ func requestAppliedAIFeatures(owner, repo string, number int) {
 }
 
 // aiJob is a runner job for one AI feature on a PR, keyed by the PR's inputs as
-// the DB caches have them right now.
+// the DB caches have them right now. auto-approve reads its own inputs (see
+// autoApproveJob).
 func aiJob(owner, repo string, number int, feature string, trigger ai.Trigger) ai.Job {
+	if feature == ai.AutoApproveID {
+		return autoApproveJob(owner, repo, number, trigger)
+	}
 	sha, digest := currentAIInputs(repo, number)
 	return ai.Job{
 		Owner:   owner,
@@ -111,7 +114,7 @@ func buildAIRequest(owner, repo string, number int) (ai.Request, error) {
 	}
 	sha, digest := currentAIInputs(repo, number)
 	rawComments, _ := config.C().DB.GetPRComments(number, repo)
-	metadataJSON, err := json.Marshal(details.Metadata)
+	metadataJSON, err := pluginMetadataJSON(details.Metadata)
 	if err != nil {
 		metadataJSON = []byte("{}")
 	}

@@ -41,8 +41,9 @@ func RunServer() {
 	// Replies and notifications share stdout; out keeps their lines whole.
 	out := &syncWriter{w: os.Stdout}
 	notifier = newNotifier(out)
-	// A subscribed client hears each AI run start and land.
-	aiRunner.OnChange = notifyAIOutputChanged
+	// A subscribed client hears each AI run start and land, and auto-approve
+	// follows the runs it waits on.
+	aiRunner.OnChange = onAIOutputChanged
 	// And each step of a review chat.
 	chatManager.OnChange = notifyChatChanged
 	stopChatAgentsOnSignal()
@@ -332,6 +333,10 @@ func dispatchPostUpdateHooks(owner, repo string, number int, details *PRDetails)
 	// moving the head. Only a commit pair not stored yet costs a request.
 	go warmFilteredDiffs(owner, repo, number)
 
+	// And the auto-approve decision, should its checks have all landed while
+	// nothing was watching: a stored result that covers them ends it there.
+	go checkAutoApprove(owner, repo, number)
+
 	_, sha, err := config.C().DB.GetPullRequest(number, repo)
 	if err != nil {
 		slog.Warn("Error reading cached PR SHA for hook dispatch", "repo", repo, "pr", number, "error", err)
@@ -349,7 +354,7 @@ func dispatchPostUpdateHooks(owner, repo string, number int, details *PRDetails)
 		commentsJSON = rawComments
 	}
 
-	metadataJSON, err := json.Marshal(details.Metadata)
+	metadataJSON, err := pluginMetadataJSON(details.Metadata)
 	if err != nil {
 		slog.Warn("Error marshaling PR metadata for hook dispatch", "repo", repo, "pr", number, "error", err)
 		metadataJSON = []byte("{}")
@@ -1103,6 +1108,9 @@ func aiFeatureOutput(owner, repo string, number int, f ai.Feature) (AIFeatureOut
 	}
 	sha, digest := currentAIInputs(repo, number)
 	out.CurrentSHA, out.CurrentDigest = sha, ai.KeyDigest(f, digest)
+	if f.ID() == ai.AutoApproveID {
+		out.CurrentDigest = autoApproveDigest(owner, repo, number)
+	}
 
 	stored, ok, err := config.C().DB.GetAIResult(owner, repo, number, f.ID())
 	if err != nil {
@@ -1386,6 +1394,8 @@ func normalizeWorkflows(wfs *[]config.RawWorkflow) *[]config.RawWorkflow {
 		wf.Teams = trimList(wf.Teams)
 		wf.AlwaysRunPlugins = trimList(wf.AlwaysRunPlugins)
 		wf.RankPrompt = strings.TrimSpace(wf.RankPrompt)
+		wf.AutoApprovePlugins = trimList(wf.AutoApprovePlugins)
+		wf.AutoApprovePrompt = strings.TrimSpace(wf.AutoApprovePrompt)
 		cleaned = append(cleaned, wf)
 	}
 	return &cleaned
@@ -1920,7 +1930,7 @@ func (h *RPCHandler) RerunPlugins(args *RerunPluginsArgs, reply *RerunPluginsRep
 
 		_, sha, _ := config.C().DB.GetPullRequest(args.Number, args.Repo)
 
-		metadataJSON, _ := json.Marshal(details.Metadata)
+		metadataJSON, _ := pluginMetadataJSON(details.Metadata)
 		RunPluginsForce(args.Owner, args.Repo, args.Number, sha, details.Diff, commentsJSON, string(metadataJSON), details.Metadata.HeadRef, true, args.Plugins)
 	}()
 

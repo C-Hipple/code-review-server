@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { getConfig, updateConfig } from '../api';
+import { AUTO_APPROVE } from '../auto_approve_utils';
 import {
+    autoApproveSections,
     cleanDraft,
     draftFromConfig,
     emptyPlugin,
@@ -14,6 +16,7 @@ import {
     seedAIFeature,
     splitFilter,
     splitList,
+    toggleAutoApproveCheck,
     validateDraft,
     AI_DEFAULT_PROVIDER_OPTIONS,
     AI_FEATURE_PROVIDER_OPTIONS,
@@ -329,6 +332,7 @@ export default function ConfigManager() {
     }
 
     const globalProblems = showProblems ? grouped.global : [];
+    const sectionsWithAutoApprove = autoApproveSections(draft.Workflows);
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.xl }}>
@@ -435,6 +439,7 @@ export default function ConfigManager() {
                         workflow={workflow}
                         workflowTypes={workflowTypes}
                         filters={filters}
+                        pluginNames={draft.Plugins.map(p => p.Name.trim()).filter(Boolean)}
                         expanded={expanded === index}
                         problems={showProblems ? (grouped.workflows.get(index) ?? []) : []}
                         onToggle={() => setExpanded(expanded === index ? null : index)}
@@ -507,6 +512,9 @@ export default function ConfigManager() {
                         <AIFeatureCard
                             key={info.id}
                             info={info}
+                            sections={
+                                info.id === AUTO_APPROVE ? sectionsWithAutoApprove : undefined
+                            }
                             entry={index >= 0 ? draft.AIFeatures[index] : undefined}
                             defaults={draft.AI}
                             expanded={expandedAI === info.id}
@@ -529,6 +537,9 @@ export default function ConfigManager() {
                         <AIFeatureCard
                             key={key}
                             entry={entry}
+                            sections={
+                                entry.ID === AUTO_APPROVE ? sectionsWithAutoApprove : undefined
+                            }
                             unknown={aiFeatureTypes.length > 0}
                             defaults={draft.AI}
                             expanded={expandedAI === key}
@@ -591,6 +602,7 @@ function WorkflowCard({
     workflow,
     workflowTypes,
     filters,
+    pluginNames,
     expanded,
     problems,
     onToggle,
@@ -603,6 +615,8 @@ function WorkflowCard({
     workflow: WorkflowEntry;
     workflowTypes: WorkflowTypeInfo[];
     filters: FilterInfo[];
+    /** The configured plugins, for the auto-approve checks. */
+    pluginNames: string[];
     expanded: boolean;
     problems: ConfigValidationError[];
     onToggle: () => void;
@@ -765,6 +779,14 @@ function WorkflowCard({
                 />
             )}
 
+            {shows('AutoApprove') && (
+                <AutoApproveEditor
+                    workflow={workflow}
+                    pluginNames={pluginNames}
+                    onChange={onChange}
+                />
+            )}
+
             {shows('IncludeDiff') && (
                 <Checkbox
                     label="Include the full diff in the section body"
@@ -775,6 +797,71 @@ function WorkflowCard({
 
             <ProblemList problems={problems} />
         </ListCard>
+    );
+}
+
+/**
+ * A workflow's auto-approve settings: whether its section gets an auto-approve
+ * verdict on each PR, the plugins (checks) the decision reads, and anything
+ * else it should weigh.
+ */
+function AutoApproveEditor({
+    workflow,
+    pluginNames,
+    onChange,
+}: {
+    workflow: WorkflowEntry;
+    pluginNames: string[];
+    onChange: (change: Partial<WorkflowEntry>) => void;
+}) {
+    const selected = workflow.AutoApprovePlugins ?? [];
+    // A check named here whose plugin is gone stays listed, so it can be
+    // unticked.
+    const offered = [...pluginNames, ...selected.filter(name => !pluginNames.includes(name))];
+    const toggle = (name: string, on: boolean) =>
+        onChange({ AutoApprovePlugins: toggleAutoApproveCheck(selected, offered, name, on) });
+
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.sm }}>
+            <Checkbox
+                label="Auto-approve: suggest whether each PR in the section can be approved without a full review (a badge; nothing is approved on GitHub)"
+                checked={!!workflow.AutoApprove}
+                onChange={value => onChange({ AutoApprove: value })}
+            />
+            {workflow.AutoApprove && (
+                <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.xs }}>
+                        <FieldLabel>
+                            Checks the decision reads (each runs on every PR in the section)
+                        </FieldLabel>
+                        {offered.length === 0 ? (
+                            <em style={{ fontSize: fontSize.sm, color: colors.textSecondary }}>
+                                No plugins are configured; the decision reads the diff, the
+                                review-ease rating and the prompt alone.
+                            </em>
+                        ) : (
+                            <div style={{ display: 'flex', gap: spacing.lg, flexWrap: 'wrap' }}>
+                                {offered.map(name => (
+                                    <Checkbox
+                                        key={name}
+                                        label={name}
+                                        checked={selected.includes(name)}
+                                        onChange={value => toggle(name, value)}
+                                    />
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                    <TextArea
+                        label="Auto-approve prompt (anything else the decision should weigh)"
+                        rows={3}
+                        value={workflow.AutoApprovePrompt ?? ''}
+                        onChange={e => onChange({ AutoApprovePrompt: e.target.value })}
+                        placeholder="Dependency bumps and docs changes are fine; anything touching auth or billing is not."
+                    />
+                </>
+            )}
+        </div>
     );
 }
 
@@ -985,6 +1072,7 @@ function AIDefaultsEditor({
 function AIFeatureCard({
     info,
     entry,
+    sections,
     unknown = false,
     defaults,
     expanded,
@@ -995,6 +1083,12 @@ function AIFeatureCard({
 }: {
     info?: AIFeatureTypeInfo;
     entry?: AIFeatureEntry;
+    /**
+     * For a feature the workflows switch on rather than an entry
+     * (auto-approve): the sections that turn it on. The entry then only picks
+     * how it runs, so the card offers no Enabled or Automatic toggle.
+     */
+    sections?: string[];
     /** The entry names a feature this server doesn't have. */
     unknown?: boolean;
     defaults: Required<AISettings>;
@@ -1008,14 +1102,15 @@ function AIFeatureCard({
     // What the server goes by: the config's own entry, else the one a legacy
     // root-level key stands for.
     const effective = entry ?? info?.legacy;
-    const enabled = !!effective?.Enabled;
+    const bySections = sections !== undefined;
+    const enabled = bySections ? sections.length > 0 : !!effective?.Enabled;
     const choice = resolveAIProvider(defaults, effective ?? { ID: info?.id ?? '' });
     const modes = info?.modes ?? [];
     const id = info?.id ?? entry?.ID ?? '';
 
     const summary = enabled
         ? [
-              effective?.Automatic ? 'automatic' : 'on request',
+              bySections ? 'per section' : effective?.Automatic ? 'automatic' : 'on request',
               effective?.Mode?.trim() || (modes.length > 1 ? modes[0] : ''),
               `runs on ${describeProvider(choice)}`,
           ]
@@ -1031,9 +1126,15 @@ function AIFeatureCard({
                         type="checkbox"
                         aria-label={`Enable ${info?.name ?? id}`}
                         checked={enabled}
+                        disabled={bySections}
+                        title={
+                            bySections
+                                ? "Switched on by the workflows' Auto-approve setting"
+                                : undefined
+                        }
                         onClick={e => e.stopPropagation()}
                         onChange={e => onChange({ Enabled: e.target.checked })}
-                        style={{ cursor: 'pointer' }}
+                        style={{ cursor: bySections ? 'default' : 'pointer' }}
                     />
                     <span>{info?.name ?? (id || <em>Entry without an ID</em>)}</span>
                     {info?.applied && (
@@ -1075,19 +1176,34 @@ function AIFeatureCard({
                 </Hint>
             )}
 
-            <div style={{ display: 'flex', gap: spacing.lg, flexWrap: 'wrap' }}>
-                <Checkbox
-                    label="Enabled"
-                    checked={enabled}
-                    onChange={value => onChange({ Enabled: value })}
-                />
-                <Checkbox
-                    label="Run automatically when a PR is fetched or updated"
-                    checked={!!effective?.Automatic}
-                    disabled={!enabled}
-                    onChange={value => onChange({ Automatic: value })}
-                />
-            </div>
+            {bySections ? (
+                <Hint>
+                    {sections.length > 0 ? (
+                        <>
+                            On for the PRs in {sections.join(', ')}, the sections whose workflows
+                            turn Auto-approve on, and nowhere else unasked.
+                        </>
+                    ) : (
+                        <>Off: no workflow turns Auto-approve on for its section.</>
+                    )}{' '}
+                    A workflow&apos;s Auto-approve setting switches it on; the settings here only
+                    pick how it runs.
+                </Hint>
+            ) : (
+                <div style={{ display: 'flex', gap: spacing.lg, flexWrap: 'wrap' }}>
+                    <Checkbox
+                        label="Enabled"
+                        checked={enabled}
+                        onChange={value => onChange({ Enabled: value })}
+                    />
+                    <Checkbox
+                        label="Run automatically when a PR is fetched or updated"
+                        checked={!!effective?.Automatic}
+                        disabled={!enabled}
+                        onChange={value => onChange({ Automatic: value })}
+                    />
+                </div>
+            )}
 
             {(modes.length > 1 || effective?.Mode) && (
                 <Select

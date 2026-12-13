@@ -806,6 +806,73 @@ func (db *DB) GetPluginResults(owner, repo string, prNumber int) (map[string]Plu
 	return results, nil
 }
 
+// PluginResultRow is a stored plugin result with what it was computed for.
+type PluginResultRow struct {
+	Result string
+	Status string
+	// SHA is the head SHA the result is for, and CallType the call type of
+	// the run that wrote it (empty for a row written before call types were).
+	SHA      string
+	CallType string
+	// UpdatedAt is when the row was written: for a "pending" row, when its
+	// run started. Zero when unknown.
+	UpdatedAt time.Time
+}
+
+const pluginResultRowColumns = `COALESCE(result, ''), COALESCE(status, ''), COALESCE(sha, ''), COALESCE(call_type, ''), updated_at`
+
+func scanPluginResultRow(s interface{ Scan(...any) error }, dest ...any) (PluginResultRow, error) {
+	var row PluginResultRow
+	var updatedAt sql.NullString
+	if err := s.Scan(append(dest, &row.Result, &row.Status, &row.SHA, &row.CallType, &updatedAt)...); err != nil {
+		return PluginResultRow{}, err
+	}
+	row.UpdatedAt = parseSQLiteTime(updatedAt.String)
+	return row, nil
+}
+
+// GetPluginResultRows returns every plugin's stored result for a PR, keyed by
+// plugin name, with the head SHA and call type of each.
+func (db *DB) GetPluginResultRows(owner, repo string, prNumber int) (map[string]PluginResultRow, error) {
+	rows, err := db.conn.Query(
+		`SELECT plugin_name, `+pluginResultRowColumns+`
+		 FROM PluginResults WHERE owner = ? AND repo = ? AND pr_number = ?`,
+		owner, repo, prNumber,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	results := make(map[string]PluginResultRow)
+	for rows.Next() {
+		var name string
+		row, err := scanPluginResultRow(rows, &name)
+		if err != nil {
+			return nil, err
+		}
+		results[name] = row
+	}
+	return results, rows.Err()
+}
+
+// GetPluginResultRow returns one plugin's stored result for a PR. ok is false
+// when there is none.
+func (db *DB) GetPluginResultRow(owner, repo string, prNumber int, pluginName string) (row PluginResultRow, ok bool, err error) {
+	row, err = scanPluginResultRow(db.conn.QueryRow(
+		`SELECT `+pluginResultRowColumns+`
+		 FROM PluginResults WHERE owner = ? AND repo = ? AND pr_number = ? AND plugin_name = ?`,
+		owner, repo, prNumber, pluginName,
+	))
+	if err == sql.ErrNoRows {
+		return PluginResultRow{}, false, nil
+	}
+	if err != nil {
+		return PluginResultRow{}, false, err
+	}
+	return row, true, nil
+}
+
 // GetPluginResultState retrieves the SHA a plugin's stored result is for, its
 // status and the call type of the run that wrote it, all empty when there is
 // none. A row written before call types were stored has an empty call type.

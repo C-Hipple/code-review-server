@@ -74,6 +74,7 @@
   "D" #'crs-run-on-demand-plugin
   "R" #'crs-rerun-plugin
   "C" #'crs-get-ai-output
+  "S" #'crs-show-auto-approve
   "M" #'crs-show-change-diagram
   "t" #'crs-chat
   "H" #'crs-toggle-comments
@@ -121,6 +122,7 @@
 (define-keymap :keymap crs-ai-output-mode-map
   "r" #'crs-ai-refresh
   "R" #'crs-ai-rerun
+  "a" #'crs-auto-approve-approve
   "q" #'crs-quit-ai-output)
 
 (define-keymap :keymap crs-diagram-view-mode-map
@@ -218,11 +220,13 @@
     "rr" #'crs-request-changes-review
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
+    "rv" #'crs-show-auto-approve
     "p" #'crs-get-plugin-output
     "P" #'crs-get-single-plugin-output
     "D" #'crs-run-on-demand-plugin
     "R" #'crs-rerun-plugin
     "C" #'crs-get-ai-output
+    "S" #'crs-show-auto-approve
     "M" #'crs-show-change-diagram
     "t" #'crs-chat
     "H" #'crs-toggle-comments
@@ -252,11 +256,13 @@
     "rr" #'crs-request-changes-review
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
+    "rv" #'crs-show-auto-approve
     "p" #'crs-get-plugin-output
     "P" #'crs-get-single-plugin-output
     "D" #'crs-run-on-demand-plugin
     "R" #'crs-rerun-plugin
     "C" #'crs-get-ai-output
+    "S" #'crs-show-auto-approve
     "M" #'crs-show-change-diagram
     "t" #'crs-chat
     "H" #'crs-toggle-comments
@@ -312,6 +318,7 @@
   (evil-define-key 'normal crs-ai-output-mode-map
     "r" #'crs-ai-refresh
     "R" #'crs-ai-rerun
+    "a" #'crs-auto-approve-approve
     "q" #'crs-quit-ai-output)
   ;; crs-diagram-view-mode: a minor mode, since the diagram buffer's major
   ;; mode is mermaid-mode.  `i' on the image is the image's own prefix

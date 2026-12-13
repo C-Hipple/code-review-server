@@ -130,6 +130,15 @@ func TestValidate(t *testing.T) {
 			wantMessage: "[[Plugins]]",
 		},
 		{
+			name: "an auto-approve check that isn't configured",
+			mutate: func(c *Config) {
+				c.RawWorkflows[0].AutoApprove = true
+				c.RawWorkflows[0].AutoApprovePlugins = []string{"Security"}
+			},
+			wantField:   "AutoApprovePlugins",
+			wantMessage: "[[Plugins]]",
+		},
+		{
 			name: "two ways to rank one section",
 			mutate: func(c *Config) {
 				c.RawWorkflows[0].RankPrompt = "Releases first."

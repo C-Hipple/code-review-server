@@ -96,6 +96,7 @@ func Validate(cfg *Config) []ValidationError {
 			problems = append(problems, workflowError(i, "SectionTitle", "is required"))
 		}
 		problems = append(problems, validateAlwaysRunPlugins(cfg, i, wf)...)
+		problems = append(problems, validateAutoApprovePlugins(cfg, i, wf)...)
 	}
 	problems = append(problems, validateRankPrompts(cfg)...)
 
@@ -352,6 +353,22 @@ func validateAlwaysRunPlugins(cfg *Config, index int, wf RawWorkflow) []Validati
 	return problems
 }
 
+// validateAutoApprovePlugins checks that each plugin a workflow's
+// auto-approve decision reads is configured: a name with no [[Plugins]] entry
+// is a check that never runs, which the decision could only count against the
+// PR. Checked whether or not AutoApprove is on, so switching it on later finds
+// them valid.
+func validateAutoApprovePlugins(cfg *Config, index int, wf RawWorkflow) []ValidationError {
+	var problems []ValidationError
+	for _, name := range wf.AutoApprovePlugins {
+		if !slices.ContainsFunc(cfg.Plugins, func(p Plugin) bool { return p.Name == name }) {
+			problems = append(problems, workflowError(index, "AutoApprovePlugins",
+				"%q is not the Name of a [[Plugins]] entry", name))
+		}
+	}
+	return problems
+}
+
 // validateRankPrompts checks that the workflows writing into one section
 // don't ask for it to be ranked two ways: the ranking belongs to the section,
 // so their RankPrompts must agree (or all but one be left out).
@@ -424,8 +441,9 @@ func validateAI(cfg *Config) []ValidationError {
 			}
 		}
 		// Only an enabled feature ever builds its provider, so a disabled entry
-		// left half-configured is not worth blocking a save over.
-		if f.Enabled {
+		// left half-configured is not worth blocking a save over. (The sections
+		// switch auto-approve on, whatever its entry says.)
+		if entry, _ := cfg.AIFeatureSettings(f.ID); entry.Enabled {
 			choice := cfg.AIProviderFor(f)
 			if choice.Provider == AIProviderCommand && choice.Command == "" {
 				problems = append(problems, rootError(field("Command"),

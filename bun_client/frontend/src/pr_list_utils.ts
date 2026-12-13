@@ -8,6 +8,7 @@
  * derivations can be unit tested without rendering.
  */
 
+import type { AutoApproveBadge } from './auto_approve_utils';
 import { mapReviewEase, REVIEW_EASE_LEVELS, type ReviewEaseLevel } from './design/styles/utils';
 import { teamSearchTerms, type RequiredTeam } from './team_utils';
 
@@ -25,6 +26,8 @@ export interface ReviewItem {
     url: string;
     /** LLM review-ease rating: "easy", "medium", "hard", or "". */
     review_ease?: string;
+    /** The auto-approve verdict, when the item's section turns that on. */
+    auto_approve?: AutoApproveBadge | null;
     /** RFC3339 time the item was first recorded by a workflow. */
     created_at?: string;
     /**

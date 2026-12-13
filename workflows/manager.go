@@ -91,14 +91,19 @@ func SetSectionPluginsHook(fn func(owner, repo string, number int)) {
 }
 
 // runSectionPlugins fires the section-plugins hook for an item just written,
-// when its section always runs some plugins. Every cycle rewrites the
-// items of open PRs, so a PR that joined such a section, or whose section
-// gained one, gets its run within a cycle. The hook gets its own goroutine:
-// applyChange runs on the cycle's change listener and on the webhook worker,
-// and neither may wait on a plugin.
+// when its section always runs some plugins or turns auto-approve on (whose
+// decision follows its checks). Every cycle rewrites the items of open PRs,
+// so a PR that joined such a section, or whose section gained one, gets its
+// run within a cycle. The hook gets its own goroutine: applyChange runs on
+// the cycle's change listener and on the webhook worker, and neither may wait
+// on a plugin.
 func runSectionPlugins(change *FileChanges) {
 	hook := sectionPluginsHook.Load()
-	if hook == nil || len(config.C().SectionPlugins()[change.SectionName]) == 0 {
+	if hook == nil {
+		return
+	}
+	cfg := config.C()
+	if _, autoApprove := cfg.SectionAutoApprove()[change.SectionName]; !autoApprove && len(cfg.SectionPlugins()[change.SectionName]) == 0 {
 		return
 	}
 	owner, repo, number, ok := parsePRIdentifier(change.Identifier)

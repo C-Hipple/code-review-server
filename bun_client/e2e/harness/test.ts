@@ -75,6 +75,11 @@ class Backend {
         return this.rpc('E2E.SetReviewEase', { enabled });
     }
 
+    /** Turn auto-approve on or off, as a workflow's AutoApprove does for its section. */
+    setAutoApprove(enabled: boolean) {
+        return this.rpc('E2E.SetAutoApprove', { enabled });
+    }
+
     /**
      * Hold background runs (plugin re-runs, AI runs) short of landing, or,
      * with `false`, land every run held.

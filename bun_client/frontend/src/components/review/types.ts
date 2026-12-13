@@ -1,3 +1,4 @@
+import type { AutoApproveBadge } from '../../auto_approve_utils';
 import { colors } from '../../design';
 import type { PRAnnotation } from '../../plugin_utils';
 
@@ -107,6 +108,8 @@ export interface PRMetadata {
     merged_at?: string;
     closed_at?: string;
     merged_by?: string;
+    // The auto-approve verdict, when a section holding the PR turns that on.
+    auto_approve?: AutoApproveBadge | null;
 }
 
 // One of the PR's commits, oldest first as GitHub lists them. `author` is the

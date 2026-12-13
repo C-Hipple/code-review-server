@@ -256,6 +256,9 @@ type ReviewItem struct {
 	// RankScore is the expected review-priority level behind Rank, from 0
 	// (can wait) to 4 (review first). Absent with Rank.
 	RankScore *float64 `json:"rank_score,omitempty"`
+	// AutoApprove is the auto-approve verdict on the PR, when its section
+	// turns auto-approve on (a workflow's AutoApprove); absent otherwise.
+	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
 }
 
 // GetAllReviewItems returns structured review items from all sections
@@ -329,6 +332,7 @@ func (r *OrgRenderer) parseItemToReviewItem(item *database.Item, sectionName str
 	}
 
 	reviewItem.ReviewEase = reviewEase(reviewItem.Owner, reviewItem.Repo, reviewItem.Number)
+	reviewItem.AutoApprove = autoApproveBadge(reviewItem.Owner, reviewItem.Repo, reviewItem.Number, []string{sectionName})
 
 	if reviewItem.Repo != "" && reviewItem.Number > 0 {
 		reviewItem.RequiredTeams = r.requiredTeams(reviewItem.Number, reviewItem.Repo)
@@ -520,6 +524,12 @@ func (r *OrgRenderer) buildItemLines(e sectionEntry, indentLevel int, opts Rende
 		tags = append(tags, tag)
 	}
 
+	// And the auto-approve verdict, in a section that turns it on (the row
+	// carries none otherwise).
+	if tag := autoApproveOrgTag(review.AutoApprove); tag != "" {
+		tags = append(tags, tag)
+	}
+
 	// Build the title line
 	indentStars := strings.Repeat("*", indentLevel)
 	titleLine := fmt.Sprintf("%s %s %s", indentStars, item.Status, item.Title)
@@ -696,10 +706,14 @@ type PRMetadata struct {
 	// ReviewEase is the review-ease AI feature's rating of how easy the PR is
 	// to review ("easy", "medium", or "hard"). Empty unless the feature is
 	// enabled and has rated the PR.
-	ReviewEase   string `json:"review_ease"`
-	ChangedFiles int    `json:"changed_files"`
-	Additions    int    `json:"additions"`
-	Deletions    int    `json:"deletions"`
+	ReviewEase string `json:"review_ease"`
+	// AutoApprove is the auto-approve verdict on the PR, when a section
+	// holding it turns auto-approve on; absent otherwise. Read fresh on every
+	// request, never from the metadata cache.
+	AutoApprove  *AutoApproveBadge `json:"auto_approve,omitempty"`
+	ChangedFiles int               `json:"changed_files"`
+	Additions    int               `json:"additions"`
+	Deletions    int               `json:"deletions"`
 	// When the PR was opened, merged and closed (RFC 3339), and who merged
 	// it, for the start and end of the clients' timelines. Empty when GitHub
 	// gave none — a PR still open, or metadata cached before they were kept.
@@ -1389,6 +1403,8 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 
 	// The review-ease rating, when the feature is enabled and has one
 	metadata.ReviewEase = reviewEase(owner, repo, number)
+	// And the auto-approve verdict, when a section holding it turns that on
+	metadata.AutoApprove = prAutoApproveBadge(owner, repo, number)
 
 	// 3. Fetch Diff (with caching)
 	var diff string

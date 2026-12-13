@@ -30,6 +30,7 @@ func init() {
 	DefaultRegistry.MustRegister(ChangeDiagram{})
 	DefaultRegistry.MustRegister(FileOrdering{})
 	DefaultRegistry.MustRegister(ReviewEase{})
+	DefaultRegistry.MustRegister(AutoApprove{})
 }
 
 // Register adds a feature. IDs must be unique and non-empty.

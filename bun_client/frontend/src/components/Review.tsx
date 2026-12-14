@@ -304,6 +304,25 @@ export default function Review({
         };
         // Re-run once the diff renders (or changes) so the file row is measured.
     }, [diff]);
+
+    // Whether the sticky toolbar is still below the bottom of the window, as
+    // it is on opening a PR with a long description or Conversation. Its
+    // actions are then also shown down the overview's sidebar, so they are
+    // at hand without scrolling; once the toolbar comes into view (and then
+    // sticks), the sidebar's copy goes.
+    const [toolbarBelowFold, setToolbarBelowFold] = useState(false);
+    const hasToolbar = !(loading && !content);
+    useEffect(() => {
+        const el = toolbarRef.current;
+        if (!el || typeof IntersectionObserver === 'undefined') return;
+        const io = new IntersectionObserver(([entry]) => {
+            setToolbarBelowFold(
+                !entry.isIntersecting && entry.boundingClientRect.top >= window.innerHeight
+            );
+        });
+        io.observe(el);
+        return () => io.disconnect();
+    }, [hasToolbar]);
     // Inline review feedback drafting is hidden behind a toggle; the body is also
     // editable in the Submit Review modal.
     const [feedbackCollapsed, setFeedbackCollapsed] = useState(true);
@@ -1508,6 +1527,154 @@ export default function Review({
     );
     const trayCounts = useMemo(() => countTrayThreads(trayGroups), [trayGroups]);
 
+    // The toolbar's actions, drawn in the sticky toolbar above the diff and,
+    // while that toolbar is still below the fold (a long description or
+    // Conversation), down the overview's sidebar too.
+    const toolbarActions = (
+        <>
+            <Button onClick={handleSync} loading={loading}>
+                {loading ? 'Syncing...' : '↻ Sync'}
+            </Button>
+            <Button
+                onClick={() => {
+                    if (collapsedFiles.size > 0) {
+                        expandAllFiles();
+                    } else {
+                        collapseAllFiles();
+                    }
+                }}
+                variant="secondary"
+                size="sm"
+                disabled={loading}
+            >
+                {collapsedFiles.size > 0 ? '▼ Expand All' : '◀ Collapse All'}
+            </Button>
+            <Button
+                onClick={() => setWrapLines(w => !w)}
+                variant={wrapLines ? 'primary' : 'secondary'}
+                size="sm"
+                disabled={loading}
+                title={wrapLines ? 'Wrapping long lines' : 'Long lines scroll horizontally'}
+            >
+                ↩ Wrap
+            </Button>
+            {diffFilters.length > 0 && (
+                <Select
+                    aria-label="Diff range"
+                    title={
+                        diffFilters.find(f => f.id === diffFilter)?.description ??
+                        "The PR's whole diff"
+                    }
+                    value={diffFilter}
+                    disabled={loading || filterLoading}
+                    onChange={e => selectDiffFilter(e.target.value)}
+                    options={[
+                        { value: '', label: 'Full diff' },
+                        ...diffFilters.map(f => ({ value: f.id, label: f.name })),
+                    ]}
+                    style={{ minWidth: 0, fontSize: '13px' }}
+                />
+            )}
+            <Button
+                onClick={() => setTrayOpen(open => !open)}
+                variant={trayOpen ? 'primary' : 'secondary'}
+                aria-pressed={trayOpen}
+                title={
+                    trayOpen
+                        ? 'Close the comment tray'
+                        : 'Every comment on this PR, beside the diff'
+                }
+            >
+                💬 Comments
+                {trayCounts.all > 0 &&
+                    (trayCounts.open > 0 ? ` (${trayCounts.open} open)` : ` (${trayCounts.all})`)}
+            </Button>
+            <Button
+                onClick={() => {
+                    setFilename('');
+                    setPosition('');
+                    setShowCommentModal(true);
+                }}
+                disabled={loading}
+            >
+                + Comment
+            </Button>
+            <Button
+                onClick={() => openSubmitModal()}
+                style={{ background: 'var(--success)' }}
+                disabled={loading}
+                loading={isSubmittingReview}
+            >
+                {isSubmittingReview ? 'Submitting Review...' : 'Submit Review'}
+            </Button>
+            {autoApproveBadge && (
+                <AutoApproveBadge
+                    badge={autoApproveBadge}
+                    report={parseAutoApproveReport(aiOutputs[AUTO_APPROVE]?.report)}
+                    onOpenReport={openAutoApproveReport}
+                    onApprove={() => openSubmitModal('APPROVE')}
+                    onRerun={rerunAutoApprove}
+                    rerunning={rerunningAutoApprove}
+                />
+            )}
+            <Button
+                onClick={() => {
+                    setShowPlugins(!showPlugins);
+                    if (!showPlugins) loadPluginOutputs();
+                }}
+                variant={showPlugins ? 'primary' : 'secondary'}
+            >
+                Plugins{' '}
+                {Object.keys(pluginOutputs).length > 0
+                    ? `(${Object.keys(pluginOutputs).length})`
+                    : ''}
+            </Button>
+            {aiFeatures.map(feature => {
+                // Auto-approve has its badge beside Submit Review instead.
+                if (feature.id === AUTO_APPROVE) return null;
+                const output = aiOutputs[feature.id];
+                const count = attentionCount(output);
+                const generating = aiRuns.generating(feature.id);
+                const docked = findAITab(dockState, feature.id) !== null;
+                return (
+                    <Button
+                        key={feature.id}
+                        // A docked report is brought to the front of its
+                        // pane. Without a result there is nothing to open
+                        // yet: generate one in the background instead.
+                        onClick={() =>
+                            docked
+                                ? handleDockAIFeature(feature.id)
+                                : hasResult(output)
+                                  ? setOpenAIFeature(feature.id)
+                                  : aiRuns.generate(feature)
+                        }
+                        variant={openAIFeature === feature.id || docked ? 'primary' : 'secondary'}
+                        loading={generating}
+                        title={generating ? `Generating ${feature.name}…` : feature.description}
+                    >
+                        ✦ {feature.name}
+                        {count !== null && (count > 0 ? ` (${count})` : ' ✓')}
+                    </Button>
+                );
+            })}
+            {annotationIndex.count > 0 && (
+                <Button
+                    onClick={toggleAllAnnotations}
+                    variant={allAnnotationsVisible ? 'primary' : 'secondary'}
+                    size="sm"
+                    title={
+                        allAnnotationsVisible
+                            ? 'Collapse every plugin annotation in the diff'
+                            : 'Expand every plugin annotation in the diff'
+                    }
+                >
+                    ⚑ Annotations ({annotationIndex.count})
+                </Button>
+            )}
+        </>
+    );
+
     if (loading && !content) return <div style={{ padding: '20px' }}>Loading PR...</div>;
 
     // `contained`: the diff is in a split panel or a docked diff tab rather
@@ -1569,6 +1736,7 @@ export default function Review({
                     collapsed={conversationCollapsed}
                     onToggleCollapsed={toggleConversation}
                     onOpenThread={openThreadFromTimeline}
+                    sideActions={toolbarBelowFold && !isMobile ? toolbarActions : undefined}
                 />
             )}
 
@@ -1590,150 +1758,7 @@ export default function Review({
                     zIndex: 10,
                 }}
             >
-                <Button onClick={handleSync} loading={loading}>
-                    {loading ? 'Syncing...' : '↻ Sync'}
-                </Button>
-                <Button
-                    onClick={() => {
-                        if (collapsedFiles.size > 0) {
-                            expandAllFiles();
-                        } else {
-                            collapseAllFiles();
-                        }
-                    }}
-                    variant="secondary"
-                    size="sm"
-                    disabled={loading}
-                >
-                    {collapsedFiles.size > 0 ? '▼ Expand All' : '◀ Collapse All'}
-                </Button>
-                <Button
-                    onClick={() => setWrapLines(w => !w)}
-                    variant={wrapLines ? 'primary' : 'secondary'}
-                    size="sm"
-                    disabled={loading}
-                    title={wrapLines ? 'Wrapping long lines' : 'Long lines scroll horizontally'}
-                >
-                    ↩ Wrap
-                </Button>
-                {diffFilters.length > 0 && (
-                    <Select
-                        aria-label="Diff range"
-                        title={
-                            diffFilters.find(f => f.id === diffFilter)?.description ??
-                            "The PR's whole diff"
-                        }
-                        value={diffFilter}
-                        disabled={loading || filterLoading}
-                        onChange={e => selectDiffFilter(e.target.value)}
-                        options={[
-                            { value: '', label: 'Full diff' },
-                            ...diffFilters.map(f => ({ value: f.id, label: f.name })),
-                        ]}
-                        style={{ minWidth: 0, fontSize: '13px' }}
-                    />
-                )}
-                <Button
-                    onClick={() => setTrayOpen(open => !open)}
-                    variant={trayOpen ? 'primary' : 'secondary'}
-                    aria-pressed={trayOpen}
-                    title={
-                        trayOpen
-                            ? 'Close the comment tray'
-                            : 'Every comment on this PR, beside the diff'
-                    }
-                >
-                    💬 Comments
-                    {trayCounts.all > 0 &&
-                        (trayCounts.open > 0
-                            ? ` (${trayCounts.open} open)`
-                            : ` (${trayCounts.all})`)}
-                </Button>
-                <Button
-                    onClick={() => {
-                        setFilename('');
-                        setPosition('');
-                        setShowCommentModal(true);
-                    }}
-                    disabled={loading}
-                >
-                    + Comment
-                </Button>
-                <Button
-                    onClick={() => openSubmitModal()}
-                    style={{ background: 'var(--success)' }}
-                    disabled={loading}
-                    loading={isSubmittingReview}
-                >
-                    {isSubmittingReview ? 'Submitting Review...' : 'Submit Review'}
-                </Button>
-                {autoApproveBadge && (
-                    <AutoApproveBadge
-                        badge={autoApproveBadge}
-                        report={parseAutoApproveReport(aiOutputs[AUTO_APPROVE]?.report)}
-                        onOpenReport={openAutoApproveReport}
-                        onApprove={() => openSubmitModal('APPROVE')}
-                        onRerun={rerunAutoApprove}
-                        rerunning={rerunningAutoApprove}
-                    />
-                )}
-                <Button
-                    onClick={() => {
-                        setShowPlugins(!showPlugins);
-                        if (!showPlugins) loadPluginOutputs();
-                    }}
-                    variant={showPlugins ? 'primary' : 'secondary'}
-                >
-                    Plugins{' '}
-                    {Object.keys(pluginOutputs).length > 0
-                        ? `(${Object.keys(pluginOutputs).length})`
-                        : ''}
-                </Button>
-                {aiFeatures.map(feature => {
-                    // Auto-approve has its badge beside Submit Review instead.
-                    if (feature.id === AUTO_APPROVE) return null;
-                    const output = aiOutputs[feature.id];
-                    const count = attentionCount(output);
-                    const generating = aiRuns.generating(feature.id);
-                    const docked = findAITab(dockState, feature.id) !== null;
-                    return (
-                        <Button
-                            key={feature.id}
-                            // A docked report is brought to the front of its
-                            // pane. Without a result there is nothing to open
-                            // yet: generate one in the background instead.
-                            onClick={() =>
-                                docked
-                                    ? handleDockAIFeature(feature.id)
-                                    : hasResult(output)
-                                      ? setOpenAIFeature(feature.id)
-                                      : aiRuns.generate(feature)
-                            }
-                            variant={
-                                openAIFeature === feature.id || docked ? 'primary' : 'secondary'
-                            }
-                            loading={generating}
-                            title={generating ? `Generating ${feature.name}…` : feature.description}
-                        >
-                            ✦ {feature.name}
-                            {count !== null && (count > 0 ? ` (${count})` : ' ✓')}
-                        </Button>
-                    );
-                })}
-                {annotationIndex.count > 0 && (
-                    <Button
-                        onClick={toggleAllAnnotations}
-                        variant={allAnnotationsVisible ? 'primary' : 'secondary'}
-                        size="sm"
-                        title={
-                            allAnnotationsVisible
-                                ? 'Collapse every plugin annotation in the diff'
-                                : 'Expand every plugin annotation in the diff'
-                        }
-                    >
-                        ⚑ Annotations ({annotationIndex.count})
-                    </Button>
-                )}
+                {toolbarActions}
 
                 <span
                     style={{

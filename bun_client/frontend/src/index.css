@@ -3720,6 +3720,20 @@ canvas {
     border-bottom: none;
 }
 
+/* The review toolbar's actions, one per row, while the toolbar itself is
+   below the fold. */
+.pro-side-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+}
+
+.pro-side-actions > * {
+    width: 100%;
+    justify-content: center;
+}
+
 .pro-side-section h3 {
     margin: 0 0 8px;
     font-size: 12px;
@@ -4308,6 +4322,19 @@ a.tl-sha:hover {
         margin: 0;
         border: none;
         min-width: 140px;
+    }
+    /* Across the page here, as the toolbar is. */
+    .pro-side-section:has(.pro-side-actions) {
+        flex-basis: 100%;
+    }
+
+    .pro-side-actions {
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+
+    .pro-side-actions > * {
+        width: auto;
     }
 }
 

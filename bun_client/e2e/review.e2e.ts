@@ -47,6 +47,31 @@ test.describe('review view', () => {
         expect(getPR.params).toEqual({ Owner: 'acme', Repo: 'widgets', Number: 42 });
     });
 
+    test('puts the toolbar down the sidebar while it is below the fold', async ({ page }) => {
+        // A short window: the overview fills it, and the toolbar starts below.
+        await page.setViewportSize({ width: 1400, height: 500 });
+        await openReview(page);
+
+        const actions = page.getByRole('region', { name: 'Review actions' });
+        await expect(actions).toBeVisible();
+        await expect(actions.getByRole('button', { name: /Sync/ })).toBeVisible();
+        await expect(actions.getByRole('button', { name: 'Submit Review' })).toBeVisible();
+        await expect(actions.getByRole('button', { name: /Plugins/ })).toBeVisible();
+
+        // Its buttons work from there.
+        await actions.getByRole('button', { name: /^💬 Comments/ }).click();
+        await expect(tray(page)).toBeVisible();
+
+        // Once the toolbar itself comes into view, the sidebar's copy goes.
+        await page.locator('.toolbar').scrollIntoViewIfNeeded();
+        await expect(actions).toHaveCount(0);
+
+        // A window tall enough for the toolbar never shows it.
+        await page.setViewportSize({ width: 1400, height: 2400 });
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await expect(actions).toHaveCount(0);
+    });
+
     test('folds the conversation away, and remembers it', async ({ page }) => {
         await openReview(page);
 

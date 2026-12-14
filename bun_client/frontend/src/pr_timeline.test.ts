@@ -355,6 +355,7 @@ describe('reviewerStandings', () => {
     test('one line per reviewer, at their weightiest standing, by login', () => {
         const standings = reviewerStandings(
             metadata({
+                dismissed_by: ['frank', 'erin'],
                 commented_by: ['bob', 'Carol'],
                 approved_by: ['Carol'],
                 changes_requested_by: ['dana'],
@@ -367,7 +368,9 @@ describe('reviewerStandings', () => {
             { login: 'bob', state: 'requested' },
             { login: 'Carol', state: 'approved' },
             { login: 'dana', state: 'changes_requested' },
+            // Asked again after dismissal: requested outranks dismissed.
             { login: 'erin', state: 'requested' },
+            { login: 'frank', state: 'dismissed' },
         ]);
     });
 
@@ -455,6 +458,25 @@ describe('reviewerGroups', () => {
             'reviewed',
             'reviewed',
         ]);
+    });
+
+    test('lists a dismissed reviewer under their pending team', () => {
+        const groups = reviewerGroups(
+            metadata({
+                dismissed_by: ['bob'],
+                reviewer_teams: [team({ name: 'Platform', status: 'pending', members: ['bob'] })],
+            })
+        );
+        expect(groups.teams).toEqual([
+            {
+                key: 'acme/platform',
+                name: 'Platform',
+                ref: 'acme/platform',
+                state: 'requested',
+                members: [{ login: 'bob', state: 'dismissed' }],
+            },
+        ]);
+        expect(groups.reviewers).toEqual([]);
     });
 
     test('leaves out members who are not reviewers, the author included', () => {

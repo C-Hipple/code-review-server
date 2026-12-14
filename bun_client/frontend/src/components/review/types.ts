@@ -90,6 +90,7 @@ export interface PRMetadata {
     approved_by: string[]; // Users who approved
     changes_requested_by: string[]; // Users who requested changes
     commented_by: string[]; // Users who commented
+    dismissed_by?: string[]; // Users whose latest review was dismissed
     draft: boolean;
     ci_status: string;
     ci_failures: string[];

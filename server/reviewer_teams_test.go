@@ -134,9 +134,9 @@ func TestReviewerTeamsStatusFollowsTheReviewsServed(t *testing.T) {
 		t.Errorf("after an approval: %+v", got)
 	}
 
-	got = reviewerTeams("acme", "widgets", 8, PRMetadata{Author: "erin"},
+	got = reviewerTeams("acme", "widgets", 8, PRMetadata{Author: "erin", DismissedBy: []string{"alice"}},
 		[]ReviewJSON{{User: "alice", State: "APPROVED"}, {User: "alice", State: "DISMISSED"}})
-	if len(got) != 1 || got[0].Status != git_tools.TeamReviewReviewed || len(got[0].Members) != 0 {
+	if len(got) != 1 || got[0].Status != git_tools.TeamReviewPending || !reflect.DeepEqual(got[0].Members, []string{"alice"}) {
 		t.Errorf("after a dismissal: %+v", got)
 	}
 }
@@ -182,6 +182,32 @@ func TestPopulateServesReviewerTeams(t *testing.T) {
 	}
 }
 
+func TestPopulateBackfillsDismissedReviewersFromReviews(t *testing.T) {
+	withReviewerTeamsDB(t, "widgets", 11,
+		&github.Reviewers{},
+		[]git_tools.TeamReviewStatus{{Name: "Platform", Slug: "platform", Org: "acme", Status: git_tools.TeamReviewReviewed}},
+		map[string][]string{"acme/platform": {"alice"}},
+	)
+	// Metadata loaded from cache before dismissed_by existed has DismissedBy
+	// empty; populate derives it from Reviews so the team turns pending and
+	// lists the dismissed reviewer.
+	details := &PRDetails{
+		Metadata: PRMetadata{Number: 11, Author: "erin"},
+		Reviews:  []ReviewJSON{{User: "alice", State: "DISMISSED"}},
+	}
+
+	var payload PRPayload
+	payload.populate(details, "", "acme", "widgets", 11)
+
+	if !reflect.DeepEqual(payload.Metadata.DismissedBy, []string{"alice"}) {
+		t.Errorf("DismissedBy = %v, want [alice]", payload.Metadata.DismissedBy)
+	}
+	want := []ReviewerTeam{{Name: "Platform", Slug: "platform", Org: "acme", Status: git_tools.TeamReviewPending, Members: []string{"alice"}}}
+	if !reflect.DeepEqual(payload.Metadata.ReviewerTeams, want) {
+		t.Errorf("ReviewerTeams = %+v, want %+v", payload.Metadata.ReviewerTeams, want)
+	}
+}
+
 func TestPRReviewerLogins(t *testing.T) {
 	md := PRMetadata{
 		Author:             "Erin",
@@ -189,8 +215,9 @@ func TestPRReviewerLogins(t *testing.T) {
 		ApprovedBy:         []string{"alice", "erin"},
 		ChangesRequestedBy: []string{"carol"},
 		CommentedBy:        []string{"bob", ""},
+		DismissedBy:        []string{"dave"},
 	}
-	want := []string{"alice", "Bob", "carol", "zed"}
+	want := []string{"alice", "Bob", "carol", "dave", "zed"}
 	if got := prReviewerLogins(md); !reflect.DeepEqual(got, want) {
 		t.Errorf("prReviewerLogins = %v, want %v", got, want)
 	}

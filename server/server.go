@@ -198,6 +198,9 @@ type PRPayload struct {
 func (p *PRPayload) populate(details *PRDetails, content string, owner, repo string, number int) {
 	p.Okay = true
 	p.Content = content
+	if len(details.Metadata.DismissedBy) == 0 && len(details.Reviews) > 0 {
+		details.Metadata.DismissedBy = dismissedReviewers(details.Reviews)
+	}
 	details.Metadata.ReviewerTeams = reviewerTeams(owner, repo, number, details.Metadata, details.Reviews)
 	p.Metadata = &details.Metadata
 	p.Diff = details.Diff

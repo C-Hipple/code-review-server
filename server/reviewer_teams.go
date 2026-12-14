@@ -146,13 +146,35 @@ func reviewDecisions(reviews []ReviewJSON) map[string]string {
 	return git_tools.LatestReviewDecisions(gh)
 }
 
+// dismissedReviewers returns logins whose latest review has state DISMISSED,
+// sorted case-insensitively. Used to backfill DismissedBy when PRMetadata was
+// loaded from cache before that field existed.
+func dismissedReviewers(reviews []ReviewJSON) []string {
+	latest := make(map[string]string, len(reviews))
+	for _, r := range reviews {
+		if r.User != "" {
+			latest[r.User] = r.State
+		}
+	}
+	var out []string
+	for user, state := range latest {
+		if strings.EqualFold(state, "DISMISSED") {
+			out = append(out, user)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
+	return out
+}
+
 // prReviewerLogins is everyone the sidebar lists as a reviewer — asked for a
 // review, or having given one — each once, the author left out, sorted
 // without regard to case.
 func prReviewerLogins(md PRMetadata) []string {
 	logins := []string{}
 	seen := map[string]bool{}
-	for _, group := range [][]string{md.Reviewers, md.ApprovedBy, md.ChangesRequestedBy, md.CommentedBy} {
+	for _, group := range [][]string{md.Reviewers, md.ApprovedBy, md.ChangesRequestedBy, md.CommentedBy, md.DismissedBy} {
 		for _, login := range group {
 			folded := strings.ToLower(login)
 			if login == "" || seen[folded] || strings.EqualFold(login, md.Author) {

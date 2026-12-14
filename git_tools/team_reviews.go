@@ -444,10 +444,14 @@ func GetTeamMembersForTeams(teams []TeamRef) map[string][]string {
 }
 
 // LatestReviewDecisions maps each reviewer's login to their standing decision:
-// "APPROVED" or "CHANGES_REQUESTED". Reviews that carry no decision (a plain
-// comment) leave an earlier decision in place — that is how GitHub itself
-// treats them — and a dismissal drops it. Logins are lowercased so lookups can
-// ignore the casing GitHub is inconsistent about.
+// "APPROVED", "CHANGES_REQUESTED", or "DISMISSED". Reviews that carry no
+// decision (a plain comment) leave an earlier decision in place — that is how
+// GitHub itself treats them. Recording "DISMISSED" rather than dropping the
+// entry lets ResolveTeamReviews tell a dismissed review apart from a cleared
+// request whose reviewer we can't attribute: GitHub's stale-review dismissal
+// rewrites the review to DISMISSED without adding the team back to
+// requested_teams. Logins are lowercased so lookups can ignore the casing
+// GitHub is inconsistent about.
 func LatestReviewDecisions(reviews []*github.PullRequestReview) map[string]string {
 	decisions := map[string]string{}
 	for _, review := range reviews {
@@ -464,7 +468,7 @@ func LatestReviewDecisions(reviews []*github.PullRequestReview) map[string]strin
 		case "CHANGES_REQUESTED":
 			decisions[login] = "CHANGES_REQUESTED"
 		case "DISMISSED":
-			delete(decisions, login)
+			decisions[login] = "DISMISSED"
 		}
 	}
 	return decisions
@@ -547,8 +551,11 @@ func ResolveTeamReviews(in TeamReviewInput) []TeamReviewStatus {
 }
 
 // teamStatus resolves one team's standing. A member who asked for changes wins
-// over one who approved: the PR still needs work either way.
+// over one who approved: the PR still needs work either way. A dismissed review
+// leaves the team pending when no other member's approval stands — GitHub does
+// not re-add the team to requested_teams after stale-review dismissal.
 func teamStatus(members []string, membersKnown bool, decisions map[string]string, pending bool) string {
+	dismissed := false
 	if membersKnown {
 		approved := false
 		for _, member := range members {
@@ -557,13 +564,15 @@ func teamStatus(members []string, membersKnown bool, decisions map[string]string
 				return TeamReviewChangesRequested
 			case "APPROVED":
 				approved = true
+			case "DISMISSED":
+				dismissed = true
 			}
 		}
 		if approved {
 			return TeamReviewApproved
 		}
 	}
-	if pending {
+	if pending || dismissed {
 		return TeamReviewPending
 	}
 	// GitHub cleared the request without a review we can attribute to the team:
@@ -579,6 +588,8 @@ func decisionStatus(decision string, pending bool) string {
 		return TeamReviewApproved
 	case "CHANGES_REQUESTED":
 		return TeamReviewChangesRequested
+	case "DISMISSED":
+		return TeamReviewPending
 	}
 	if pending {
 		return TeamReviewPending

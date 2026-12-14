@@ -329,7 +329,12 @@ export function foldTimeline(
 }
 
 /** Where each reviewer stands, for the sidebar. */
-export type ReviewerState = 'approved' | 'changes_requested' | 'commented' | 'requested';
+export type ReviewerState =
+    | 'approved'
+    | 'changes_requested'
+    | 'commented'
+    | 'dismissed'
+    | 'requested';
 
 export interface ReviewerStanding {
     login: string;
@@ -351,10 +356,11 @@ const byLogin = (a: string, b: string): number => {
  */
 export function reviewerStandings(metadata: PRMetadata): ReviewerStanding[] {
     const rank: Record<ReviewerState, number> = {
-        requested: 4,
-        changes_requested: 3,
-        approved: 2,
-        commented: 1,
+        requested: 5,
+        changes_requested: 4,
+        approved: 3,
+        commented: 2,
+        dismissed: 1,
     };
     const standings = new Map<string, ReviewerStanding>();
     const add = (logins: string[] | undefined, state: ReviewerState) => {
@@ -364,6 +370,7 @@ export function reviewerStandings(metadata: PRMetadata): ReviewerStanding[] {
             if (!prev || rank[state] > rank[prev.state]) standings.set(login, { login, state });
         }
     };
+    add(metadata.dismissed_by, 'dismissed');
     add(metadata.commented_by, 'commented');
     add(metadata.approved_by, 'approved');
     add(metadata.changes_requested_by, 'changes_requested');

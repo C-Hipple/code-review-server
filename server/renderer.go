@@ -692,9 +692,10 @@ type PRMetadata struct {
 	Assignees          []string `json:"assignees"`
 	Reviewers          []string `json:"reviewers"`            // Requested individual reviewers
 	RequestedTeams     []string `json:"requested_teams"`      // Requested team reviewers
-	ApprovedBy         []string `json:"approved_by"`          // Logins of users who approved
-	ChangesRequestedBy []string `json:"changes_requested_by"` // Logins of users who requested changes
-	CommentedBy        []string `json:"commented_by"`         // Logins of users who commented (non-approval/non-request)
+	ApprovedBy         []string `json:"approved_by"`            // Logins of users who approved
+	ChangesRequestedBy []string `json:"changes_requested_by"`   // Logins of users who requested changes
+	CommentedBy        []string `json:"commented_by"`           // Logins of users who commented (non-approval/non-request)
+	DismissedBy        []string `json:"dismissed_by,omitempty"` // Logins of users whose latest review was dismissed
 	Draft              bool     `json:"draft"`
 	CIStatus           string   `json:"ci_status"`
 	CIFailures         []string `json:"ci_failures"`
@@ -1274,6 +1275,7 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 			approvedBy := []string{}
 			changesRequestedBy := []string{}
 			commentedBy := []string{}
+			dismissedBy := []string{}
 			latestReviewState := make(map[string]string)
 			for _, r := range reviews {
 				latestReviewState[r.User] = r.State
@@ -1286,6 +1288,8 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 					changesRequestedBy = append(changesRequestedBy, user)
 				case "COMMENTED":
 					commentedBy = append(commentedBy, user)
+				case "DISMISSED":
+					dismissedBy = append(dismissedBy, user)
 				}
 			}
 
@@ -1355,6 +1359,7 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 				ApprovedBy:         approvedBy,
 				ChangesRequestedBy: changesRequestedBy,
 				CommentedBy:        commentedBy,
+				DismissedBy:        dismissedBy,
 				Draft:              pr.GetDraft(),
 				CIStatus:           ciStatus,
 				CIFailures:         ciFailures,

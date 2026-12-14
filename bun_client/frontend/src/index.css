@@ -3708,6 +3708,12 @@ canvas {
     align-self: start;
     position: sticky;
     top: var(--review-sticky-top, 80px);
+    /* Never taller than the window, or what doesn't fit (the toolbar's
+       actions, in a short window) couldn't be reached until the overview
+       scrolled away. */
+    max-height: calc(100vh - var(--review-sticky-top, 80px) - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .pro-side-section {
@@ -3718,6 +3724,33 @@ canvas {
 
 .pro-side-section:last-child {
     border-bottom: none;
+}
+
+/* The review toolbar's actions, one per row, while the toolbar itself is
+   below the fold. */
+.pro-side-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+}
+
+.pro-side-actions > * {
+    width: 100%;
+    justify-content: center;
+}
+
+/* The auto-approve badge's popover opens within the column there, as the
+   sidebar scrolls and would clip one laid over it. */
+.pro-side-actions .crs-auto-approve {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+.pro-side-actions .crs-auto-approve-popover {
+    position: static;
+    width: auto;
+    margin-top: 6px;
 }
 
 .pro-side-section h3 {
@@ -4291,6 +4324,8 @@ a.tl-sha:hover {
        the Conversation. */
     .pro-side {
         position: static;
+        max-height: none;
+        overflow: visible;
         flex-direction: row;
         flex-wrap: wrap;
         gap: 12px 28px;
@@ -4308,6 +4343,19 @@ a.tl-sha:hover {
         margin: 0;
         border: none;
         min-width: 140px;
+    }
+    /* Across the page here, as the toolbar is. */
+    .pro-side-section:has(.pro-side-actions) {
+        flex-basis: 100%;
+    }
+
+    .pro-side-actions {
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+
+    .pro-side-actions > * {
+        width: auto;
     }
 }
 

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { authorHue, authorInitials } from '../../comment_tray_utils';
 import {
     buildReplyTree,
@@ -43,6 +43,9 @@ interface PROverviewProps {
     onToggleCollapsed: () => void;
     // Take the diff to a thread's line and open it in the comment tray.
     onOpenThread: (rootId: string, path: string) => void;
+    // The review toolbar's actions, shown down the sidebar under the
+    // reviewers while the toolbar itself is below the fold.
+    sideActions?: ReactNode;
 }
 
 const fullTime = (iso: string): string | undefined =>
@@ -636,7 +639,7 @@ const STANDING: Record<ReviewerStanding['state'], { icon: string; title: string;
     requested: { icon: '●', title: 'Review requested — awaiting their review', tone: 'warning' },
 };
 
-function Sidebar({ metadata }: { metadata: PRMetadata }) {
+function Sidebar({ metadata, actions }: { metadata: PRMetadata; actions?: ReactNode }) {
     const reviewers = reviewerStandings(metadata);
     const ci = metadata.ci_status ? ciKind(metadata.ci_status) : null;
     return (
@@ -674,6 +677,12 @@ function Sidebar({ metadata }: { metadata: PRMetadata }) {
                     </ul>
                 )}
             </section>
+            {actions && (
+                <section className="pro-side-section" aria-label="Review actions">
+                    <h3>Review</h3>
+                    <div className="pro-side-actions">{actions}</div>
+                </section>
+            )}
             {ci && (
                 <section className="pro-side-section">
                     <h3>Checks</h3>
@@ -739,6 +748,7 @@ export default function PROverview({
     collapsed,
     onToggleCollapsed,
     onOpenThread,
+    sideActions,
 }: PROverviewProps) {
     const events = useMemo(
         () => buildPRTimeline({ metadata, reviews, comments, outdatedComments, commits }),
@@ -822,7 +832,7 @@ export default function PROverview({
 
             <div className="pro-body">
                 <Description body={metadata.body || ''} />
-                <Sidebar metadata={metadata} />
+                <Sidebar metadata={metadata} actions={sideActions} />
                 <div className="pro-conversation">
                     <button
                         type="button"

@@ -58,6 +58,17 @@ test.describe('review view', () => {
         await expect(actions.getByRole('button', { name: 'Submit Review' })).toBeVisible();
         await expect(actions.getByRole('button', { name: /Plugins/ })).toBeVisible();
 
+        // The sidebar fits the window, scrolling within itself, so its last
+        // action can be reached while the toolbar is still below the fold.
+        const side = page.getByRole('complementary', { name: 'Pull request details' });
+        const sideBox = await side.boundingBox();
+        expect(sideBox!.height).toBeLessThanOrEqual(500);
+        const last = actions.locator('.pro-side-actions > *').last();
+        await last.scrollIntoViewIfNeeded();
+        const lastBox = await last.boundingBox();
+        expect(lastBox!.y + lastBox!.height).toBeLessThanOrEqual(500);
+        await expect(actions).toBeVisible();
+
         // Its buttons work from there.
         await actions.getByRole('button', { name: /^💬 Comments/ }).click();
         await expect(tray(page)).toBeVisible();

@@ -3708,6 +3708,12 @@ canvas {
     align-self: start;
     position: sticky;
     top: var(--review-sticky-top, 80px);
+    /* Never taller than the window, or what doesn't fit (the toolbar's
+       actions, in a short window) couldn't be reached until the overview
+       scrolled away. */
+    max-height: calc(100vh - var(--review-sticky-top, 80px) - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .pro-side-section {
@@ -4305,6 +4311,8 @@ a.tl-sha:hover {
        the Conversation. */
     .pro-side {
         position: static;
+        max-height: none;
+        overflow: visible;
         flex-direction: row;
         flex-wrap: wrap;
         gap: 12px 28px;

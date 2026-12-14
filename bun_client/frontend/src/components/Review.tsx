@@ -47,6 +47,7 @@ import {
 import { copyText, githubDiffLink, lineLinkTarget, type DiffSide } from '../github_links';
 import { buildPendingPreviews, reviewSubmittedMessage } from '../review_preview_utils';
 import { clearReviewDraft, loadReviewDraft, saveReviewDraft } from '../review_draft_utils';
+import { takeHandedPR } from '../pr_handoff';
 import { groupIntoThreads, replyTargetFor } from '../discussion_utils';
 import {
     buildTrayGroups,
@@ -80,7 +81,7 @@ import CodeViewerModal from './CodeViewerModal';
 import AddCommentModal from './review/AddCommentModal';
 import AutoApproveBadge from './review/AutoApproveBadge';
 import CommentTray from './review/CommentTray';
-import DiffView from './review/DiffView';
+import DiffView, { showFileRows } from './review/DiffView';
 import FileIndex from './review/FileIndex';
 import FilteredDiffBanner from './review/FilteredDiffBanner';
 import MobileReviewBar from './review/MobileReviewBar';
@@ -98,6 +99,27 @@ import {
     type PRMetadata,
     type PRResponse,
 } from './review/types';
+
+/**
+ * Publishes where the sticky diff headers pin (index.css reads
+ * --review-sticky-top and --review-hunk-sticky-top). Written as a rule for
+ * just the elements that read them rather than on the document: a custom
+ * property inherits, so setting it on <html> made the browser restyle every
+ * row of the diff, twice on each open. Unchanged offsets write nothing.
+ */
+function setStickyOffsets(top: number, hunkTop: number) {
+    const id = 'review-sticky-offsets';
+    let style = document.getElementById(id) as HTMLStyleElement | null;
+    if (!style) {
+        style = document.createElement('style');
+        style.id = id;
+        document.head.appendChild(style);
+    }
+    const css =
+        `.diff-file-row, .diff-hunk-row, .pro-side {` +
+        ` --review-sticky-top: ${top}px; --review-hunk-sticky-top: ${hunkTop}px; }`;
+    if (style.textContent !== css) style.textContent = css;
+}
 
 /** A state update to `next`, keeping the state as it is when they're the same. */
 function unlessSame<T>(next: T): (prev: T) => T {
@@ -263,15 +285,13 @@ export default function Review({
         const sync = () => {
             // Toolbar `top` offset (10px) + rendered height. No extra gap — any
             // pixel between the toolbar's bottom and the row pinned beneath it
-            // would expose scrolling content through the seam.
+            // would expose scrolling content through the seam. Both heights
+            // are read before anything is written, so this costs at most the
+            // layout the browser was about to do anyway.
             const top = 10 + el.offsetHeight;
-            const root = document.documentElement;
-            root.style.setProperty('--review-sticky-top', `${top}px`);
             // Before any file header exists, hunk headers pin under the toolbar.
-            root.style.setProperty(
-                '--review-hunk-sticky-top',
-                `${top + (fileRow?.offsetHeight ?? 0)}px`
-            );
+            const hunkTop = top + (fileRow?.offsetHeight ?? 0);
+            setStickyOffsets(top, hunkTop);
         };
         sync();
         const ro = new ResizeObserver(sync);
@@ -360,9 +380,11 @@ export default function Review({
     // Make room for the comment tray beside the diff while it's open on a
     // wide screen (index.css reads --comment-tray-space); on a phone it
     // covers the page instead. A narrower window narrows the tray with it.
+    // Set on the container it pads, not the document: it doesn't inherit, so
+    // only that box is restyled (index.css).
     useEffect(() => {
-        const root = document.documentElement;
-        root.style.setProperty(
+        const app = document.querySelector<HTMLElement>('.app-container');
+        app?.style.setProperty(
             '--comment-tray-space',
             trayOpen && !isMobile ? `${trayWidth}px` : '0px'
         );
@@ -372,7 +394,9 @@ export default function Review({
         window.addEventListener('resize', onResize);
         return () => {
             window.removeEventListener('resize', onResize);
-            document.documentElement.style.removeProperty('--comment-tray-space');
+            document
+                .querySelector<HTMLElement>('.app-container')
+                ?.style.removeProperty('--comment-tray-space');
         };
     }, []);
 
@@ -561,6 +585,12 @@ export default function Review({
     };
 
     const loadPR = async () => {
+        // Previous / Next PR already fetched it (pr_handoff.ts).
+        const handed = takeHandedPR<PRResponse>(owner, repo, number);
+        if (handed) {
+            applyPRResponse(handed);
+            return;
+        }
         setLoading(true);
         try {
             const res = await rpcCall<PRResponse>('RPCHandler.GetPR', [
@@ -1311,6 +1341,8 @@ export default function Review({
         // Two frames: one for the file to expand, one for layout.
         requestAnimationFrame(() =>
             requestAnimationFrame(() => {
+                // A large diff draws its rows progressively.
+                showFileRows(file);
                 const row = document.querySelector<HTMLElement>(
                     `[data-thread-anchors~="${CSS.escape(rootId)}"]`
                 );
@@ -1385,6 +1417,8 @@ export default function Review({
         // Two frames: one for the file to expand, one for layout.
         requestAnimationFrame(() =>
             requestAnimationFrame(() => {
+                // A large diff draws its rows progressively.
+                showFileRows(source.path);
                 const rows = sourceRowsInDiff(source, { headOnly: filteredView });
                 if (rows.length === 0) {
                     scrollToFile(source.path);
@@ -1470,6 +1504,7 @@ export default function Review({
     const renderDiff = (filterFile?: string, contained = false) => (
         <DiffView
             parsedLines={parsedLines}
+            resetKey={prRef}
             filterFile={filterFile}
             comments={displayedComments}
             outdatedComments={outdatedComments}

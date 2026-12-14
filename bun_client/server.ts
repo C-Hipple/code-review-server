@@ -22,6 +22,7 @@ import {
 import { lanAddresses, type NetworkInfo } from './network_addresses';
 import { JsonRpcLineParser } from './rpc_framing';
 import { isNotification, type JsonRpcNotification, ServerEventHub } from './server_events';
+import { staticResponse } from './static_files';
 
 let assets: Record<string, string> = {};
 try {
@@ -95,6 +96,7 @@ class RpcBridge {
         { resolve: (val: unknown) => void; reject: (err: unknown) => void }
     >();
     private parser = new JsonRpcLineParser(msg => this.handleMessage(msg));
+    private nextId = 1;
     /** Receives the notifications the server sends between replies. */
     public onNotification: (notification: JsonRpcNotification) => void = () => {};
 
@@ -151,7 +153,13 @@ class RpcBridge {
     }
 
     public call(method: string, params: unknown[]): Promise<unknown> {
-        const id = Date.now() + Math.random();
+        // A counter, never reused while the bridge runs. The ids used to be
+        // Date.now() + Math.random(), but at today's timestamps a double keeps
+        // only about 12 bits of the fraction: two calls in the same
+        // millisecond — opening a review fires a dozen at once — shared an id
+        // one time in 4096, and one got the other's reply while the other
+        // never returned.
+        const id = this.nextId++;
         const req: JsonRpcRequest = { method, params, id };
 
         return new Promise((resolve, reject) => {
@@ -747,7 +755,7 @@ Type: ${type}
 
         // 1. Try embedded assets (for single-binary distribution)
         if (assets[path]) {
-            return new Response(Bun.file(assets[path]));
+            return staticResponse(req, assets[path], path);
         }
 
         // 2. Fallback to disk (for development)
@@ -757,19 +765,19 @@ Type: ${type}
         if (filePath.startsWith(publicPath)) {
             const file = Bun.file(filePath);
             if (await file.exists()) {
-                return new Response(file);
+                return staticResponse(req, filePath, path);
             }
         }
 
         // 3. SPA fallback: serve index.html
         if (assets['/index.html']) {
-            return new Response(Bun.file(assets['/index.html']));
+            return staticResponse(req, assets['/index.html'], '/index.html');
         }
 
         const indexPath = resolve(import.meta.dir, 'frontend/dist/index.html');
         const indexFile = Bun.file(indexPath);
         if (await indexFile.exists()) {
-            return new Response(indexFile);
+            return staticResponse(req, indexPath, '/index.html');
         }
 
         return new Response('Not Found', { status: 404 });

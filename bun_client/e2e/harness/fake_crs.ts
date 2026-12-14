@@ -18,11 +18,14 @@ import {
     type PRFixture,
     type ReviewJSON,
 } from '../fixtures/prs';
+import { buildFixtures as buildBenchFixtures } from '../fixtures/bench';
 import { buildFixtures as buildDemoFixtures, orgContent } from '../fixtures/demo';
 
-// CRS_E2E_FIXTURES=demo serves the README screenshots' data (e2e/screenshots.ts).
+// CRS_E2E_FIXTURES=demo serves the README screenshots' data (e2e/screenshots.ts),
+// CRS_E2E_FIXTURES=bench the benchmark's large PRs (e2e/bench.ts).
 const demo = process.env.CRS_E2E_FIXTURES === 'demo';
-const fixtures = demo ? buildDemoFixtures : buildFixtures;
+const bench = process.env.CRS_E2E_FIXTURES === 'bench';
+const fixtures = demo ? buildDemoFixtures : bench ? buildBenchFixtures : buildFixtures;
 
 interface Request {
     method: string;

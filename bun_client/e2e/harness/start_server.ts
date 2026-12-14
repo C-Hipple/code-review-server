@@ -107,8 +107,9 @@ const env: Record<string, string> = {
     PATH: path,
     CRS_PORT: String(port),
     CRS_E2E_STATE_DIR: stateDir,
-    // Fast heartbeats, so a spec sees one go missing within seconds.
-    CRS_HEARTBEAT_SECONDS: '1',
+    // Fast heartbeats, so a spec sees one go missing within seconds. The
+    // benchmark asks for the server's own pace instead.
+    CRS_HEARTBEAT_SECONDS: process.env.CRS_E2E_HEARTBEAT_SECONDS || '1',
 };
 // The dev-mode Vite proxy would shadow the built frontend.
 delete env.NODE_ENV;

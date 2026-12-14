@@ -2719,9 +2719,17 @@ canvas {
 /* ── Comment tray ─────────────────────────────────────────────────────────
    Every conversation on the PR in a panel down the right edge
    (components/review/CommentTray.tsx). On a wide screen it sits beside the
-   diff: Review.tsx sets --comment-tray-space to the tray's width while it is
-   open, and the app makes room for it, so nothing is covered. On a phone it
-   takes the screen. */
+   diff: Review.tsx sets --comment-tray-space on .app-container to the tray's
+   width while it is open, and the app makes room for it, so nothing is
+   covered. On a phone it takes the screen.
+   The property doesn't inherit: opening the tray then restyles the container
+   alone, where an inherited one would restyle every row of a large diff. */
+@property --comment-tray-space {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0px;
+}
+
 .app-container {
     padding-right: var(--comment-tray-space, 0px);
 }

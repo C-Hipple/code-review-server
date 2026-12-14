@@ -22,7 +22,9 @@ bun run type-check:e2e
 
 Global setup needs Go (to build the host) and Bun (to run the fake). The
 browser is Playwright's Chromium (`bunx playwright install chromium`) with
-`channel: 'chromium'`: the headless shell can't load extensions.
+`channel: 'chromium'`: the headless shell can't load extensions. Set
+`CHROMIUM_PATH` to launch another full Chromium binary instead (one installed
+for a different Playwright version, say).
 
 Set `CRS_E2E_SCREENSHOTS=<dir>` to have `theme.e2e.ts` save the modal on a PR
 and on the list, in light and dark.

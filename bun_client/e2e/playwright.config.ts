@@ -30,7 +30,14 @@ export default defineConfig({
     projects: [
         {
             name: 'chromium',
-            use: { ...devices['Desktop Chrome'], viewport: { width: 1400, height: 900 } },
+            use: {
+                ...devices['Desktop Chrome'],
+                viewport: { width: 1400, height: 900 },
+                // A Chromium other than the one this Playwright version
+                // downloads (e.g. one preinstalled for an older Playwright),
+                // as bench.ts and screenshots.ts take it.
+                launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
+            },
         },
     ],
     webServer: [

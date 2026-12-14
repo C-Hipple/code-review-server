@@ -125,6 +125,29 @@ export function showWhole(
 }
 
 /**
+ * `shown` with every section up to and including the one keyed `key` drawn
+ * whole, or null if they already are. A jump to a row draws everything above
+ * it first: a placeholder only estimates the height of the rows it stands
+ * for, so one drawn above the target while the page scrolls there would move
+ * the target from under the scroll.
+ */
+export function showThrough(
+    sections: DiffSection[],
+    shown: ShownRows,
+    key: string
+): Map<string, number> | null {
+    const last = sections.findIndex(s => s.key === key);
+    if (last < 0) return null;
+    let next: Map<string, number> | null = null;
+    for (const s of sections.slice(0, last + 1)) {
+        if (!s.hasHeader || (shown.get(s.key) ?? 0) >= s.bodyLength) continue;
+        next ??= new Map(shown);
+        next.set(s.key, s.bodyLength);
+    }
+    return next;
+}
+
+/**
  * What a new diff starts with. A new diff of the same PR (a push, an
  * expanded hunk) keeps every file drawn so far — a file that was drawn whole
  * stays whole, however many lines it gained — so nothing on screen goes back

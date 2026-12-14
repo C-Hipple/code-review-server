@@ -26,6 +26,7 @@ import {
     allShown,
     CHUNK_ROWS,
     diffSections,
+    showThrough,
     showWhole,
     startShown,
     type DiffSection,
@@ -855,16 +856,19 @@ const DiffRow = memo(function DiffRow({
 // right while the rest of a large diff is drawn.
 const PENDING_ROW_PX = 20;
 
-// The diffs on screen (the review's, a docked file's), told to draw a file's
-// rows at once: see showFileRows.
+// The diffs on screen (the review's, a docked file's), told to draw rows at
+// once: see showRowsThrough.
 const revealers = new Set<(file: string) => void>();
 
 /**
- * Draws every row of `file` now, in each diff on screen. Called ahead of
- * looking a row up in the page (a thread's, a diagram node's), since rows of
- * a large diff are drawn progressively and may not be there yet.
+ * Draws every row of the diff down to the end of `file` now, in each diff on
+ * screen. Called ahead of a jump into `file` (to the file, a thread's row, a
+ * diagram node's): rows of a large diff are drawn progressively, so the row
+ * may not be there yet, and the placeholders above it only estimate their
+ * rows' height, so drawing them while the page scrolls would leave the jump
+ * short of its target.
  */
-export function showFileRows(file: string) {
+export function showRowsThrough(file: string) {
     for (const reveal of revealers) reveal(file);
 }
 
@@ -1047,13 +1051,13 @@ export default function DiffView(props: DiffViewProps) {
         []
     );
 
-    // showFileRows: draw a file whole, before something looks its rows up.
+    // showRowsThrough: draw the diff down to a file, before a jump into it.
     useEffect(() => {
         const reveal = (file: string) =>
             flushSync(() =>
                 setProgress(p => {
                     const section = p.sections.find(s => s.file === file);
-                    const shown = section && showWhole(p.sections, p.shown, section.key);
+                    const shown = section && showThrough(p.sections, p.shown, section.key);
                     return shown ? { ...p, shown } : p;
                 })
             );

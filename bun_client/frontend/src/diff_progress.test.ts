@@ -6,6 +6,7 @@ import {
     diffSections,
     INITIAL_ROWS,
     MAX_EXPANDED_AT_ONCE,
+    showThrough,
     showWhole,
     startShown,
 } from './diff_progress';
@@ -148,6 +149,29 @@ describe('showWhole', () => {
         expect(shown.get('b.go')).toBe(sections[1].bodyLength);
         expect(showWhole(sections, shown, 'b.go')).toBeNull();
         expect(showWhole(sections, shown, 'nope.go')).toBeNull();
+    });
+});
+
+describe('showThrough', () => {
+    test('draws every file down to the one jumped to, and nothing below it', () => {
+        const sections = diffSections(
+            parseDiff(
+                diffOf([
+                    ['a.go', 500],
+                    ['b.go', 500],
+                    ['c.go', 500],
+                ])
+            )
+        );
+        const start = new Map([['a.go', 300]]);
+        const shown = showThrough(sections, start, 'b.go')!;
+        expect(shown.get('a.go')).toBe(sections[0].bodyLength);
+        expect(shown.get('b.go')).toBe(sections[1].bodyLength);
+        expect(shown.has('c.go')).toBe(false);
+        expect(start.get('a.go')).toBe(300);
+        expect(showThrough(sections, shown, 'b.go')).toBeNull();
+        expect(showThrough(sections, shown, 'a.go')).toBeNull();
+        expect(showThrough(sections, shown, 'nope.go')).toBeNull();
     });
 });
 

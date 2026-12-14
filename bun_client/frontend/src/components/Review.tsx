@@ -81,7 +81,7 @@ import CodeViewerModal from './CodeViewerModal';
 import AddCommentModal from './review/AddCommentModal';
 import AutoApproveBadge from './review/AutoApproveBadge';
 import CommentTray from './review/CommentTray';
-import DiffView, { showFileRows } from './review/DiffView';
+import DiffView, { showRowsThrough } from './review/DiffView';
 import FileIndex from './review/FileIndex';
 import FilteredDiffBanner from './review/FilteredDiffBanner';
 import MobileReviewBar from './review/MobileReviewBar';
@@ -1316,6 +1316,9 @@ export default function Review({
             });
         }
         requestAnimationFrame(() => {
+            // A large diff draws its rows progressively: draw everything
+            // above the file first, so it doesn't move while the page scrolls.
+            showRowsThrough(file);
             const el = document.getElementById(`file-${slugify(file)}`);
             if (!el) return;
             el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1342,7 +1345,7 @@ export default function Review({
         requestAnimationFrame(() =>
             requestAnimationFrame(() => {
                 // A large diff draws its rows progressively.
-                showFileRows(file);
+                showRowsThrough(file);
                 const row = document.querySelector<HTMLElement>(
                     `[data-thread-anchors~="${CSS.escape(rootId)}"]`
                 );
@@ -1418,7 +1421,7 @@ export default function Review({
         requestAnimationFrame(() =>
             requestAnimationFrame(() => {
                 // A large diff draws its rows progressively.
-                showFileRows(source.path);
+                showRowsThrough(source.path);
                 const rows = sourceRowsInDiff(source, { headOnly: filteredView });
                 if (rows.length === 0) {
                     scrollToFile(source.path);

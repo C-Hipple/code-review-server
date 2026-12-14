@@ -185,6 +185,17 @@ func (db *DB) initSchema() error {
 		UNIQUE(pr_number, repo)
 	);
 
+	-- Who is on each team, as the forge last listed them (see
+	-- team_members.go): one row per team, org and slug lowercased, replaced
+	-- whole. Additive, like AIResults.
+	CREATE TABLE IF NOT EXISTS TeamMembers (
+		org TEXT NOT NULL,
+		slug TEXT NOT NULL,
+		members_json TEXT NOT NULL DEFAULT '[]',
+		fetched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(org, slug)
+	);
+
 	-- Whether each PR merges cleanly, as GitHub last answered for head_sha (see
 	-- RecordPRMergeability). Additive, like AIResults.
 	CREATE TABLE IF NOT EXISTS PRMergeability (

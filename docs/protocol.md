@@ -360,6 +360,25 @@ AI annotations come from [`GetAIOutput`](#rpchandlergetaioutput).
 | `merged_at`            | string   | When the PR was merged (RFC 3339); absent unless it was    |
 | `closed_at`            | string   | When the PR was closed, merged or not (RFC 3339); absent while it is open |
 | `merged_by`            | string   | Who merged it; only known after a single-PR fetch, since GitHub's PR listings leave it out |
+| `reviewer_teams`       | []ReviewerTeam | Every team asked to review the PR, each with the PR's reviewers who are on it, for showing reviewers under their teams. Absent when the PR has no teams. See [the reviewer team object](#reviewerteam-object) |
+
+#### ReviewerTeam Object
+
+A team asked to review the PR, and which of its reviewers are on the team, as
+GitHub's sidebar lists reviewers under their teams. Worked out by the server
+for each reply carrying the PR, never by a client: the teams are those still
+requested plus those a workflow cycle recorded before GitHub dropped them (the
+high-water mark of `required_teams`), and who is on each comes from GitHub's
+team member lists, which the server keeps in its database for up to four hours
+before asking again. Teams are listed alphabetically.
+
+| Field     | Type     | Description |
+|-----------|----------|-------------|
+| `name`    | string   | Team display name |
+| `slug`    | string   | Team slug |
+| `org`     | string   | Organization that owns the team |
+| `status`  | string   | Where the team's review stands, as in [`required_teams`](#teamreviewstatus-object): `pending`, `approved`, `changes_requested` or `reviewed` |
+| `members` | []string | The PR's reviewers — asked for a review, or having given one — who are on the team, the author left out, sorted without regard to case. A reviewer on several of the PR's teams is under each. Empty when none is, or when the server's token can't list the team's members (it needs `read:org`) |
 
 #### Using the Worktree
 

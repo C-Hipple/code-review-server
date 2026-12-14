@@ -2,10 +2,12 @@ package git_tools
 
 import (
 	"context"
+	"crs/config"
 	"crs/forge"
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/go-github/v74/github"
@@ -21,14 +23,18 @@ import (
 // where each required team actually stands.
 
 const (
-	// teamMembersTTL caches a team's member list. Membership changes on the
-	// scale of weeks, and every PR in a cycle asks about the same handful of
-	// teams, so this keeps the per-cycle cost at roughly one call per team.
-	teamMembersTTL = 30 * time.Minute
+	// TeamMembersTTL is how long a team's member list is used before GitHub
+	// is asked again. Membership changes on the scale of weeks, and every PR
+	// the team is asked to review wants the list — the review list's team
+	// standing every cycle, the review view's reviewers grouped by team on
+	// every open — so it is kept in the database (TeamMembers), where it also
+	// outlives a restart.
+	TeamMembersTTL = 4 * time.Hour
 
-	// teamMembersErrTTL caches a failed member lookup briefly. A token without
-	// read:org can't list members at all, and retrying that per PR per cycle
-	// would burn the budget for an answer that isn't coming.
+	// teamMembersErrTTL caches a failed member lookup briefly, in memory
+	// only. A token without read:org can't list members at all, and retrying
+	// that per PR per cycle would burn the budget for an answer that isn't
+	// coming.
 	teamMembersErrTTL = 5 * time.Minute
 )
 
@@ -164,6 +170,20 @@ func reviewRequestHistoryREST(ctx context.Context, client *github.Client, owner,
 	return history.history, nil
 }
 
+// TeamRefOf is team as a TeamRef. A team GitHub names without its organization
+// is taken to belong to owner, the repository's owner, which owns the teams
+// asked to review its PRs in practice.
+func TeamRefOf(team *github.Team, owner string) TeamRef {
+	ref := TeamRef{Name: team.GetName(), Slug: team.GetSlug(), Org: teamOrg(team)}
+	if ref.Org == "" {
+		ref.Org = owner
+	}
+	if ref.Name == "" {
+		ref.Name = ref.Slug
+	}
+	return ref
+}
+
 // teamOrg is the login of the organization that owns team. The team an issue
 // event names leaves its organization out, but its html_url —
 // https://github.com/orgs/<org>/teams/<slug> — carries it.
@@ -266,44 +286,144 @@ func (c *reviewRequestCollector) addTeam(team TeamRef) {
 	c.history.Teams = append(c.history.Teams, team)
 }
 
-// GetTeamMembers returns the logins of everyone on org/slug, cached (see
-// teamMembersTTL). The second return value reports whether the answer is known:
-// a token without read:org gets (nil, false) rather than an empty team, which
-// is the difference between "nobody is on this team" and "we can't tell".
+// GetTeamMembers returns the logins of everyone on org/slug, as GitHub listed
+// them within the last TeamMembersTTL. The second return value reports whether
+// the answer is known: a token without read:org gets (nil, false) rather than
+// an empty team, which is the difference between "nobody is on this team" and
+// "we can't tell".
 func GetTeamMembers(org, slug string) ([]string, bool) {
 	if org == "" || slug == "" || !HasToken() {
 		return nil, false
 	}
-
-	cacheKey := "team_members:" + org + "/" + slug
-	if val, found := GlobalCache.Get(cacheKey); found {
-		members, ok := val.([]string)
-		return members, ok && members != nil
+	if members, ok := storedTeamMembers(org, slug); ok {
+		return members, true
 	}
+	key := strings.ToLower(org + "/" + slug)
+	if _, failed := GlobalCache.Get("team_members_failed:" + key); failed {
+		return nil, false
+	}
+	// A cycle resolves many PRs at once, mostly asking about the same few
+	// teams: the first to miss fetches, the rest wait for its answer.
+	return teamMemberFlights.do(key, func() ([]string, bool) {
+		// Stored by a fetch that finished since the look above.
+		if members, ok := storedTeamMembers(org, slug); ok {
+			return members, true
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		members, err := fetchTeamMembers(ctx, org, slug)
+		if err != nil {
+			slog.Warn("Failed to list team members; that team's review status will show as reviewed rather than approved, and its reviewers won't be grouped under it",
+				"org", org, "team", slug, "error", err)
+			GlobalCache.Set("team_members_failed:"+key, true, teamMembersErrTTL)
+			return nil, false
+		}
+		storeTeamMembers(org, slug, members)
+		return members, true
+	})
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
+// fetchTeamMembers lists a team's members from GitHub, every page of them; a
+// variable so tests can answer for GitHub.
+var fetchTeamMembers = func(ctx context.Context, org, slug string) ([]string, error) {
 	members, err := ListAllPages("teams/members", func(opts *github.ListOptions) ([]*github.User, *github.Response, error) {
 		return GetGithubClient().Teams.ListTeamMembersBySlug(ctx, org, slug,
 			&github.TeamListTeamMembersOptions{ListOptions: *opts})
 	})
 	if err != nil {
-		slog.Warn("Failed to list team members; that team's review status will show as reviewed rather than approved",
-			"org", org, "team", slug, "error", err)
-		// A nil value caches the failure: Get finds it and reports "unknown".
-		GlobalCache.Set(cacheKey, []string(nil), teamMembersErrTTL)
-		return nil, false
+		return nil, err
 	}
-
 	logins := []string{}
 	for _, member := range members {
 		if login := member.GetLogin(); login != "" {
 			logins = append(logins, login)
 		}
 	}
-	GlobalCache.Set(cacheKey, logins, teamMembersTTL)
-	return logins, true
+	return logins, nil
+}
+
+// teamMembersNow is the clock TeamMembersTTL is measured on; tests move it.
+var teamMembersNow = time.Now
+
+// storedTeamMembers is org/slug's member list when one fetched within
+// TeamMembersTTL is stored: in the database, or in memory for a process
+// without one.
+func storedTeamMembers(org, slug string) ([]string, bool) {
+	db := config.C().DB
+	if db == nil {
+		val, found := GlobalCache.Get(teamMembersMemoryKey(org, slug))
+		members, ok := val.([]string)
+		return members, found && ok
+	}
+	list, ok, err := db.GetTeamMembers(org, slug)
+	if err != nil {
+		slog.Warn("Failed to read stored team members", "org", org, "team", slug, "error", err)
+		return nil, false
+	}
+	if !ok || teamMembersNow().Sub(list.FetchedAt) >= TeamMembersTTL {
+		return nil, false
+	}
+	return list.Members, true
+}
+
+// storeTeamMembers keeps a list just fetched, and drops the lists past
+// TeamMembersTTL, which nothing reads again.
+func storeTeamMembers(org, slug string, members []string) {
+	db := config.C().DB
+	if db == nil {
+		GlobalCache.Set(teamMembersMemoryKey(org, slug), members, TeamMembersTTL)
+		return
+	}
+	now := teamMembersNow()
+	if err := db.UpsertTeamMembers(org, slug, members, now); err != nil {
+		slog.Warn("Failed to store team members", "org", org, "team", slug, "error", err)
+	}
+	if _, err := db.DeleteTeamMembersFetchedBefore(now.Add(-TeamMembersTTL)); err != nil {
+		slog.Warn("Failed to drop expired team member lists", "error", err)
+	}
+}
+
+func teamMembersMemoryKey(org, slug string) string {
+	return "team_members:" + strings.ToLower(org+"/"+slug)
+}
+
+// teamMemberFlights shares one fetch of a team's members between the callers
+// asking for it at once.
+var teamMemberFlights teamMemberFlightGroup
+
+type teamMemberFlightGroup struct {
+	mu    sync.Mutex
+	calls map[string]*teamMemberFlight
+}
+
+type teamMemberFlight struct {
+	done    chan struct{}
+	members []string
+	known   bool
+}
+
+func (g *teamMemberFlightGroup) do(key string, fetch func() ([]string, bool)) ([]string, bool) {
+	g.mu.Lock()
+	if f, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		<-f.done
+		return f.members, f.known
+	}
+	if g.calls == nil {
+		g.calls = map[string]*teamMemberFlight{}
+	}
+	f := &teamMemberFlight{done: make(chan struct{})}
+	g.calls[key] = f
+	g.mu.Unlock()
+
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		close(f.done)
+	}()
+	f.members, f.known = fetch()
+	return f.members, f.known
 }
 
 // GetTeamMembersForTeams resolves the member lists of several teams at once,

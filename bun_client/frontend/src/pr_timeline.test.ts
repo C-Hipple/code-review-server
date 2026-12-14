@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import type { Comment, CommitInfo, PRMetadata, ReviewData } from './components/review/types';
+import type {
+    Comment,
+    CommitInfo,
+    PRMetadata,
+    ReviewData,
+    ReviewerTeam,
+} from './components/review/types';
 import {
     buildPRTimeline,
     commitBody,
@@ -7,6 +13,7 @@ import {
     foldTimeline,
     hunkTail,
     loadConversationCollapsed,
+    reviewerGroups,
     reviewerStandings,
     saveConversationCollapsed,
     shortSha,
@@ -345,31 +352,135 @@ describe('foldTimeline', () => {
 });
 
 describe('reviewerStandings', () => {
-    test('one line per reviewer, at their weightiest standing', () => {
+    test('one line per reviewer, at their weightiest standing, by login', () => {
         const standings = reviewerStandings(
             metadata({
-                commented_by: ['bob', 'carol'],
-                approved_by: ['carol'],
+                commented_by: ['bob', 'Carol'],
+                approved_by: ['Carol'],
                 changes_requested_by: ['dana'],
                 reviewers: ['bob', 'erin'],
-                requested_teams: ['core'],
+                requested_teams: ['frontend'],
             })
         );
-        const byLogin = Object.fromEntries(
-            standings.map(s => [(s.team ? 'team:' : '') + s.login, s.state])
-        );
-        expect(byLogin).toEqual({
+        expect(standings).toEqual([
             // Asked again after commenting: the old review is stale.
-            bob: 'requested',
-            carol: 'approved',
-            dana: 'changes_requested',
-            erin: 'requested',
-            'team:core': 'requested',
-        });
+            { login: 'bob', state: 'requested' },
+            { login: 'Carol', state: 'approved' },
+            { login: 'dana', state: 'changes_requested' },
+            { login: 'erin', state: 'requested' },
+        ]);
     });
 
     test('leaves out the author answering their own threads', () => {
         expect(reviewerStandings(metadata({ commented_by: ['alice'] }))).toEqual([]);
+    });
+});
+
+describe('reviewerGroups', () => {
+    const team = (over: Partial<ReviewerTeam> & { name: string }): ReviewerTeam => ({
+        slug: over.name.toLowerCase(),
+        org: 'acme',
+        status: 'pending',
+        members: [],
+        ...over,
+    });
+
+    test("puts each reviewer under every team the server says they're on", () => {
+        const groups = reviewerGroups(
+            metadata({
+                approved_by: ['bob'],
+                commented_by: ['carol'],
+                reviewers: ['dana', 'erin'],
+                requested_teams: ['Frontend', 'Platform'],
+                reviewer_teams: [
+                    team({ name: 'Docs', status: 'approved', members: ['bob'] }),
+                    // A login spelled differently from the review's still
+                    // finds its reviewer.
+                    team({ name: 'Frontend', members: ['Bob', 'dana'] }),
+                    team({ name: 'Platform' }),
+                ],
+            })
+        );
+
+        expect(groups.teams).toEqual([
+            {
+                key: 'acme/docs',
+                name: 'Docs',
+                ref: 'acme/docs',
+                state: 'approved',
+                members: [{ login: 'bob', state: 'approved' }],
+            },
+            {
+                key: 'acme/frontend',
+                name: 'Frontend',
+                ref: 'acme/frontend',
+                state: 'requested',
+                // bob again: a reviewer on two of the PR's teams is under both.
+                members: [
+                    { login: 'bob', state: 'approved' },
+                    { login: 'dana', state: 'requested' },
+                ],
+            },
+            {
+                key: 'acme/platform',
+                name: 'Platform',
+                ref: 'acme/platform',
+                state: 'requested',
+                members: [],
+            },
+        ]);
+        // Only those on none of the teams stand on their own.
+        expect(groups.reviewers).toEqual([
+            { login: 'carol', state: 'commented' },
+            { login: 'erin', state: 'requested' },
+        ]);
+    });
+
+    test("reads each of the server's team states", () => {
+        const states = reviewerGroups(
+            metadata({
+                reviewer_teams: [
+                    team({ name: 'A', status: 'pending' }),
+                    team({ name: 'B', status: 'approved' }),
+                    team({ name: 'C', status: 'changes_requested' }),
+                    team({ name: 'D', status: 'reviewed' }),
+                    team({ name: 'E', status: 'something new' }),
+                ],
+            })
+        ).teams.map(t => t.state);
+        expect(states).toEqual([
+            'requested',
+            'approved',
+            'changes_requested',
+            'reviewed',
+            'reviewed',
+        ]);
+    });
+
+    test('leaves out members who are not reviewers, the author included', () => {
+        const groups = reviewerGroups(
+            metadata({
+                reviewers: ['bob'],
+                reviewer_teams: [team({ name: 'Frontend', members: ['alice', 'bob', 'zed'] })],
+            })
+        );
+        expect(groups.teams[0].members).toEqual([{ login: 'bob', state: 'requested' }]);
+        expect(groups.reviewers).toEqual([]);
+    });
+
+    test("without the server's teams, lists the requested teams with nobody under them", () => {
+        const groups = reviewerGroups(
+            metadata({ reviewers: ['bob'], requested_teams: ['Platform', 'Frontend', 'Platform'] })
+        );
+        expect(groups.teams).toEqual([
+            { key: 'Frontend', name: 'Frontend', ref: '', state: 'requested', members: [] },
+            { key: 'Platform', name: 'Platform', ref: '', state: 'requested', members: [] },
+        ]);
+        expect(groups.reviewers).toEqual([{ login: 'bob', state: 'requested' }]);
+        // An empty list from the server reads the same way.
+        expect(
+            reviewerGroups(metadata({ requested_teams: ['Frontend'], reviewer_teams: [] })).teams
+        ).toHaveLength(1);
     });
 });
 

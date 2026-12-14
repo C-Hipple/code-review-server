@@ -110,6 +110,23 @@ export interface PRMetadata {
     merged_by?: string;
     // The auto-approve verdict, when a section holding the PR turns that on.
     auto_approve?: AutoApproveBadge | null;
+    // Every team asked to review the PR, each with the reviewers on it, as the
+    // server works out from GitHub's team members. Absent when the PR has no
+    // teams, and from an older server, where requested_teams names them.
+    reviewer_teams?: ReviewerTeam[];
+}
+
+// A team asked to review the PR (server/reviewer_teams.go): where its review
+// stands and the PR's reviewers on it — asked for a review or having given one,
+// the author left out. A reviewer on several of the PR's teams is a member of
+// each; `members` is empty when none is, or the server can't list the team.
+export interface ReviewerTeam {
+    name: string;
+    slug: string;
+    org: string;
+    // "pending" | "approved" | "changes_requested" | "reviewed"
+    status: string;
+    members: string[];
 }
 
 // One of the PR's commits, oldest first as GitHub lists them. `author` is the

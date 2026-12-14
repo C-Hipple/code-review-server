@@ -48,6 +48,40 @@ test.describe('review view', () => {
         expect(getPR.params).toEqual({ Owner: 'acme', Repo: 'widgets', Number: 42 });
     });
 
+    test('lists each reviewer under every team they are on', async ({ page }) => {
+        await openReview(page);
+
+        const reviewers = page
+            .getByRole('complementary', { name: 'Pull request details' })
+            .getByRole('list', { name: 'Reviewers', exact: true });
+        // The teams first, alphabetically, each with its reviewers under it;
+        // then those on no team.
+        const rows = reviewers.locator(':scope > li');
+        await expect(rows).toHaveText([/^⚇\s*Docs/, /^⚇\s*Frontend/, /^⚇\s*Platform/, /erin/]);
+
+        // bob is on two of the teams, and under both.
+        const docs = reviewers.getByRole('list', { name: 'Reviewers on Docs' });
+        await expect(docs.getByRole('listitem')).toHaveText([/bob/]);
+        const frontend = reviewers.getByRole('list', { name: 'Reviewers on Frontend' });
+        await expect(frontend.getByRole('listitem')).toHaveText([/bob/, /carol/]);
+        await expect(
+            frontend
+                .getByRole('listitem')
+                .filter({ hasText: 'carol' })
+                .getByLabel(/Review requested/)
+        ).toBeVisible();
+        // Nobody reviewing is on Platform: its row stands alone, still asked.
+        await expect(reviewers.getByRole('list', { name: 'Reviewers on Platform' })).toHaveCount(0);
+        await expect(rows.nth(2).getByLabel(/awaiting a member's review/)).toBeVisible();
+        // Docs's request was taken off by bob's comment.
+        await expect(
+            rows
+                .nth(0)
+                .getByLabel(/^Reviewed/)
+                .first()
+        ).toBeVisible();
+    });
+
     test('puts the toolbar down the sidebar while it is below the fold', async ({
         page,
         backend,

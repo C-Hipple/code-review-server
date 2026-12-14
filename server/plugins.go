@@ -21,11 +21,25 @@ const pluginTimeout = 5 * time.Minute
 // can shorten it.
 var lostPendingAfter = pluginTimeout + time.Minute
 
+// Plugin result statuses the runner writes itself; a run's own outcome is
+// "success" or "error", and "deferred" is MarkPluginDeferred's placeholder.
+const (
+	// pluginStatusPending is a run in progress: its process running, or an
+	// intermediate response the server is polling the plugin about.
+	pluginStatusPending = "pending"
+	pluginStatusSuccess = "success"
+	pluginStatusError   = "error"
+)
+
 // pendingRunLost reports whether a stored row is a "pending" one whose run
 // can't still be going (see lostPendingAfter). Such a row settles nothing: the
-// plugin counts as not run at its SHA.
+// plugin counts as not run at its SHA. An intermediate response is never
+// lost this way: no process is running for it between polls, however long the
+// job takes, and a server that starts up or runs the PR's plugins picks its
+// polling up again (see plugin_polling.go).
 func pendingRunLost(row database.PluginResultRow) bool {
-	return row.Status == "pending" && !row.UpdatedAt.IsZero() && time.Since(row.UpdatedAt) > lostPendingAfter
+	return row.Status == pluginStatusPending && !row.UpdatedAt.IsZero() && time.Since(row.UpdatedAt) > lostPendingAfter &&
+		!polledResult(row)
 }
 
 // maxAutomaticPluginProcs caps how many automatic plugin runs execute at once.
@@ -67,6 +81,11 @@ const (
 	// PluginCallRerun is a requested rerun of a plugin that would otherwise
 	// have run automatically.
 	PluginCallRerun PluginCallType = "rerun"
+	// PluginCallPoll is a poll of a plugin whose run answered with an
+	// intermediate response (see plugin_polling.go), passed with the response's
+	// poll token in --poll-token. It is never stored: the result keeps the
+	// call type of the run the poll continues.
+	PluginCallPoll PluginCallType = "poll"
 )
 
 // callTypeFor maps a plugin and the way RunPluginsForce was invoked onto the
@@ -203,7 +222,10 @@ func RunSectionPlugins(owner, repo string, number int) {
 		if !always[plugin.Name] {
 			continue
 		}
-		if head == "" || !runSettled(owner, repo, number, plugin.Name, head, PluginCallExplicit) {
+		// A settled run is still due when its result is an intermediate
+		// response nothing here is polling: executePlugin takes the polling up.
+		if head == "" || !runSettled(owner, repo, number, plugin.Name, head, PluginCallExplicit) ||
+			orphanedPoll(owner, repo, number, plugin.Name, head) {
 			due = append(due, plugin.Name)
 		}
 	}
@@ -211,22 +233,86 @@ func RunSectionPlugins(owner, repo string, number int) {
 		return
 	}
 
-	details, err := GetPRDetails(owner, repo, number, false)
+	inputs, sha, err := pluginInputsFromCaches(owner, repo, number)
 	if err != nil {
 		slog.Error("Error fetching PR details for section plugins", "repo", repo, "pr", number, "error", err)
 		return
 	}
-	commentsJSON := "[]"
+	slog.Info("Running the plugins the PR's sections always run", "repo", repo, "pr", number, "plugins", due)
+	RunPluginsForce(owner, repo, number, sha, inputs.diff, inputs.comments, inputs.metadata, inputs.branch, false, due)
+}
+
+// pluginInputs is what a plugin can be handed about a PR besides which PR it
+// is, each passed only when the plugin's config includes it (pluginArgs).
+type pluginInputs struct {
+	diff     string // --diff
+	comments string // --comments: the PR's comments as JSON
+	metadata string // --headers: pluginMetadataJSON
+	branch   string // --branch: the head branch
+}
+
+// pluginInputsFromCaches gathers a PR's plugin inputs from the DB caches, the
+// way a rerun reads them, with the head SHA they are for.
+func pluginInputsFromCaches(owner, repo string, number int) (pluginInputs, string, error) {
+	db := config.C().DB
+	details, err := GetPRDetails(owner, repo, number, false)
+	if err != nil {
+		return pluginInputs{}, "", err
+	}
+	inputs := pluginInputs{comments: "[]", metadata: "{}", diff: details.Diff, branch: details.Metadata.HeadRef}
 	if rawComments, _ := db.GetPRComments(number, repo); rawComments != "" {
-		commentsJSON = rawComments
+		inputs.comments = rawComments
+	}
+	if metadataJSON, err := pluginMetadataJSON(details.Metadata); err == nil {
+		inputs.metadata = string(metadataJSON)
 	}
 	sha, _, _ := db.GetPullRequestSHAs(number, repo)
-	metadataJSON, err := pluginMetadataJSON(details.Metadata)
-	if err != nil {
-		metadataJSON = []byte("{}")
+	return inputs, sha, nil
+}
+
+// pluginArgs is a plugin's command line for a run of callType: the PR it is
+// about and why it runs, then the inputs its config includes.
+func pluginArgs(plugin config.Plugin, owner, repo string, number int, callType PluginCallType, inputs pluginInputs) []string {
+	args := []string{
+		"--owner", owner,
+		"--repo", repo,
+		"--number", fmt.Sprintf("%d", number),
+		"--call-type", string(callType),
 	}
-	slog.Info("Running the plugins the PR's sections always run", "repo", repo, "pr", number, "plugins", due)
-	RunPluginsForce(owner, repo, number, sha, details.Diff, commentsJSON, string(metadataJSON), details.Metadata.HeadRef, false, due)
+	if plugin.IncludeDiff {
+		args = append(args, "--diff", inputs.diff)
+	}
+	if plugin.IncludeComments {
+		args = append(args, "--comments", inputs.comments)
+	}
+	if plugin.IncludeHeaders {
+		args = append(args, "--headers", inputs.metadata)
+	}
+	if plugin.IncludeBranch {
+		args = append(args, "--branch", inputs.branch)
+	}
+	return args
+}
+
+// runPluginProcess runs a plugin with args, bounded by pluginTimeout, logging
+// whatever it wrote to stderr.
+func runPluginProcess(plugin config.Plugin, args []string) (subprocess.Output, error) {
+	out, err := subprocess.Run(context.Background(), subprocess.Command{
+		Name:    plugin.Command,
+		Args:    args,
+		Env:     plugin.Env(),
+		Timeout: pluginTimeout,
+	})
+	if out.Stderr != "" {
+		slog.Warn("Plugin stderr", "plugin", plugin.Name, "stderr", out.Stderr)
+	}
+	return out, err
+}
+
+// pluginErrorResult is what a failed run stores as the plugin's result: the
+// error, and what the plugin printed before it.
+func pluginErrorResult(err error, out subprocess.Output) string {
+	return fmt.Sprintf("Error: %v\nStderr: %s\nStdout: %s", err, out.Stderr, out.Stdout)
 }
 
 // pluginMetadataJSON is a PR's metadata as plugins (--headers) and AI
@@ -241,7 +327,8 @@ func pluginMetadataJSON(md PRMetadata) ([]byte, error) {
 
 // runSettled reports whether the stored result for a plugin settles an
 // unforced run of callType at sha, so that run isn't made: any result at sha
-// does - pending, success or error - apart from the "deferred" placeholder and
+// does - pending (an intermediate response a poll follows included), success
+// or error - apart from the "deferred" placeholder and
 // a pending row whose run was lost (pendingRunLost), except that an automatic
 // result doesn't settle a requested run. That is the run a section that
 // always runs the plugin makes in place of the automatic one, which a PR new
@@ -264,8 +351,11 @@ func runSettled(owner, repo string, number int, plugin, sha string, callType Plu
 // says why the run was triggered and is what the plugin is told. force says
 // someone is waiting on the run: it executes at once, even when a result for
 // this SHA is stored. An unforced run executes once per SHA (see runSettled)
-// and waits its turn behind the other background runs.
+// and waits its turn behind the other background runs. A run that answers
+// with an intermediate response is stored as still pending and polled until
+// it gives a final one (see plugin_polling.go).
 func executePlugin(plugin config.Plugin, owner, repo string, number int, sha string, diff string, commentsJSON string, metadataJSON string, branch string, callType PluginCallType, force bool) {
+	inputs := pluginInputs{diff: diff, comments: commentsJSON, metadata: metadataJSON, branch: branch}
 	if !force {
 		key := fmt.Sprintf("%s/%s#%d/%s@%s/%s", owner, repo, number, plugin.Name, sha, callType)
 		if _, queued := queuedPluginRuns.LoadOrStore(key, struct{}{}); queued {
@@ -276,6 +366,9 @@ func executePlugin(plugin config.Plugin, owner, repo string, number int, sha str
 
 		if runSettled(owner, repo, number, plugin.Name, sha, callType) {
 			slog.Debug("Skipping plugin execution - SHA unchanged", "plugin", plugin.Name, "sha", sha, "call_type", callType)
+			// The result settling it may be an intermediate response whose
+			// poll went away with its process: poll it from here.
+			resumeOrphanedPoll(plugin, owner, repo, number, sha, inputs)
 			return
 		}
 	}
@@ -297,7 +390,7 @@ func executePlugin(plugin config.Plugin, owner, repo string, number int, sha str
 	}
 
 	// Set status to pending
-	written, err := storePluginResult(owner, repo, number, plugin.Name, "", "pending", sha, callType)
+	written, err := storePluginResult(owner, repo, number, plugin.Name, "", pluginStatusPending, sha, callType)
 	if err != nil {
 		slog.Error("Failed to set plugin status to pending", "plugin", plugin.Name, "error", err)
 	} else if !written {
@@ -306,40 +399,11 @@ func executePlugin(plugin config.Plugin, owner, repo string, number int, sha str
 		return
 	}
 
-	// Construct command using CLI arguments
-	args := []string{
-		"--owner", owner,
-		"--repo", repo,
-		"--number", fmt.Sprintf("%d", number),
-		"--call-type", string(callType),
-	}
-
-	if plugin.IncludeDiff {
-		args = append(args, "--diff", diff)
-	}
-	if plugin.IncludeComments {
-		args = append(args, "--comments", commentsJSON)
-	}
-	if plugin.IncludeHeaders {
-		args = append(args, "--headers", metadataJSON)
-	}
-	if plugin.IncludeBranch {
-		args = append(args, "--branch", branch)
-	}
-
-	out, err := subprocess.Run(context.Background(), subprocess.Command{
-		Name:    plugin.Command,
-		Args:    args,
-		Env:     plugin.Env(),
-		Timeout: pluginTimeout,
-	})
+	out, err := runPluginProcess(plugin, pluginArgs(plugin, owner, repo, number, callType, inputs))
 	resultStr := out.Stdout
-	if out.Stderr != "" {
-		slog.Warn("Plugin stderr", "plugin", plugin.Name, "stderr", out.Stderr)
-	}
 	if err != nil {
 		slog.Error("Plugin execution failed", "plugin", plugin.Name, "error", err, "call_type", callType, "stderr", out.Stderr)
-		if _, upsertErr := storePluginResult(owner, repo, number, plugin.Name, fmt.Sprintf("Error: %v\nStderr: %s\nStdout: %s", err, out.Stderr, resultStr), "error", sha, callType); upsertErr != nil {
+		if _, upsertErr := storePluginResult(owner, repo, number, plugin.Name, pluginErrorResult(err, out), pluginStatusError, sha, callType); upsertErr != nil {
 			slog.Error("Failed to store plugin error result", "plugin", plugin.Name, "error", upsertErr)
 		}
 		return
@@ -347,8 +411,26 @@ func executePlugin(plugin config.Plugin, owner, repo string, number int, sha str
 
 	slog.Info("Plugin executed", "plugin", plugin.Name, "result_len", len(resultStr), "sha", sha, "call_type", callType)
 
+	// The plugin started work that outlives it: keep the run pending, showing
+	// what the plugin said so far, and poll it for the rest.
+	if response := ParsePluginOutput(resultStr); response.Intermediate() {
+		written, err := storePluginResult(owner, repo, number, plugin.Name, resultStr, pluginStatusPending, sha, callType)
+		if err != nil {
+			slog.Error("Failed to store plugin intermediate result", "plugin", plugin.Name, "error", err)
+			return
+		}
+		if written {
+			startPolling(&pluginPoll{
+				plugin: plugin, owner: owner, repo: repo, number: number, sha: sha,
+				callType: callType, force: force, inputs: inputs,
+				result: resultStr, token: response.PollToken,
+			})
+		}
+		return
+	}
+
 	// Store result
-	_, err = storePluginResult(owner, repo, number, plugin.Name, resultStr, "success", sha, callType)
+	_, err = storePluginResult(owner, repo, number, plugin.Name, resultStr, pluginStatusSuccess, sha, callType)
 	if err != nil {
 		slog.Error("Failed to store plugin result", "plugin", plugin.Name, "error", err)
 	}
@@ -367,7 +449,7 @@ func storePluginResult(owner, repo string, number int, plugin, result, status, s
 	}
 	notifyPluginOutputChanged(owner, repo, number, plugin, status)
 	// A check landing may be the last one an auto-approve decision waits for.
-	if status != "pending" {
+	if status != pluginStatusPending {
 		go checkAutoApprove(owner, repo, number)
 	}
 	return true, nil

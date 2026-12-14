@@ -1,6 +1,7 @@
 package database
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -125,5 +126,67 @@ func TestUpsertPluginResultKeepsARequestedRunFromAnAutomaticOne(t *testing.T) {
 	}
 	if _, _, callType, _ := db.GetPluginResultState("owner", "repo", 1, "validator"); callType != "automatic" {
 		t.Errorf("call type = %q, want automatic", callType)
+	}
+}
+
+func TestReplacePolledPluginResultOnlyReplacesTheResultAPollFollows(t *testing.T) {
+	const polled = `{"result_state": "intermediate", "poll_token": "job-1"}`
+	tests := []struct {
+		name                  string
+		result, status, sha   string
+		callType              string
+		missing, wantReplaced bool
+	}{
+		{name: "the result it follows", result: polled, status: "pending", sha: "sha-1", callType: "automatic", wantReplaced: true},
+		{name: "cleared by a rerun", missing: true},
+		{name: "a newer answer from another poll", result: `{"result_state": "intermediate", "poll_token": "job-2"}`, status: "pending", sha: "sha-1", callType: "automatic"},
+		{name: "a run at a newer head", result: polled, status: "pending", sha: "sha-2", callType: "automatic"},
+		{name: "a requested run's", result: polled, status: "pending", sha: "sha-1", callType: "rerun"},
+		{name: "already final", result: polled, status: "success", sha: "sha-1", callType: "automatic"},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			if !tt.missing {
+				if _, err := db.UpsertPluginResult("owner", "repo", i, "p", tt.result, tt.status, tt.sha, tt.callType); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replaced, err := db.ReplacePolledPluginResult("owner", "repo", i, "p", "sha-1", "automatic", polled, "Done", "success")
+			if err != nil || replaced != tt.wantReplaced {
+				t.Fatalf("replaced %v, err %v; want %v", replaced, err, tt.wantReplaced)
+			}
+			row, ok, _ := db.GetPluginResultRow("owner", "repo", i, "p")
+			switch {
+			case tt.missing && ok:
+				t.Errorf("wrote %+v over a cleared result", row)
+			case tt.wantReplaced && (row.Result != "Done" || row.Status != "success" || row.CallType != "automatic"):
+				t.Errorf("stored %+v", row)
+			case !tt.missing && !tt.wantReplaced && (row.Result != tt.result || row.Status != tt.status):
+				t.Errorf("replaced %+v", row)
+			}
+		})
+	}
+}
+
+func TestPendingPluginResultsListsEveryPendingResult(t *testing.T) {
+	db := newTestDB(t)
+	db.UpsertPluginResult("owner", "repo", 1, "running", "", "pending", "sha-1", "automatic")
+	db.UpsertPluginResult("owner", "repo", 2, "polled", `{"result_state": "intermediate"}`, "pending", "sha-2", "rerun")
+	db.UpsertPluginResult("owner", "repo", 1, "done", "report", "success", "sha-1", "automatic")
+	db.MarkPluginDeferred("owner", "repo", 1, "later", "sha-1")
+
+	pending, err := db.PendingPluginResults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range pending {
+		got = append(got, fmt.Sprintf("%s/%s#%d %s %s %s", p.Owner, p.Repo, p.PRNumber, p.Plugin, p.SHA, p.CallType))
+	}
+	slices.Sort(got)
+	want := []string{"owner/repo#1 running sha-1 automatic", "owner/repo#2 polled sha-2 rerun"}
+	if !slices.Equal(got, want) {
+		t.Errorf("pending = %q, want %q", got, want)
 	}
 }

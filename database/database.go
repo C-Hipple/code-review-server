@@ -915,6 +915,63 @@ func (db *DB) MarkPluginDeferred(owner, repo string, prNumber int, pluginName, s
 	return n > 0, err
 }
 
+// ReplacePolledPluginResult replaces the intermediate result a poll follows -
+// prev, stored pending at sha by a run of callType - with what the poll
+// answered, and reports whether it did. Answering prev again still rewrites
+// the row, so its updated_at says the poll is alive. Nothing is written once
+// the row is no longer that result: a rerun cleared it, a run at another head
+// or one someone asked for replaced it, or another crs process's poll of the
+// same job moved it on. Checked and written in one statement.
+func (db *DB) ReplacePolledPluginResult(owner, repo string, prNumber int, pluginName, sha, callType, prev, result, status string) (bool, error) {
+	res, err := db.conn.Exec(
+		`UPDATE PluginResults SET result = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE owner = ? AND repo = ? AND pr_number = ? AND plugin_name = ?
+			AND sha = ? AND status = 'pending' AND COALESCE(call_type, '') = ? AND result = ?`,
+		result, status, owner, repo, prNumber, pluginName, sha, callType, prev,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// StoredPluginResult is a stored plugin result with the PR and plugin it is
+// for.
+type StoredPluginResult struct {
+	Owner    string
+	Repo     string
+	PRNumber int
+	Plugin   string
+	PluginResultRow
+}
+
+// PendingPluginResults returns every plugin result stored as pending, across
+// PRs: runs in progress, and the intermediate results the server polls
+// plugins about.
+func (db *DB) PendingPluginResults() ([]StoredPluginResult, error) {
+	rows, err := db.conn.Query(
+		`SELECT owner, repo, pr_number, plugin_name, ` + pluginResultRowColumns + `
+		 FROM PluginResults WHERE status = 'pending'`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []StoredPluginResult
+	for rows.Next() {
+		var r StoredPluginResult
+		row, err := scanPluginResultRow(rows, &r.Owner, &r.Repo, &r.PRNumber, &r.Plugin)
+		if err != nil {
+			return nil, err
+		}
+		r.PluginResultRow = row
+		results = append(results, r)
+	}
+	return results, rows.Err()
+}
+
 // DeletePluginResultsForPR clears plugin results for a PR to force rerun
 // If pluginName is empty, all plugin results for the PR are deleted
 func (db *DB) DeletePluginResultsForPR(owner, repo string, prNumber int, pluginName string) error {

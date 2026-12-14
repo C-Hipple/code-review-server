@@ -123,7 +123,7 @@ so it asks for no structured output. See
 - **Style Guidelines**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model) (it must support tool calling), to check a PR's diff against your style guide — a single Markdown file, or a whole directory of them. It runs two agentic phases: a reviewer that searches and reads the guide to find violations, then a validator that checks each finding against the guide and drops the ones that are wrong or out of scope, such as a frontend rule applied to backend code. Emits the [response contract](#plugin-response-contract): a markdown body holding the report, plus an annotation on each confirmed violation. Requires `GEMINI_API_KEY`, or `OPENROUTER_API_KEY` on OpenRouter. See [Style Guidelines Plugin](#style-guidelines-plugin) below.
 - **Claude Review**: Runs `claude -p "review PR #<number> on repo <owner>/<repo>" --model sonnet` via the Claude CLI. Written in Zig. Build with `zig build` inside `cmd/claude_review/` and place the resulting binary on your `$PATH`.
 
-Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`).
+Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`), plus `--poll-token` if they answer with [intermediate responses](#long-running-plugins).
 
 ## Call Types
 
@@ -134,6 +134,7 @@ Every invocation carries a `--call-type` flag naming why the plugin is being run
 | `automatic` | The server triggered the run itself, because a PR was fetched or its head SHA changed. |
 | `explicit`  | A deferred (`OnlyOnDemand = true`) plugin was requested by name via `RerunPlugins`, or a plugin runs because the PR is in a section that always runs it (`AlwaysRunPlugins`), in place of the run it would otherwise make automatically. A deferred plugin never runs automatically, so any run of one is an explicit request. |
 | `rerun`     | A plugin that would otherwise run automatically was rerun via `RerunPlugins`. |
+| `poll`      | The server is polling a plugin whose last answer was an [intermediate response](#long-running-plugins), and passes that response's token in `--poll-token`. Only a plugin that gives intermediate responses ever gets this call type. |
 
 `--call-type` is passed on **every** invocation, alongside `--owner`, `--repo` and `--number`, with no configuration option to turn it off. A plugin that rejects unknown flags — anything using Go's `flag` package, Python's `argparse`, or similar — must therefore declare it, even if it ignores the value. Plugins that parse flags loosely need no change.
 
@@ -150,7 +151,7 @@ if callType().Requested() {
 }
 ```
 
-`ParseCallType` maps an unrecognised or empty value to `automatic`, so a plugin built against a different server version keeps working. Plugins that don't act on the value can still call `pluginkit.RegisterCallTypeFlag()` and discard the result, purely so `flag.Parse` accepts the flag — that's what the bundled `summarize_diff`, `security_check`, `style_guidelines` and `claude_review` plugins do.
+`ParseCallType` maps an unrecognised or empty value to `automatic`, so a plugin built against a different server version keeps working. It maps `poll` to `CallTypePoll`, which is never `Requested()`: a poll continues a run rather than being a new request (see [Long-Running Plugins](#long-running-plugins)). Plugins that don't act on the value can still call `pluginkit.RegisterCallTypeFlag()` and discard the result, purely so `flag.Parse` accepts the flag — that's what the bundled `summarize_diff`, `security_check`, `style_guidelines` and `claude_review` plugins do.
 
 ## Writing a Plugin
 
@@ -158,7 +159,7 @@ You can write a plugin in any language you like. The only requirement is that th
 
 The `example_plugin` included in this repository demonstrates the interface and potential options.
 
-Go plugins living in this repository share `cmd/internal/pluginkit`, which holds the response contract types, the diff line numbering that lets a model anchor annotations, and the model call the bundled LLM plugins make: `pluginkit.ModelFromEnv()` builds the backend `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL` name (see [Choosing a Model](#choosing-a-model)), and its `Generate` takes the prompt and an optional response schema. A plugin that wants a multi-turn tool loop instead starts a `Chat` with `Model.NewChat(system, tools)`: `AddUser` and `AddToolResults` extend the conversation, and `Next` asks for the model's next turn — text, tool calls, or both — optionally requiring a named tool. `Chat` speaks each backend's native tool calling and keeps the transcript in the backend's own shape, so what a model hands back with its calls (Gemini's thought signatures, OpenRouter's reasoning) is resent untouched; the loop itself — which tools to run, when to stop — is the plugin's. `style_guidelines` is the worked example.
+Go plugins living in this repository share `cmd/internal/pluginkit`, which holds the response contract types (and the [intermediate response](#long-running-plugins) a plugin that starts a long job answers with), the diff line numbering that lets a model anchor annotations, and the model call the bundled LLM plugins make: `pluginkit.ModelFromEnv()` builds the backend `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL` name (see [Choosing a Model](#choosing-a-model)), and its `Generate` takes the prompt and an optional response schema. A plugin that wants a multi-turn tool loop instead starts a `Chat` with `Model.NewChat(system, tools)`: `AddUser` and `AddToolResults` extend the conversation, and `Next` asks for the model's next turn — text, tool calls, or both — optionally requiring a named tool. `Chat` speaks each backend's native tool calling and keeps the transcript in the backend's own shape, so what a model hands back with its calls (Gemini's thought signatures, OpenRouter's reasoning) is resent untouched; the loop itself — which tools to run, when to stop — is the plugin's. `style_guidelines` is the worked example.
 
 A plugin whose question has a fixed set of answers — is this PR only a dependency bump? which area of the codebase does it touch? how risky is it to deploy? — can ask a **decisions API** instead of prompting a model and parsing the reply. `pluginkit.DecisionsFromEnv()` builds the client for the plugin's `CRS_LLM_PROVIDER`: Gemini's Decisions API (`gemini-decision-1`, with `GEMINI_API_KEY`) when it names none or `gemini`; a provider with no decisions API yet, such as `openrouter`, is an error. Its `Decide` takes typed questions about one input — yes/no, a choice of options, a score on ordered levels — and returns calibrated probabilities, with no text to parse; the types are the `decisions` package's, shared with the server's [AI features](ai_features.md#decisions):
 
@@ -219,6 +220,10 @@ Each annotation anchors a remark to a line of a file in the PR:
 
 Annotations without a `filename` or a positive `line` are dropped, since they can't be anchored to the diff.
 
+### `result_state` and `poll_token` (optional)
+
+A plugin whose work outlives its run (an external job, say) can answer with `"result_state": "intermediate"` and a `poll_token`. The server then polls it for the result. See [Long-Running Plugins](#long-running-plugins). A response without `result_state` is the plugin's result, as every response was before polling existed.
+
 ### Backwards Compatibility
 
 Output that doesn't match the contract — plain text, invalid JSON, JSON without a `body` object, or an unknown `body_type` — is treated as legacy output and wrapped as:
@@ -227,7 +232,7 @@ Output that doesn't match the contract — plain text, invalid JSON, JSON withou
 {"body": {"body_type": "markdown", "body_content": "<the raw output, verbatim>"}, "annotations": []}
 ```
 
-so existing plugins keep working unchanged. The raw stdout is always stored and returned as-is in the `result` field of `GetPluginOutput`; parsing happens when results are served to clients.
+so existing plugins keep working unchanged. The exception is an [intermediate response](#intermediate-responses): its body is optional, and one it lacks shows as empty. The raw stdout is always stored and returned as-is in the `result` field of `GetPluginOutput`; parsing happens when results are served to clients.
 
 Annotations from every successfully executed plugin for a PR are also aggregated into the `annotations` field of the `GetPR` response (each tagged with the plugin's name), so clients can render them into the diff.
 
@@ -274,6 +279,99 @@ The [Chrome extension](clients.md#chrome-extension) shows a card per configured 
 Annotations are listed beneath the body, sorted by file and line. The extension doesn't render the diff, so each one links to its line in GitHub's own Files changed tab instead (`https://github.com/<owner>/<repo>/pull/<n>/files#diff-<sha256 of the path>R<line>`, the anchor GitHub gives a line on the head side).
 
 **Run**, on a plugin that hasn't run or is deferred, and **Re-run**, on one that has, both call `RerunPlugins` naming that plugin alone, so a deferred plugin runs too. **Re-run all** calls it naming every plugin that runs automatically, rather than with no names, which would also clear the deferred plugins' results: an on-demand result someone asked for is kept. The view reads `GetPluginOutput` again each time the server announces a change to the PR's plugin output ([`Server.PluginOutputChanged`](protocol.md#serverpluginoutputchanged)); it never polls.
+
+## Long-Running Plugins
+
+Some plugins start work that takes much longer than a plugin run should, such as a CI job, a remote agent or a queued analysis. The server stops a plugin after five minutes, so rather than wait, such a plugin answers as soon as the job has started, with an **intermediate response**. The server then polls the plugin until the result is ready.
+
+### Intermediate Responses
+
+An intermediate response is a [response contract](#plugin-response-contract) document with `"result_state": "intermediate"`:
+
+```json
+{
+  "result_state": "intermediate",
+  "poll_token": "{\"job\": 7}",
+  "body": {
+    "body_type": "markdown",
+    "body_content": "Started [job 7](https://ci.example.com/jobs/7); results in about 20 minutes."
+  }
+}
+```
+
+| Field          | Type   | Description |
+|----------------|--------|-------------|
+| `result_state` | string | `intermediate` while the plugin's work is still going. `final`, the default, marks the plugin's result, so a final response can leave the field out. Case-insensitive; any other value counts as `final` |
+| `poll_token`   | string | Optional. Handed back to the plugin on the next poll in `--poll-token`. Put in it whatever the poll needs to find the job: its ID, or a small JSON document. It goes on the plugin's command line, so keep it small. Ignored on a final response |
+| `body`         | object | Optional on an intermediate response: what to show while the job runs, such as a link to it. A missing body, or one whose `body_type` isn't `markdown` or `html`, shows as empty rather than as the raw JSON |
+| `annotations`  | list   | Allowed, and listed with the body, but kept out of the diff until the final response, as with any run that hasn't finished |
+
+### Polling
+
+The server stores an intermediate response as the plugin's result for the PR's head, with status `pending`, as though the run were still going. Then every 30 seconds it runs the plugin again with the run's flags and values (`--owner`, `--repo`, `--number`, and the content flags the plugin's config includes), with two changes: `--call-type` is `poll`, and `--poll-token` carries the latest intermediate response's `poll_token` (empty if it gave none). Each poll's answer is handled the same way:
+
+- **Another intermediate response**: the job is still going. If it says anything new (a different body or token), it replaces the stored response, and its token is the one handed back next time. Polling goes on.
+- **Anything else**, whether a contract document without `result_state` or plain text: the job is done. The answer is stored as the plugin's result, with status `success`, exactly as a run's output would be. Polling ends.
+- **A non-zero exit, or the five-minute timeout**: the run failed. The poll's error is stored as the result, with status `error`, and polling ends. If a check fails for a passing reason (the job's API briefly unreachable, say), the plugin should answer intermediate again rather than fail.
+
+Polling also ends, without writing anything, when something else replaces the stored result. That happens when `RerunPlugins` clears it (the rerun starts a new job), or when a run at a newer head replaces it after a push. A job started for a head the PR has moved past is abandoned: the plugin isn't told to cancel it. Polling also gives up after six hours of intermediate answers and stores an `error` saying so, so that a job that never finishes, or a plugin that never says it has, isn't polled forever.
+
+Polls are background work, like the run they continue. A poll for an automatic run or a section's run waits for one of the four automatic-run slots. A poll for a run someone asked for (a rerun, or a deferred plugin run by name) doesn't wait.
+
+### What Clients See
+
+While it is being polled, the plugin reads as `pending` in `GetPluginOutput`, like a run in progress, so every client shows it as still running. The intermediate response's body is shown too, so the reviewer can see what the plugin is waiting on. `GetPluginOutput` also marks the plugin `"result_state": "intermediate"`. A subscribed client hears a [`Server.PluginOutputChanged`](protocol.md#serverpluginoutputchanged) with status `pending` each time a poll's answer changes the stored result, and one with `success` or `error` when polling ends. A poll that answers with what is already stored isn't announced.
+
+The result keeps the call type of the run that started the job. An [auto-approve](ai_features.md#auto-approve) section waits for a check that is being polled, as it waits for any running check, and reads its final result.
+
+### Restarts
+
+A poll lives in the server's memory, but the intermediate response it follows is stored, so polling survives the server:
+
+- A server resumes polling as it starts, for every intermediate result at its PR's current head. The plugin's inputs are read from the caches, as a rerun's are.
+- A server running a PR's plugins takes over polling a result that no poll has rewritten for six and a half minutes. A poll rewrites the result every time, even when the answer hasn't changed, so a result that old means the server that was polling it has exited.
+
+Until one of those happens, the result stays pending. The plugin isn't run afresh while its intermediate result stands, so a restart doesn't start a second job. The six-hour limit counts from when the current server started polling.
+
+### Writing a Long-Running Plugin
+
+A plugin that gives intermediate responses has to accept `--call-type poll` and `--poll-token`, and print the JSON above. A plugin that never gives one is never polled, so it needs no change, not even to accept `--poll-token`.
+
+Go plugins in this repository can use `cmd/internal/pluginkit`:
+
+```go
+callType := pluginkit.RegisterCallTypeFlag()   // --call-type
+pollToken := pluginkit.RegisterPollTokenFlag() // --poll-token, passed on polls
+diff := flag.String("diff", "", "PR diff")
+flag.Parse()
+
+var response pluginkit.Response
+if callType().Poll() {
+	job, err := lookUpJob(pollToken())
+	switch {
+	case err != nil:
+		// The CI API had a blip: say so, and keep being polled.
+		response = pluginkit.IntermediateResponse("Couldn't reach CI, trying again: "+err.Error(), pollToken())
+	case !job.Done:
+		response = pluginkit.IntermediateResponse(fmt.Sprintf("[Job %s](%s) is %s.", job.ID, job.URL, job.State), pollToken())
+	default:
+		response = pluginkit.MarkdownResponse(job.Report, job.Annotations)
+	}
+} else {
+	job := startJob(*diff)
+	response = pluginkit.IntermediateResponse(fmt.Sprintf("Started [job %s](%s).", job.ID, job.URL), job.ID)
+}
+pluginkit.EncodeResponse(os.Stdout, response)
+```
+
+- `IntermediateResponse(body, pollToken)` builds an intermediate response with a markdown body.
+- `RegisterPollTokenFlag` declares `--poll-token` and returns its value after `flag.Parse` (empty on a run that isn't a poll).
+- `CallType.Poll` reports whether this invocation is a poll.
+- `Response.Intermediate` reports whether a response is an intermediate one.
+
+A final response's JSON leaves `result_state` and `poll_token` out, so the bundled plugins print exactly what they did before polling existed.
+
+A poll is never `Requested()`. If a plugin needs to know at poll time whether the run was asked for, for example to spend a larger budget on the final report, it can record that in the token it hands back.
 
 ## On-Demand Plugins
 

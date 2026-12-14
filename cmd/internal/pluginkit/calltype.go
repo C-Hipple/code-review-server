@@ -18,6 +18,13 @@ const (
 	// CallTypeRerun is a requested rerun of a plugin that would otherwise have
 	// run automatically.
 	CallTypeRerun CallType = "rerun"
+	// CallTypePoll is the server asking a plugin how a job is doing. The
+	// plugin's last answer was an intermediate response (IntermediateResponse),
+	// and the server hands back that response's token in --poll-token
+	// (RegisterPollTokenFlag). The server only polls a plugin that gave an
+	// intermediate response, so a plugin that never gives one never sees this
+	// call type.
+	CallTypePoll CallType = "poll"
 )
 
 // ParseCallType turns the raw --call-type value into a CallType, falling back
@@ -29,6 +36,8 @@ func ParseCallType(s string) CallType {
 		return CallTypeExplicit
 	case CallTypeRerun:
 		return CallTypeRerun
+	case CallTypePoll:
+		return CallTypePoll
 	default:
 		return CallTypeAutomatic
 	}
@@ -36,9 +45,17 @@ func ParseCallType(s string) CallType {
 
 // Requested reports whether the run was asked for by a person, rather than
 // triggered by the server. Plugins that cache or throttle expensive work
-// should treat a requested run as a reason to redo it.
+// should treat a requested run as a reason to redo it. A poll is never a
+// requested run: it continues one. A plugin that wants to know at poll time
+// whether the run was requested can record that in its poll token.
 func (c CallType) Requested() bool {
 	return c == CallTypeExplicit || c == CallTypeRerun
+}
+
+// Poll reports whether the server is polling the plugin about a job it
+// started (see CallTypePoll), rather than running it afresh.
+func (c CallType) Poll() bool {
+	return c == CallTypePoll
 }
 
 // RegisterCallTypeFlag declares --call-type on the default flag set and returns
@@ -46,6 +63,17 @@ func (c CallType) Requested() bool {
 // since the server always passes it, so plugins that don't act on the value can
 // call this and discard the resolver.
 func RegisterCallTypeFlag() func() CallType {
-	raw := flag.String("call-type", string(CallTypeAutomatic), "why this run was triggered: automatic, explicit or rerun")
+	raw := flag.String("call-type", string(CallTypeAutomatic), "why this run was triggered: automatic, explicit, rerun or poll")
 	return func() CallType { return ParseCallType(*raw) }
+}
+
+// RegisterPollTokenFlag declares --poll-token on the default flag set and
+// returns a resolver to call after flag.Parse. On a poll (CallTypePoll), the
+// server passes the token from the plugin's last intermediate response here,
+// or an empty value if that response gave none. Other runs never get the
+// flag, so the resolver returns "". A plugin that answers with intermediate
+// responses has to declare the flag.
+func RegisterPollTokenFlag() func() string {
+	raw := flag.String("poll-token", "", "on a poll (--call-type poll): the poll_token of the plugin's last intermediate response")
+	return func() string { return *raw }
 }

@@ -48,7 +48,7 @@ Sent every interval while a client is subscribed. If a few intervals pass withou
 
 ### `Server.PluginOutputChanged`
 
-Sent each time a plugin's stored result for a PR is written or cleared, so what [`GetPluginOutput`](#rpchandlergetpluginoutput) returns for that PR has changed: a plugin is marked `pending` as its run starts, then `success` or `error` as it ends; an on-demand plugin is recorded `deferred` whenever the PR's plugins run; and [`RerunPlugins`](#rpchandlerrerunplugins) clears the results it reruns before it replies. A client showing a PR's plugin output reads `GetPluginOutput` again when one names that PR, instead of polling it. The notification names what changed, never the output itself, which can be large.
+Sent each time a plugin's stored result for a PR is written or cleared, so what [`GetPluginOutput`](#rpchandlergetpluginoutput) returns for that PR has changed: a plugin is marked `pending` as its run starts, then `success` or `error` as it ends. A run that answers with an [intermediate response](plugins.md#long-running-plugins) stays `pending` while the server polls the plugin, and is announced, still `pending`, each time a poll's answer changes the stored response; an on-demand plugin is recorded `deferred` whenever the PR's plugins run; and [`RerunPlugins`](#rpchandlerrerunplugins) clears the results it reruns before it replies. A client showing a PR's plugin output reads `GetPluginOutput` again when one names that PR, instead of polling it. The notification names what changed, never the output itself, which can be large.
 
 ```json
 {"method": "Server.PluginOutputChanged", "params": [{"owner": "C-Hipple", "repo": "code-review-server", "number": 303, "plugin": "summarize", "status": "success"}], "id": null}
@@ -935,9 +935,10 @@ Retrieves the output and status of all plugins for a specific pull request.
 | Field         | Type         | Description                                                                       |
 |---------------|--------------|-----------------------------------------------------------------------------------|
 | `result`      | string       | The raw captured stdout of the plugin, unchanged (kept for older clients)          |
-| `status`      | string       | Execution status: `pending`, `success`, `error`, or `deferred`                     |
-| `body`        | PluginBody   | The plugin's output parsed against the [response contract](plugins.md#plugin-response-contract); non-conforming output is wrapped as a `markdown` body holding the raw output |
+| `status`      | string       | Execution status: `pending`, `success`, `error`, or `deferred`. `pending` covers a run in progress, and a run whose plugin gave an intermediate response that the server is polling about |
+| `body`        | PluginBody   | The plugin's output parsed against the [response contract](plugins.md#plugin-response-contract); non-conforming output is wrapped as a `markdown` body holding the raw output. While the server polls a plugin, this is the latest intermediate response's body (empty when it gave none) |
 | `annotations` | []Annotation | Line-level diff annotations declared by the plugin (empty for legacy output)       |
+| `result_state` | string      | `intermediate` while the stored result is an [intermediate response](plugins.md#long-running-plugins) the server is polling the plugin about (`status` is `pending`); absent otherwise |
 
 #### `PluginBody` Object
 | Field          | Type   | Description                            |

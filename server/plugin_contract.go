@@ -29,10 +29,25 @@ import (
 // body object, or an unknown body_type — is treated as legacy output and
 // wrapped as {"body_type": "markdown", "body_content": <raw output>} with no
 // annotations, so existing plugins keep working unchanged.
+//
+// A plugin that starts a long external job can answer before it finishes with
+// an intermediate response, "result_state": "intermediate", optionally with a
+// "poll_token" naming the job. The server stores it as a run still in
+// progress and runs the plugin again every pluginPollInterval with
+// --call-type poll and --poll-token, until an answer isn't intermediate (see
+// plugin_polling.go). Its body is optional: one that is missing or doesn't
+// parse is an empty markdown body, rather than the raw output.
 
 const (
 	BodyTypeMarkdown = "markdown"
 	BodyTypeHTML     = "html"
+
+	// ResultStateFinal is a response that ends the plugin's run: what any
+	// output that doesn't declare result_state is.
+	ResultStateFinal = "final"
+	// ResultStateIntermediate is a response saying the plugin's work is still
+	// going: the server polls the plugin until it gives a final one.
+	ResultStateIntermediate = "intermediate"
 )
 
 // PluginBody is the renderable portion of a plugin response.
@@ -56,6 +71,18 @@ type PluginAnnotation struct {
 type PluginResponse struct {
 	Body        PluginBody         `json:"body"`
 	Annotations []PluginAnnotation `json:"annotations"`
+	// ResultState is ResultStateIntermediate for an intermediate response,
+	// and ResultStateFinal for anything else.
+	ResultState string `json:"result_state"`
+	// PollToken is what an intermediate response asked to be handed back on
+	// the next poll (--poll-token); empty otherwise.
+	PollToken string `json:"poll_token,omitempty"`
+}
+
+// Intermediate reports whether the response is an intermediate one: the
+// plugin's work is still going, and the server polls it for the result.
+func (r PluginResponse) Intermediate() bool {
+	return r.ResultState == ResultStateIntermediate
 }
 
 // rawPluginResponse mirrors PluginResponse with a pointer body so parsing can
@@ -63,31 +90,47 @@ type PluginResponse struct {
 type rawPluginResponse struct {
 	Body        *PluginBody        `json:"body"`
 	Annotations []PluginAnnotation `json:"annotations"`
+	ResultState string             `json:"result_state"`
+	PollToken   string             `json:"poll_token"`
 }
 
 // ParsePluginOutput parses raw plugin stdout against the response contract.
 // Output that doesn't conform is returned whole as a markdown body with no
-// annotations. Annotations missing a filename or a positive line number are
-// dropped, since they can't be anchored to the diff.
+// annotations, unless it is an intermediate response, whose body is optional
+// (empty when missing or unparseable). Annotations missing a filename or a
+// positive line number are dropped, since they can't be anchored to the diff.
 func ParsePluginOutput(raw string) PluginResponse {
 	fallback := PluginResponse{
 		Body:        PluginBody{BodyType: BodyTypeMarkdown, BodyContent: raw},
 		Annotations: []PluginAnnotation{},
+		ResultState: ResultStateFinal,
 	}
 
 	var parsed rawPluginResponse
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.Body == nil {
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return fallback
 	}
-	bodyType := strings.ToLower(strings.TrimSpace(parsed.Body.BodyType))
-	if bodyType != BodyTypeMarkdown && bodyType != BodyTypeHTML {
+	response := PluginResponse{
+		Body:        PluginBody{BodyType: BodyTypeMarkdown},
+		Annotations: []PluginAnnotation{},
+		ResultState: ResultStateFinal,
+	}
+	if strings.EqualFold(strings.TrimSpace(parsed.ResultState), ResultStateIntermediate) {
+		response.ResultState = ResultStateIntermediate
+		response.PollToken = parsed.PollToken
+	}
+
+	var bodyType string
+	if parsed.Body != nil {
+		bodyType = strings.ToLower(strings.TrimSpace(parsed.Body.BodyType))
+	}
+	switch {
+	case bodyType == BodyTypeMarkdown || bodyType == BodyTypeHTML:
+		response.Body = PluginBody{BodyType: bodyType, BodyContent: parsed.Body.BodyContent}
+	case !response.Intermediate():
 		return fallback
 	}
 
-	response := PluginResponse{
-		Body:        PluginBody{BodyType: bodyType, BodyContent: parsed.Body.BodyContent},
-		Annotations: []PluginAnnotation{},
-	}
 	for _, a := range parsed.Annotations {
 		if a.Filename == "" || a.Line < 1 {
 			continue
@@ -105,6 +148,10 @@ type PluginOutput struct {
 	Status      string             `json:"status"`
 	Body        PluginBody         `json:"body"`
 	Annotations []PluginAnnotation `json:"annotations"`
+	// ResultState is "intermediate" while the stored result is an
+	// intermediate response the server polls the plugin about (its status is
+	// pending), and empty otherwise.
+	ResultState string `json:"result_state,omitempty"`
 }
 
 // parsePluginOutputs converts stored plugin results to their client-facing
@@ -113,12 +160,16 @@ func parsePluginOutputs(results map[string]database.PluginResult) map[string]Plu
 	outputs := make(map[string]PluginOutput, len(results))
 	for name, res := range results {
 		parsed := ParsePluginOutput(res.Result)
-		outputs[name] = PluginOutput{
+		out := PluginOutput{
 			Result:      res.Result,
 			Status:      res.Status,
 			Body:        parsed.Body,
 			Annotations: parsed.Annotations,
 		}
+		if res.Status == pluginStatusPending && parsed.Intermediate() {
+			out.ResultState = ResultStateIntermediate
+		}
+		outputs[name] = out
 	}
 	return outputs
 }

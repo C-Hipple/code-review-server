@@ -47,6 +47,9 @@ func RunServer() {
 	// And each step of a review chat.
 	chatManager.OnChange = notifyChatChanged
 	stopChatAgentsOnSignal()
+	// Pick up the polls of plugins still working on a long job that the last
+	// server left behind.
+	go ResumePluginPolls()
 	server.ServeCodec(jsonrpc.NewServerCodec(&Stdio{out: out}))
 	// Stdin closed: the client has gone, and the server goes with it, taking
 	// the chats' agents along.
@@ -1916,22 +1919,12 @@ func (h *RPCHandler) RerunPlugins(args *RerunPluginsArgs, reply *RerunPluginsRep
 	// Server.PluginOutputChanged notification as it lands; GetPluginOutput
 	// serves it.
 	go func() {
-		details, err := GetPRDetails(args.Owner, args.Repo, args.Number, false)
+		inputs, sha, err := pluginInputsFromCaches(args.Owner, args.Repo, args.Number)
 		if err != nil {
 			slog.Error("Error fetching PR details for plugin rerun", "repo", args.Repo, "pr", args.Number, "error", err)
 			return
 		}
-
-		commentsJSON := "[]"
-		rawComments, _ := config.C().DB.GetPRComments(args.Number, args.Repo)
-		if rawComments != "" {
-			commentsJSON = rawComments
-		}
-
-		_, sha, _ := config.C().DB.GetPullRequest(args.Number, args.Repo)
-
-		metadataJSON, _ := pluginMetadataJSON(details.Metadata)
-		RunPluginsForce(args.Owner, args.Repo, args.Number, sha, details.Diff, commentsJSON, string(metadataJSON), details.Metadata.HeadRef, true, args.Plugins)
+		RunPluginsForce(args.Owner, args.Repo, args.Number, sha, inputs.diff, inputs.comments, inputs.metadata, inputs.branch, true, args.Plugins)
 	}()
 
 	reply.Okay = true

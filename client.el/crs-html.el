@@ -88,23 +88,32 @@ the tag itself as text instead of the picture."
 (defun crs--shr-render (html-string start)
   "Render HTML-STRING with shr, starting from buffer position START.
 On timeout or error, remove any partial output and insert HTML-STRING as plain text."
-  (let ((do-render
-         (lambda ()
-           (condition-case err
-               (let ((dom (libxml-parse-html-region start (point))))
-                 (delete-region start (point))
-                 (shr-insert-document dom))
-             (error
-              (message "crs: shr rendering error: %s" (error-message-string err))
-              (delete-region start (point))
-              (insert html-string))))))
-    (if crs-shr-render-timeout
-        (with-timeout (crs-shr-render-timeout
-                       (message "crs: shr rendering timed out, falling back to plain text")
-                       (delete-region start (point))
-                       (insert html-string))
-          (funcall do-render))
-      (funcall do-render))))
+  (let* ((end (copy-marker (point) t))
+         (fallback
+          (lambda ()
+            (delete-region start end)
+            (goto-char start)
+            (insert html-string)))
+         (do-render
+          (lambda ()
+            (condition-case err
+                (let ((dom (libxml-parse-html-region start end)))
+                  (delete-region start end)
+                  (goto-char start)
+                  (shr-insert-document dom))
+              (error
+               (message "crs: shr rendering error: %s" (error-message-string err))
+               (funcall fallback))))))
+    (unwind-protect
+        (progn
+          (if crs-shr-render-timeout
+              (with-timeout (crs-shr-render-timeout
+                             (message "crs: shr rendering timed out, falling back to plain text")
+                             (funcall fallback))
+                (funcall do-render))
+            (funcall do-render))
+          (goto-char end))
+      (set-marker end nil))))
 
 (defun crs--prefixed-fill-width (prefix)
   "How many columns a body drawn behind PREFIX is filled to.
@@ -193,8 +202,13 @@ read like a section heading (\"I renamed it\"), and isn't one
              (start (match-beginning 0)))
         (delete-region (match-beginning 0) (match-end 0))
         (goto-char start)
-        (crs--insert-html html-string prefix)
-        (put-text-property start (point) 'crs-body t)))))
+        (let ((end (copy-marker start t)))
+          (unwind-protect
+              (progn
+                (crs--insert-html html-string prefix)
+                (put-text-property start end 'crs-body t)
+                (goto-char end))
+            (set-marker end nil)))))))
 
 (defun crs--strip-comments-tree (content)
   "Remove *** Comments sub-trees from CONTENT org string.

@@ -3740,6 +3740,19 @@ canvas {
     justify-content: center;
 }
 
+/* The auto-approve badge's popover opens within the column there, as the
+   sidebar scrolls and would clip one laid over it. */
+.pro-side-actions .crs-auto-approve {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+.pro-side-actions .crs-auto-approve-popover {
+    position: static;
+    width: auto;
+    margin-top: 6px;
+}
+
 .pro-side-section h3 {
     margin: 0 0 8px;
     font-size: 12px;

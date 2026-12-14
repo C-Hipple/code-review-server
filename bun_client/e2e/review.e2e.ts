@@ -47,7 +47,12 @@ test.describe('review view', () => {
         expect(getPR.params).toEqual({ Owner: 'acme', Repo: 'widgets', Number: 42 });
     });
 
-    test('puts the toolbar down the sidebar while it is below the fold', async ({ page }) => {
+    test('puts the toolbar down the sidebar while it is below the fold', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setAutoApprove(true);
+        await backend.runAIFeature('auto-approve');
         // A short window: the overview fills it, and the toolbar starts below.
         await page.setViewportSize({ width: 1400, height: 500 });
         await openReview(page);
@@ -68,6 +73,21 @@ test.describe('review view', () => {
         const lastBox = await last.boundingBox();
         expect(lastBox!.y + lastBox!.height).toBeLessThanOrEqual(500);
         await expect(actions).toBeVisible();
+
+        // The auto-approve badge's details open within the column, not
+        // clipped by it.
+        await actions.locator('button.crs-auto-approve-button').click();
+        const details = actions.getByRole('dialog', { name: 'Auto-approve' });
+        await expect(details).toContainText('Yes — direct approve');
+        const detailsBox = await details.boundingBox();
+        expect(detailsBox!.x).toBeGreaterThanOrEqual(sideBox!.x);
+        expect(detailsBox!.x + detailsBox!.width).toBeLessThanOrEqual(sideBox!.x + sideBox!.width);
+        await details
+            .getByRole('button', { name: /Approve/ })
+            .first()
+            .scrollIntoViewIfNeeded();
+        await expect(details.getByRole('button', { name: /Approve/ }).first()).toBeInViewport();
+        await actions.locator('button.crs-auto-approve-button').click();
 
         // Its buttons work from there.
         await actions.getByRole('button', { name: /^💬 Comments/ }).click();

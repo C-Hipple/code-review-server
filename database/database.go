@@ -815,19 +815,25 @@ type PluginResultRow struct {
 	SHA      string
 	CallType string
 	// UpdatedAt is when the row was written: for a "pending" row, when its
-	// run started. Zero when unknown.
+	// run started, or when a poll last rewrote it. Zero when unknown.
 	UpdatedAt time.Time
+	// Stamp is updated_at as stored. A poll's write requires the stamp it
+	// last saw (ReplacePolledPluginResult), so that two polls of one result
+	// can't both go on.
+	Stamp string
 }
 
-const pluginResultRowColumns = `COALESCE(result, ''), COALESCE(status, ''), COALESCE(sha, ''), COALESCE(call_type, ''), updated_at`
+// pluginResultRowColumns reads updated_at as an expression, which the driver
+// hands back as the stored text rather than converting it to a time: Stamp
+// has to be exactly what a write compares against.
+const pluginResultRowColumns = `COALESCE(result, ''), COALESCE(status, ''), COALESCE(sha, ''), COALESCE(call_type, ''), COALESCE(updated_at, '')`
 
 func scanPluginResultRow(s interface{ Scan(...any) error }, dest ...any) (PluginResultRow, error) {
 	var row PluginResultRow
-	var updatedAt sql.NullString
-	if err := s.Scan(append(dest, &row.Result, &row.Status, &row.SHA, &row.CallType, &updatedAt)...); err != nil {
+	if err := s.Scan(append(dest, &row.Result, &row.Status, &row.SHA, &row.CallType, &row.Stamp)...); err != nil {
 		return PluginResultRow{}, err
 	}
-	row.UpdatedAt = parseSQLiteTime(updatedAt.String)
+	row.UpdatedAt = parseSQLiteTime(row.Stamp)
 	return row, nil
 }
 
@@ -915,25 +921,36 @@ func (db *DB) MarkPluginDeferred(owner, repo string, prNumber int, pluginName, s
 	return n > 0, err
 }
 
-// ReplacePolledPluginResult replaces the intermediate result a poll follows -
-// prev, stored pending at sha by a run of callType - with what the poll
-// answered, and reports whether it did. Answering prev again still rewrites
-// the row, so its updated_at says the poll is alive. Nothing is written once
-// the row is no longer that result: a rerun cleared it, a run at another head
-// or one someone asked for replaced it, or another crs process's poll of the
-// same job moved it on. Checked and written in one statement.
-func (db *DB) ReplacePolledPluginResult(owner, repo string, prNumber int, pluginName, sha, callType, prev, result, status string) (bool, error) {
+// ReplacePolledPluginResult replaces the intermediate result a poll follows
+// with what the poll answered. The followed result is prev, stored pending at
+// sha by a run of callType and last written at prevStamp (PluginResultRow's
+// Stamp). It reports whether it wrote, and the stamp it wrote. Answering prev
+// again still rewrites the row with a new stamp, so updated_at says the poll
+// is alive, and a second poll of the same result (another crs process's,
+// which read the old stamp) finds the row moved on and stops.
+//
+// Nothing is written once the row is no longer that result: a rerun cleared
+// it, a run at another head or one someone asked for replaced it, or another
+// poll rewrote it. Checked and written in one statement.
+func (db *DB) ReplacePolledPluginResult(owner, repo string, prNumber int, pluginName, sha, callType, prev, prevStamp, result, status string) (stamp string, written bool, err error) {
+	// Finer than CURRENT_TIMESTAMP's seconds, so two polls' writes don't
+	// share a stamp, and in a form parseSQLiteTime reads.
+	stamp = time.Now().UTC().Format("2006-01-02 15:04:05.000000")
 	res, err := db.conn.Exec(
-		`UPDATE PluginResults SET result = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+		`UPDATE PluginResults SET result = ?, status = ?, updated_at = ?
 		 WHERE owner = ? AND repo = ? AND pr_number = ? AND plugin_name = ?
-			AND sha = ? AND status = 'pending' AND COALESCE(call_type, '') = ? AND result = ?`,
-		result, status, owner, repo, prNumber, pluginName, sha, callType, prev,
+			AND sha = ? AND status = 'pending' AND COALESCE(call_type, '') = ? AND result = ?
+			AND COALESCE(updated_at, '') = ?`,
+		result, status, stamp, owner, repo, prNumber, pluginName, sha, callType, prev, prevStamp,
 	)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return "", false, err
+	}
+	return stamp, true, nil
 }
 
 // StoredPluginResult is a stored plugin result with the PR and plugin it is

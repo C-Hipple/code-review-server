@@ -20,7 +20,10 @@ package server
 // another process pick it up. A server starting up resumes every intermediate
 // result at its PR's head (ResumePluginPolls). A server running a PR's plugins
 // takes over a result that no poll has rewritten for orphanedPollAfter, because
-// the process polling it exited (resumeOrphanedPoll).
+// the process polling it exited (resumeOrphanedPoll). Taking over a result that
+// another running server still polls is harmless: each write requires the
+// row's stamp to be the one its poll last saw, so whichever poll writes first
+// moves the stamp on, and the other stops.
 
 import (
 	"crs/config"
@@ -48,8 +51,9 @@ var maxPluginPollDuration = 6 * time.Hour
 // over. Each poll rewrites it, even with the same answer, so this is longer
 // than the gap between two polls (the interval, plus a poll that runs to the
 // plugin timeout), with a minute to spare. A poll held up waiting for an
-// automatic-run slot can outlast it; the two polls then running settle
-// between themselves (pluginPoll.store). A variable so tests can shorten it.
+// automatic-run slot can outlast it. The two polls then running settle
+// between themselves: the first to write moves the row's stamp, and the
+// other stops (pluginPoll.store). A variable so tests can shorten it.
 var orphanedPollAfter = pluginPollInterval + pluginTimeout + time.Minute
 
 // activePluginPolls holds the poll this process runs for each PR's plugin,
@@ -76,9 +80,11 @@ type pluginPoll struct {
 	force bool
 	// inputs are the run's, handed to each poll as they were to the run.
 	inputs pluginInputs
-	// result is the stored intermediate response. A poll's answer replaces it
-	// only while it is still the stored result.
+	// result is the stored intermediate response, and stamp the row's
+	// updated_at as this poll last wrote or read it. A poll's answer replaces
+	// the response only while both are still what is stored.
 	result string
+	stamp  string
 	// token is what the latest intermediate response asked to be handed back.
 	token string
 	// interval is the wait before each poll and limit how long polling goes
@@ -98,10 +104,16 @@ func (p *pluginPoll) key() string {
 	return pollKey(p.owner, p.repo, p.number, p.plugin.Name)
 }
 
-// startPolling polls a run's intermediate response in the background. It
-// replaces any poll this process was running for the PR's plugin, whose
-// result the run has just replaced.
+// startPolling polls a run's intermediate response in the background, once
+// its stored row is found. It replaces any poll this process was running for
+// the PR's plugin, whose result the run has just replaced.
 func startPolling(p *pluginPoll) {
+	row, ok, err := config.C().DB.GetPluginResultRow(p.owner, p.repo, p.number, p.plugin.Name)
+	if err != nil || !ok || !p.follows(row) {
+		slog.Debug("Not polling a plugin: its intermediate response was replaced as it was stored", "plugin", p.plugin.Name, "repo", p.repo, "pr", p.number, "error", err)
+		return
+	}
+	p.stamp = row.Stamp
 	p.begin()
 	activePluginPolls.Store(p.key(), p)
 	slog.Info("Plugin answered with an intermediate response, polling it", "plugin", p.plugin.Name, "repo", p.repo, "pr", p.number, "sha", p.sha, "interval", p.interval)
@@ -127,7 +139,7 @@ func adoptedPoll(plugin config.Plugin, owner, repo string, number int, row datab
 	return &pluginPoll{
 		plugin: plugin, owner: owner, repo: repo, number: number, sha: row.SHA,
 		callType: PluginCallType(row.CallType), inputs: inputs,
-		result: row.Result, token: ParsePluginOutput(row.Result).PollToken,
+		result: row.Result, stamp: row.Stamp, token: ParsePluginOutput(row.Result).PollToken,
 	}
 }
 
@@ -157,8 +169,8 @@ func (p *pluginPoll) run() {
 }
 
 // current reports whether p is still this process's poll for its plugin and
-// its result is still the one stored. A failed read says it is: the write
-// that follows checks again.
+// its result is still the one stored, as p last wrote or read it. A failed
+// read says it is: the write that follows checks again.
 func (p *pluginPoll) current() bool {
 	if v, ok := activePluginPolls.Load(p.key()); !ok || v != p {
 		return false
@@ -168,7 +180,13 @@ func (p *pluginPoll) current() bool {
 		slog.Error("Failed to read the plugin result a poll follows", "plugin", p.plugin.Name, "error", err)
 		return true
 	}
-	return ok && row.SHA == p.sha && row.Status == pluginStatusPending &&
+	return ok && p.follows(row) && row.Stamp == p.stamp
+}
+
+// follows reports whether row holds the intermediate response p follows: the
+// same head, call type and output, still pending.
+func (p *pluginPoll) follows(row database.PluginResultRow) bool {
+	return row.SHA == p.sha && row.Status == pluginStatusPending &&
 		row.CallType == string(p.callType) && row.Result == p.result
 }
 
@@ -207,12 +225,12 @@ func (p *pluginPoll) pollOnce() bool {
 }
 
 // store writes a poll's answer in place of the result p follows, if that is
-// still the stored result, and announces it when it changed anything. It
-// reports whether it wrote. When it didn't, another run or poll replaced the
-// result, and p is done. A failed write is logged and returned; the
-// next poll asks again.
+// still the stored result with the stamp p last saw, and announces it when it
+// changed anything. It reports whether it wrote. When it didn't, another run
+// replaced the result or another poll rewrote it, and p is done. A failed
+// write is logged and returned; the next poll asks again.
 func (p *pluginPoll) store(result, status string) (bool, error) {
-	written, err := config.C().DB.ReplacePolledPluginResult(p.owner, p.repo, p.number, p.plugin.Name, p.sha, string(p.callType), p.result, result, status)
+	stamp, written, err := config.C().DB.ReplacePolledPluginResult(p.owner, p.repo, p.number, p.plugin.Name, p.sha, string(p.callType), p.result, p.stamp, result, status)
 	if err != nil {
 		slog.Error("Failed to store a plugin poll's answer", "plugin", p.plugin.Name, "repo", p.repo, "pr", p.number, "error", err)
 		return false, err
@@ -222,7 +240,7 @@ func (p *pluginPoll) store(result, status string) (bool, error) {
 		return false, nil
 	}
 	changed := result != p.result || status != pluginStatusPending
-	p.result = result
+	p.result, p.stamp = result, stamp
 	if changed {
 		notifyPluginOutputChanged(p.owner, p.repo, p.number, p.plugin.Name, status)
 		// A check landing may be the last one an auto-approve decision waits for.
@@ -281,6 +299,11 @@ func resumeOrphanedPoll(plugin config.Plugin, owner, repo string, number int, sh
 // background: every stored intermediate response at its PR's current head,
 // for a plugin still configured. One for an older head is left for the PR's
 // next plugin run to replace. RunServer calls it as the server starts.
+//
+// A row that was rewritten moments ago may be another running server's poll
+// rather than a dead one's. It is taken over all the same, so that a
+// restarted server doesn't wait out orphanedPollAfter for its own polls. The
+// two polls then settle at the first write (pluginPoll.store).
 func ResumePluginPolls() {
 	db := config.C().DB
 	if db == nil {

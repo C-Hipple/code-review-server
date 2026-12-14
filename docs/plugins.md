@@ -331,6 +331,8 @@ A poll lives in the server's memory, but the intermediate response it follows is
 - A server resumes polling as it starts, for every intermediate result at its PR's current head. The plugin's inputs are read from the caches, as a rerun's are.
 - A server running a PR's plugins takes over polling a result that no poll has rewritten for six and a half minutes. A poll rewrites the result every time, even when the answer hasn't changed, so a result that old means the server that was polling it has exited.
 
+Several servers can run at once against one database (the web client's and Emacs's, say), so a server that starts up may take over a result another one is still polling. Only one of them keeps polling it. Each poll's write requires the result to be exactly as that poll last saw it, so the first poll to write moves it on, and the other stops.
+
 Until one of those happens, the result stays pending. The plugin isn't run afresh while its intermediate result stands, so a restart doesn't start a second job. The six-hour limit counts from when the current server started polling.
 
 ### Writing a Long-Running Plugin

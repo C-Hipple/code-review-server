@@ -349,3 +349,41 @@ func TestResumePluginPolls_PicksUpThePollsAtEachPRsHead(t *testing.T) {
 		}
 	}
 }
+
+// A server that takes over a result another running server still polls (both
+// resuming at startup, say) doesn't leave both polling the job: the first
+// write moves the row's stamp on, and the other poll stops.
+func TestPluginPolling_TwoPollsOfOneResultSettleAtTheFirstWrite(t *testing.T) {
+	fastPolls(t, time.Hour)
+	db := setupTestDB(t)
+	config.SetC(config.Config{DB: db})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	started := intermediate("job-1", "Started")
+	if _, err := db.UpsertPluginResult("owner", "repo", 1, "p", started, "pending", "sha-1", "automatic"); err != nil {
+		t.Fatal(err)
+	}
+	row, _, _ := db.GetPluginResultRow("owner", "repo", 1, "p")
+	plugin := config.Plugin{Name: "p"}
+	mine := adoptedPoll(plugin, "owner", "repo", 1, row, pluginInputs{})
+	theirs := adoptedPoll(plugin, "owner", "repo", 1, row, pluginInputs{})
+	activePluginPolls.Store(mine.key(), mine)
+	if !mine.current() {
+		t.Fatal("a poll of the stored result isn't current")
+	}
+
+	// The other server polls first, with nothing new to say.
+	if written, err := theirs.store(started, "pending"); !written || err != nil {
+		t.Fatalf("their poll: written %v, err %v", written, err)
+	}
+	// This one finds the row moved on, and stops before or after polling.
+	if mine.current() {
+		t.Error("still current after another poll rewrote the row")
+	}
+	if written, err := mine.store(started, "pending"); written || err != nil {
+		t.Errorf("my poll: written %v, err %v; want it to stop", written, err)
+	}
+	// The other carries on to the result.
+	if written, err := theirs.store(finalAnswer, "success"); !written || err != nil {
+		t.Errorf("their final answer: written %v, err %v", written, err)
+	}
+}

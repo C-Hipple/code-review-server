@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestMarkPluginDeferredKeepsAResultForTheSameHead(t *testing.T) {
@@ -132,14 +133,16 @@ func TestUpsertPluginResultKeepsARequestedRunFromAnAutomaticOne(t *testing.T) {
 func TestReplacePolledPluginResultOnlyReplacesTheResultAPollFollows(t *testing.T) {
 	const polled = `{"result_state": "intermediate", "poll_token": "job-1"}`
 	tests := []struct {
-		name                  string
-		result, status, sha   string
-		callType              string
-		missing, wantReplaced bool
+		name                string
+		result, status, sha string
+		callType            string
+		missing, staleStamp bool
+		wantReplaced        bool
 	}{
 		{name: "the result it follows", result: polled, status: "pending", sha: "sha-1", callType: "automatic", wantReplaced: true},
 		{name: "cleared by a rerun", missing: true},
 		{name: "a newer answer from another poll", result: `{"result_state": "intermediate", "poll_token": "job-2"}`, status: "pending", sha: "sha-1", callType: "automatic"},
+		{name: "the same answer, rewritten by another poll", result: polled, status: "pending", sha: "sha-1", callType: "automatic", staleStamp: true},
 		{name: "a run at a newer head", result: polled, status: "pending", sha: "sha-2", callType: "automatic"},
 		{name: "a requested run's", result: polled, status: "pending", sha: "sha-1", callType: "rerun"},
 		{name: "already final", result: polled, status: "success", sha: "sha-1", callType: "automatic"},
@@ -147,12 +150,20 @@ func TestReplacePolledPluginResultOnlyReplacesTheResultAPollFollows(t *testing.T
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			db := newTestDB(t)
+			var seen string
 			if !tt.missing {
 				if _, err := db.UpsertPluginResult("owner", "repo", i, "p", tt.result, tt.status, tt.sha, tt.callType); err != nil {
 					t.Fatal(err)
 				}
+				row, _, _ := db.GetPluginResultRow("owner", "repo", i, "p")
+				seen = row.Stamp
 			}
-			replaced, err := db.ReplacePolledPluginResult("owner", "repo", i, "p", "sha-1", "automatic", polled, "Done", "success")
+			if tt.staleStamp {
+				if _, _, err := db.ReplacePolledPluginResult("owner", "repo", i, "p", "sha-1", "automatic", polled, seen, polled, "pending"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stamp, replaced, err := db.ReplacePolledPluginResult("owner", "repo", i, "p", "sha-1", "automatic", polled, seen, "Done", "success")
 			if err != nil || replaced != tt.wantReplaced {
 				t.Fatalf("replaced %v, err %v; want %v", replaced, err, tt.wantReplaced)
 			}
@@ -160,12 +171,34 @@ func TestReplacePolledPluginResultOnlyReplacesTheResultAPollFollows(t *testing.T
 			switch {
 			case tt.missing && ok:
 				t.Errorf("wrote %+v over a cleared result", row)
-			case tt.wantReplaced && (row.Result != "Done" || row.Status != "success" || row.CallType != "automatic"):
-				t.Errorf("stored %+v", row)
+			case tt.wantReplaced && (row.Result != "Done" || row.Status != "success" || row.CallType != "automatic" || row.Stamp != stamp):
+				t.Errorf("stored %+v, stamp %q", row, stamp)
 			case !tt.missing && !tt.wantReplaced && (row.Result != tt.result || row.Status != tt.status):
 				t.Errorf("replaced %+v", row)
 			}
 		})
+	}
+}
+
+// The stamp a poll writes reads back as the same time, so a polled row's age
+// is still known.
+func TestReplacePolledPluginResultStampReadsAsItsTime(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.UpsertPluginResult("owner", "repo", 1, "p", "polled", "pending", "sha-1", "automatic"); err != nil {
+		t.Fatal(err)
+	}
+	row, _, _ := db.GetPluginResultRow("owner", "repo", 1, "p")
+	if row.UpdatedAt.IsZero() || time.Since(row.UpdatedAt) > time.Minute {
+		t.Fatalf("CURRENT_TIMESTAMP row: stamp %q reads as %v", row.Stamp, row.UpdatedAt)
+	}
+	before := time.Now().UTC()
+	stamp, written, err := db.ReplacePolledPluginResult("owner", "repo", 1, "p", "sha-1", "automatic", "polled", row.Stamp, "polled", "pending")
+	if err != nil || !written {
+		t.Fatalf("written %v, err %v", written, err)
+	}
+	row, _, _ = db.GetPluginResultRow("owner", "repo", 1, "p")
+	if row.Stamp != stamp || row.UpdatedAt.Before(before.Truncate(time.Microsecond)) || time.Since(row.UpdatedAt) > time.Minute {
+		t.Errorf("stamp %q (wrote %q) reads as %v", row.Stamp, stamp, row.UpdatedAt)
 	}
 }
 

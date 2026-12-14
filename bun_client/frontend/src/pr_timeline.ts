@@ -334,13 +334,20 @@ export type ReviewerState = 'approved' | 'changes_requested' | 'commented' | 're
 export interface ReviewerStanding {
     login: string;
     state: ReviewerState;
-    team: boolean;
 }
 
+/** Logins in order without regard to case, as the server sorts them. */
+const byLogin = (a: string, b: string): number => {
+    const x = a.toLowerCase();
+    const y = b.toLowerCase();
+    return x < y ? -1 : x > y ? 1 : 0;
+};
+
 /**
- * One line per reviewer. A pending request wins over an earlier review: being
- * asked again means the old verdict is stale. Otherwise changes requested
- * outranks an approval outranks a comment, the order that matters for merging.
+ * One line per reviewer, by login. A pending request wins over an earlier
+ * review: being asked again means the old verdict is stale. Otherwise changes
+ * requested outranks an approval outranks a comment, the order that matters
+ * for merging.
  */
 export function reviewerStandings(metadata: PRMetadata): ReviewerStanding[] {
     const rank: Record<ReviewerState, number> = {
@@ -349,21 +356,98 @@ export function reviewerStandings(metadata: PRMetadata): ReviewerStanding[] {
         approved: 2,
         commented: 1,
     };
-    const byLogin = new Map<string, ReviewerStanding>();
-    const add = (logins: string[] | undefined, state: ReviewerState, team = false) => {
+    const standings = new Map<string, ReviewerStanding>();
+    const add = (logins: string[] | undefined, state: ReviewerState) => {
         for (const login of logins || []) {
             if (!login || login === metadata.author) continue;
-            const k = (team ? 'team:' : '') + login;
-            const prev = byLogin.get(k);
-            if (!prev || rank[state] > rank[prev.state]) byLogin.set(k, { login, state, team });
+            const prev = standings.get(login);
+            if (!prev || rank[state] > rank[prev.state]) standings.set(login, { login, state });
         }
     };
     add(metadata.commented_by, 'commented');
     add(metadata.approved_by, 'approved');
     add(metadata.changes_requested_by, 'changes_requested');
     add(metadata.reviewers, 'requested');
-    add(metadata.requested_teams, 'requested', true);
-    return [...byLogin.values()];
+    return [...standings.values()].sort((a, b) => byLogin(a.login, b.login));
+}
+
+/**
+ * Where a team's review stands: still awaited, a member's verdict, or taken off
+ * by GitHub after a review nobody can tie to the team (`reviewed`).
+ */
+export type TeamState = 'requested' | 'approved' | 'changes_requested' | 'reviewed';
+
+export interface TeamStanding {
+    /** Stable across renders: "org/slug", or the name of a team only requested_teams names. */
+    key: string;
+    name: string;
+    /** "org/slug", when the server named it. */
+    ref: string;
+    state: TeamState;
+    /** The PR's reviewers on the team, each at their own standing. */
+    members: ReviewerStanding[];
+}
+
+export interface ReviewerGroups {
+    teams: TeamStanding[];
+    /** The reviewers on none of the PR's teams. */
+    reviewers: ReviewerStanding[];
+}
+
+const TEAM_STATES: Record<string, TeamState> = {
+    pending: 'requested',
+    approved: 'approved',
+    changes_requested: 'changes_requested',
+    reviewed: 'reviewed',
+};
+
+/**
+ * The sidebar's reviewers as GitHub's sidebar groups them: each team asked to
+ * review the PR with its reviewers below it — one on several of the PR's teams
+ * under each — then the reviewers on none of them. Who is on which team is the
+ * server's answer (`reviewer_teams`), in its order; from an older server the
+ * teams come from `requested_teams`, with nobody under them.
+ */
+export function reviewerGroups(metadata: PRMetadata): ReviewerGroups {
+    const standings = reviewerStandings(metadata);
+    const served = (metadata.reviewer_teams || []).filter(t => t && t.name);
+    if (served.length === 0) {
+        const names = [...new Set(metadata.requested_teams || [])].filter(Boolean).sort(byLogin);
+        return {
+            teams: names.map(name => ({
+                key: name,
+                name,
+                ref: '',
+                state: 'requested',
+                members: [],
+            })),
+            reviewers: standings,
+        };
+    }
+
+    const standingOf = new Map(standings.map(s => [s.login.toLowerCase(), s]));
+    const nested = new Set<string>();
+    const teams = served.map((team): TeamStanding => {
+        const members: ReviewerStanding[] = [];
+        for (const login of team.members || []) {
+            const standing = standingOf.get((login || '').toLowerCase());
+            if (!standing || members.includes(standing)) continue;
+            members.push(standing);
+            nested.add(standing.login.toLowerCase());
+        }
+        const ref = team.org && team.slug ? `${team.org}/${team.slug}` : '';
+        return {
+            key: ref || team.name,
+            name: team.name,
+            ref,
+            state: TEAM_STATES[team.status] ?? 'reviewed',
+            members,
+        };
+    });
+    return {
+        teams,
+        reviewers: standings.filter(s => !nested.has(s.login.toLowerCase())),
+    };
 }
 
 /** A commit message's first line. */

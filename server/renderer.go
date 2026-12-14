@@ -722,6 +722,11 @@ type PRMetadata struct {
 	MergedAt  string `json:"merged_at,omitempty"`
 	ClosedAt  string `json:"closed_at,omitempty"`
 	MergedBy  string `json:"merged_by,omitempty"`
+	// ReviewerTeams groups the PR's reviewers under the teams asked to review
+	// it (reviewer_teams.go). Worked out for each reply to a client
+	// (PRPayload.populate), never stored with the cached metadata; absent when
+	// the PR has no teams.
+	ReviewerTeams []ReviewerTeam `json:"reviewer_teams,omitempty"`
 }
 
 // timestampString is a GitHub timestamp as RFC 3339, or "" when there is none.

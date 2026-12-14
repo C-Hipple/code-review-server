@@ -3791,9 +3791,29 @@ canvas {
 }
 
 .pro-team-icon {
+    flex-shrink: 0;
     width: 20px;
     text-align: center;
     color: var(--text-secondary);
+}
+
+/* A team leads the reviewers on it, drawn on a branch below its row as
+   GitHub's sidebar draws them. */
+.pro-reviewers li.pro-team {
+    display: block;
+}
+
+.pro-team-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.pro-team-members {
+    margin: 6px 0 0 9px;
+    padding-left: 12px;
+    border-left: 1px solid var(--border);
 }
 
 .pro-standing {
@@ -3818,6 +3838,10 @@ canvas {
 
 .pro-standing.is-muted {
     font-size: 12px;
+}
+
+.pro-standing.is-neutral {
+    color: var(--text-secondary);
 }
 
 .pro-ci {

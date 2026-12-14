@@ -300,11 +300,18 @@ it.
   localStorage). While folded it still says what is there: commits, comments and
   reviews counted, unresolved threads, approvals, and whether changes were
   requested.
-- **Sidebar** — beside the description and the timeline: every reviewer once, at
+- **Sidebar** — beside the description and the timeline: the reviewers, each at
   their weightiest standing (`reviewerStandings`: a pending re-request outranks
   changes requested, which outranks an approval, which outranks a comment; the
-  author answering their own threads is left out), requested teams, checks with
-  their failures, assignees, labels and milestone. Below 1000px it moves between the
+  author answering their own threads is left out), grouped as GitHub groups them
+  (`reviewerGroups`): every team asked to review the PR, alphabetically, with its
+  own standing (awaiting a member, a member's verdict, or reviewed when GitHub took
+  the request off for a review that can't be tied to the team) and the reviewers
+  on it on a branch below — a reviewer on several of the PR's teams under each —
+  then the reviewers on none of them. Who is on which team is the server's
+  `reviewer_teams`, from GitHub's team member lists; from a server without it the
+  requested teams are listed with nobody under them. Then checks with their
+  failures, assignees, labels and milestone. Below 1000px it moves between the
   description and the Conversation.
 
 ### 3.4 PR timeline (`pr_timeline.ts`, `discussion_utils.ts`)

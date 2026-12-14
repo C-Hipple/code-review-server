@@ -350,8 +350,10 @@ function payload(pr: PRFixture) {
             milestone: '',
             labels: pr.labels ?? ['e2e'],
             assignees: [],
-            reviewers: [],
-            requested_teams: [],
+            reviewers: pr.requestedReviewers ?? [],
+            requested_teams: (pr.reviewerTeams ?? [])
+                .filter(t => t.status === 'pending')
+                .map(t => t.name),
             approved_by: reviewers('APPROVED'),
             changes_requested_by: reviewers('CHANGES_REQUESTED'),
             commented_by: reviewers('COMMENTED'),
@@ -372,6 +374,8 @@ function payload(pr: PRFixture) {
             ...(pr.mergedAt
                 ? { merged_at: pr.mergedAt, closed_at: pr.mergedAt, merged_by: pr.mergedBy ?? '' }
                 : {}),
+            // Absent when the PR has no teams, as the server leaves it out.
+            ...(pr.reviewerTeams?.length ? { reviewer_teams: pr.reviewerTeams } : {}),
         },
         diff: pr.diff,
         comments: all.filter(c => !c.outdated),

@@ -69,6 +69,16 @@ export interface CommitJSON {
     url: string;
 }
 
+// server/reviewer_teams.go ReviewerTeam: a team asked to review the PR, with
+// its reviewers on it.
+export interface ReviewerTeamJSON {
+    name: string;
+    slug: string;
+    org: string;
+    status: string;
+    members: string[];
+}
+
 export interface PRFixture {
     item: ReviewItem;
     body: string;
@@ -86,6 +96,11 @@ export interface PRFixture {
     plugins: Record<string, unknown>;
     // The PR's labels; ['e2e'] when left out.
     labels?: string[];
+    // Who GitHub still asks to review it, and the teams asked, each with the
+    // reviewers on it as the server groups them; none when left out. The
+    // teams still `pending` are its requested_teams.
+    requestedReviewers?: string[];
+    reviewerTeams?: ReviewerTeamJSON[];
     // What the fake chat agent answers about this PR, and the change diagram
     // it serves for it, with where its nodes' code is (demo.ts); a stock
     // answer and DIAGRAM_SOURCE with DIAGRAM_SOURCES otherwise.
@@ -305,6 +320,21 @@ export function buildFixtures(): PRFixture[] {
                     html_url: 'https://github.com/acme/widgets/pull/42#pullrequestreview-700',
                     reactions: [],
                 },
+            ],
+            // bob, on Docs and Frontend, has reviewed, which took Docs's
+            // request off; carol, on Frontend, is still asked, and so is erin,
+            // who is on neither; nobody reviewing is on Platform.
+            requestedReviewers: ['carol', 'erin'],
+            reviewerTeams: [
+                { name: 'Docs', slug: 'docs', org: 'acme', status: 'reviewed', members: ['bob'] },
+                {
+                    name: 'Frontend',
+                    slug: 'frontend',
+                    org: 'acme',
+                    status: 'pending',
+                    members: ['bob', 'carol'],
+                },
+                { name: 'Platform', slug: 'platform', org: 'acme', status: 'pending', members: [] },
             ],
             plugins: {
                 summarize: {

@@ -12,12 +12,13 @@ import {
     commitTitle,
     foldTimeline,
     hunkTail,
-    reviewerStandings,
+    reviewerGroups,
     shortSha,
     summarizeTimeline,
     type CommitsEvent,
     type ReviewerStanding,
     type ReviewEvent,
+    type TeamStanding,
     type TimelineEvent,
     type TimelineReply,
 } from '../../pr_timeline';
@@ -632,48 +633,97 @@ function Timeline({
 
 // ── Sidebar ─────────────────────────────────────────────────────────────────
 
-const STANDING: Record<ReviewerStanding['state'], { icon: string; title: string; tone: string }> = {
+interface StandingMark {
+    icon: string;
+    title: string;
+    tone: string;
+}
+
+const STANDING: Record<ReviewerStanding['state'], StandingMark> = {
     approved: { icon: '✓', title: 'Approved', tone: 'success' },
     changes_requested: { icon: '±', title: 'Requested changes', tone: 'danger' },
     commented: { icon: '💬', title: 'Left review comments', tone: 'muted' },
     requested: { icon: '●', title: 'Review requested — awaiting their review', tone: 'warning' },
 };
 
+const TEAM_STANDING: Record<TeamStanding['state'], StandingMark> = {
+    approved: { icon: '✓', title: 'A member approved', tone: 'success' },
+    changes_requested: { icon: '±', title: 'A member requested changes', tone: 'danger' },
+    requested: {
+        icon: '●',
+        title: "Review requested — awaiting a member's review",
+        tone: 'warning',
+    },
+    reviewed: {
+        icon: '✓',
+        title: "Reviewed — GitHub took the request off, but who reviewed for the team isn't known",
+        tone: 'neutral',
+    },
+};
+
+function Standing({ mark }: { mark: StandingMark }) {
+    return (
+        <span className={`pro-standing is-${mark.tone}`} title={mark.title} aria-label={mark.title}>
+            {mark.icon}
+        </span>
+    );
+}
+
+function ReviewerRow({ reviewer }: { reviewer: ReviewerStanding }) {
+    return (
+        <li>
+            <Avatar login={reviewer.login} size={20} />
+            <span className="pro-reviewer-name">{reviewer.login}</span>
+            <Standing mark={STANDING[reviewer.state]} />
+        </li>
+    );
+}
+
+// A team asked to review the PR, with the reviewers on it on a branch below,
+// as GitHub's sidebar draws them.
+function TeamRow({ team }: { team: TeamStanding }) {
+    return (
+        <li className="pro-team">
+            <div className="pro-team-row">
+                <span className="pro-team-icon" aria-hidden="true">
+                    ⚇
+                </span>
+                <span className="pro-reviewer-name" title={`Team ${team.ref || team.name}`}>
+                    {team.name}
+                </span>
+                <Standing mark={TEAM_STANDING[team.state]} />
+            </div>
+            {team.members.length > 0 && (
+                <ul
+                    className="pro-reviewers pro-team-members"
+                    aria-label={`Reviewers on ${team.name}`}
+                >
+                    {team.members.map(m => (
+                        <ReviewerRow key={m.login} reviewer={m} />
+                    ))}
+                </ul>
+            )}
+        </li>
+    );
+}
+
 function Sidebar({ metadata, actions }: { metadata: PRMetadata; actions?: ReactNode }) {
-    const reviewers = reviewerStandings(metadata);
+    const { teams, reviewers } = reviewerGroups(metadata);
     const ci = metadata.ci_status ? ciKind(metadata.ci_status) : null;
     return (
         <aside className="pro-side" aria-label="Pull request details">
             <section className="pro-side-section">
                 <h3>Reviewers</h3>
-                {reviewers.length === 0 ? (
+                {teams.length === 0 && reviewers.length === 0 ? (
                     <div className="pro-side-empty">No reviews yet</div>
                 ) : (
-                    <ul className="pro-reviewers">
-                        {reviewers.map(r => {
-                            const s = STANDING[r.state];
-                            return (
-                                <li key={(r.team ? 'team:' : '') + r.login}>
-                                    {r.team ? (
-                                        <span className="pro-team-icon" aria-hidden="true">
-                                            ⚇
-                                        </span>
-                                    ) : (
-                                        <Avatar login={r.login} size={20} />
-                                    )}
-                                    <span className="pro-reviewer-name">
-                                        {r.team ? `team ${r.login}` : r.login}
-                                    </span>
-                                    <span
-                                        className={`pro-standing is-${s.tone}`}
-                                        title={s.title}
-                                        aria-label={s.title}
-                                    >
-                                        {s.icon}
-                                    </span>
-                                </li>
-                            );
-                        })}
+                    <ul className="pro-reviewers" aria-label="Reviewers">
+                        {teams.map(t => (
+                            <TeamRow key={`team:${t.key}`} team={t} />
+                        ))}
+                        {reviewers.map(r => (
+                            <ReviewerRow key={r.login} reviewer={r} />
+                        ))}
                     </ul>
                 )}
             </section>

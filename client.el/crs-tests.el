@@ -4411,6 +4411,105 @@ proportional font a word to a line, and these tests read whole lines."
         (re-search-forward line)
         (should-not (crs--section-header-line-p))))))
 
+(ert-deftest crs-test-section-header-regexp-anchors-headings ()
+  "Section header matching requires real headings at column 0, not prefixed prose."
+  (dolist (heading '("Description"
+                     "Conversation"
+                     "Changes"
+                     "Your Review Feedback"
+                     "Commits (2)"
+                     "Files changed (3)"
+                     "Review threads (3)"
+                     "Outdated threads (1)"
+                     "modified     a.txt"
+                     "deleted      b.txt"
+                     "new file     c.txt"
+                     "renamed      d.txt"
+                     "...modified     a.txt"))
+    (should (string-match-p crs--section-header-regexp heading)))
+  (dolist (prose '("## Code Changes"
+                   "### Summary of Changes"
+                   "See Description"
+                   "In Conversation"
+                   "I renamed the helper"
+                   "Files modified: 3"))
+    (should-not (string-match-p crs--section-header-regexp prose))))
+
+(ert-deftest crs-test-description-fold-hides-heading-like-lines ()
+  "Folding Description hides markdown headings and heading-named lines in the body."
+  (let* ((body (concat "Intro summary\n\n"
+                       "## Code Changes\n\n"
+                       "- updated foo\n\n"
+                       "Changes\n\n"
+                       "Conversation\n\n"
+                       "modified: bar\n\n"
+                       "body-tail"))
+         (meta (cons (cons 'body body)
+                     (assq-delete-all 'body (copy-alist (cdr (assq 'metadata crs-test--discussion-payload))))))
+         (payload (cons (cons 'metadata meta)
+                        (assq-delete-all 'metadata (copy-alist crs-test--discussion-payload))))
+         (shr-width 80)
+         (shr-use-fonts nil))
+    (crs-test--with-new-review payload
+      ;; Folding Description directly hides everything through body-tail.
+      (goto-char (point-min))
+      (re-search-forward "^Description$")
+      (crs-toggle-section)
+      (dolist (pat '("Intro summary" "## Code Changes" "updated foo" "^Changes$" "^Conversation$" "body-tail"))
+        (should-not (crs-test--shown-p pat)))
+      (should (crs-test--shown-p "^Description$"))
+      ;; The real Conversation heading after the body stays visible.
+      (goto-char (point-min))
+      (re-search-forward "body-tail")
+      (re-search-forward "^Conversation$")
+      (should-not (invisible-p (match-beginning 0)))
+      ;; Collapsing all sections never treats body lines as separate headings.
+      (crs-expand-all-sections)
+      (crs-collapse-all-sections)
+      (should-not (crs-test--shown-p "## Code Changes"))
+      (should-not (crs-test--shown-p "body-tail"))
+      (should-not (member "## Code Changes" crs--buffer-collapsed-sections))
+      (should (member "Description" crs--buffer-collapsed-sections)))))
+
+(ert-deftest crs-test-html-placeholder-marks-whole-body-on-point-drift-and-error ()
+  "crs--process-html-placeholders marks the whole body even if shr drifts or errors."
+  ;; Case 1: shr-insert-document leaves point before the end of what it inserted.
+  (cl-letf (((symbol-function 'shr-insert-document)
+             (lambda (_dom)
+               (let ((p (point)))
+                 (insert "Intro\n## Code Changes\nTail")
+                 (goto-char (+ p 5))))))
+    (with-temp-buffer
+      (insert "Description\n"
+              (crs--make-html-placeholder "Intro\n## Code Changes\nTail")
+              "\n\nConversation\n")
+      (crs--process-html-placeholders)
+      (goto-char (point-min))
+      (re-search-forward "^## Code Changes$")
+      (should (get-text-property (match-beginning 0) 'crs-body))
+      (re-search-forward "^Tail$")
+      (should (get-text-property (match-beginning 0) 'crs-body))
+      (re-search-forward "^Conversation$")
+      (should-not (get-text-property (match-beginning 0) 'crs-body))))
+  ;; Case 2: shr-insert-document errors after moving point mid-output.
+  (cl-letf (((symbol-function 'shr-insert-document)
+             (lambda (_dom)
+               (let ((p (point)))
+                 (insert "partial-before\npartial-after")
+                 (goto-char (+ p 7))
+                 (error "boom")))))
+    (with-temp-buffer
+      (insert "Description\n"
+              (crs--make-html-placeholder "Intro\n## Code Changes\nTail")
+              "\n\nConversation\n")
+      (crs--process-html-placeholders)
+      (should-not (string-match-p "partial-after" (buffer-string)))
+      (goto-char (point-min))
+      (re-search-forward "^## Code Changes$")
+      (should (get-text-property (match-beginning 0) 'crs-body))
+      (re-search-forward "^Tail$")
+      (should (get-text-property (match-beginning 0) 'crs-body)))))
+
 (ert-deftest crs-test-diff-row-at-position ()
   "A diff's row is read by its position, with its line on each side."
   (should (equal (crs--diff-row-at-position crs-test--full-diff "b.txt" 4)

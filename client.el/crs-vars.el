@@ -213,7 +213,7 @@ is drawn again."
   :group 'crs-faces)
 
 (defvar crs--section-header-regexp
-  "^\\(?:[^[:space:]].*?[[:space:]]\\)?\\(?:\\(?:\\.\\.\\.\\)?\\(?:modified\\|deleted\\|new file\\|renamed\\)[[:space:]:]+.*\\|Commits .*\\|Description\\|Conversation\\|Changes\\|Your Review Feedback\\|Files changed .*\\|Review threads .*\\|Outdated threads .*\\)$"
+  "^\\(?:\\(?:\\.\\.\\.\\)?\\(?:modified\\|deleted\\|new file\\|renamed\\)[[:space:]:]+.*\\|Commits .*\\|Description\\|Conversation\\|Changes\\|Your Review Feedback\\|Files changed .*\\|Review threads .*\\|Outdated threads .*\\)$"
   "Regexp to match section headers in the code review and discussion buffers.
 A line drawn from a body, or a diff line, can match it too: see
 `crs--section-header-line-p'.")

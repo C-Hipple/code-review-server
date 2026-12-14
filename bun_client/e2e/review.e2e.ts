@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import { diffRow, expect, modal, openReview, PR42, test, tray, trayThread } from './harness/test';
 
 test.describe('review view', () => {
@@ -65,32 +66,42 @@ test.describe('review view', () => {
 
         // The sidebar fits the window, scrolling within itself, so its last
         // action can be reached while the toolbar is still below the fold.
+        // Only the sidebar is scrolled here (and buttons clicked without
+        // Playwright scrolling the page), since scrolling the page can bring
+        // the toolbar itself into view, which takes the sidebar's copy away.
         const side = page.getByRole('complementary', { name: 'Pull request details' });
-        const sideBox = await side.boundingBox();
-        expect(sideBox!.height).toBeLessThanOrEqual(500);
-        const last = actions.locator('.pro-side-actions > *').last();
-        await last.scrollIntoViewIfNeeded();
-        const lastBox = await last.boundingBox();
-        expect(lastBox!.y + lastBox!.height).toBeLessThanOrEqual(500);
+        const sideBox = (await side.boundingBox())!;
+        expect(sideBox.height).toBeLessThanOrEqual(500);
+        const revealInSide = async (target: Locator) => {
+            const handle = await target.elementHandle();
+            await side.evaluate((aside, el) => {
+                const over =
+                    el!.getBoundingClientRect().bottom - aside.getBoundingClientRect().bottom;
+                if (over > 0) aside.scrollTop += over;
+            }, handle);
+            const box = (await target.boundingBox())!;
+            const now = (await side.boundingBox())!;
+            expect(box.y).toBeGreaterThanOrEqual(now.y);
+            expect(box.y + box.height).toBeLessThanOrEqual(now.y + now.height + 1);
+            expect(box.x).toBeGreaterThanOrEqual(now.x);
+            expect(box.x + box.width).toBeLessThanOrEqual(now.x + now.width + 1);
+        };
+        await revealInSide(actions.locator('.pro-side-actions > *').last());
+        expect(await page.evaluate(() => window.scrollY)).toBe(0);
         await expect(actions).toBeVisible();
 
         // The auto-approve badge's details open within the column, not
-        // clipped by it.
-        await actions.locator('button.crs-auto-approve-button').click();
+        // clipped by it, with their actions in reach.
+        const badge = actions.locator('button.crs-auto-approve-button');
+        await badge.dispatchEvent('click');
         const details = actions.getByRole('dialog', { name: 'Auto-approve' });
         await expect(details).toContainText('Yes — direct approve');
-        const detailsBox = await details.boundingBox();
-        expect(detailsBox!.x).toBeGreaterThanOrEqual(sideBox!.x);
-        expect(detailsBox!.x + detailsBox!.width).toBeLessThanOrEqual(sideBox!.x + sideBox!.width);
-        await details
-            .getByRole('button', { name: /Approve/ })
-            .first()
-            .scrollIntoViewIfNeeded();
-        await expect(details.getByRole('button', { name: /Approve/ }).first()).toBeInViewport();
-        await actions.locator('button.crs-auto-approve-button').click();
+        await revealInSide(details);
+        await badge.dispatchEvent('click');
+        await expect(details).toHaveCount(0);
 
         // Its buttons work from there.
-        await actions.getByRole('button', { name: /^💬 Comments/ }).click();
+        await actions.getByRole('button', { name: /^💬 Comments/ }).dispatchEvent('click');
         await expect(tray(page)).toBeVisible();
 
         // Once the toolbar itself comes into view, the sidebar's copy goes.

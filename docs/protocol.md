@@ -343,6 +343,7 @@ AI annotations come from [`GetAIOutput`](#rpchandlergetaioutput).
 | `approved_by`          | []string | Logins of users who approved                              |
 | `changes_requested_by` | []string | Logins of users who requested changes                      |
 | `commented_by`         | []string | Logins of users who commented                             |
+| `dismissed_by`         | []string | Logins of users whose latest review was dismissed; absent when empty |
 | `draft`                | bool     | Whether the PR is a draft                                 |
 | `ci_status`            | string   | Summary of CI status                                      |
 | `ci_failures`          | []string | List of failed CI check names and messages                |

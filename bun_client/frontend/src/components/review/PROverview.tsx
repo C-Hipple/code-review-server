@@ -643,6 +643,7 @@ const STANDING: Record<ReviewerStanding['state'], StandingMark> = {
     approved: { icon: '✓', title: 'Approved', tone: 'success' },
     changes_requested: { icon: '±', title: 'Requested changes', tone: 'danger' },
     commented: { icon: '💬', title: 'Left review comments', tone: 'muted' },
+    dismissed: { icon: '⊘', title: 'Review dismissed', tone: 'muted' },
     requested: { icon: '●', title: 'Review requested — awaiting their review', tone: 'warning' },
 };
 

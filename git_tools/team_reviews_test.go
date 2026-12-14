@@ -118,10 +118,19 @@ func TestLatestReviewDecisions(t *testing.T) {
 		review("bob", "CHANGES_REQUESTED"),
 		review("carol", "CHANGES_REQUESTED"),
 		review("carol", "DISMISSED"),
+		// A later comment does not clear a dismissal either.
+		review("carol", "COMMENTED"),
 		review("dave", "COMMENTED"),
+		review("erin", "DISMISSED"),
+		review("erin", "APPROVED"),
 	})
 
-	want := map[string]string{"alice": "APPROVED", "bob": "CHANGES_REQUESTED"}
+	want := map[string]string{
+		"alice": "APPROVED",
+		"bob":   "CHANGES_REQUESTED",
+		"carol": "DISMISSED",
+		"erin":  "APPROVED",
+	}
 	if len(decisions) != len(want) {
 		t.Fatalf("decisions = %v, want %v", decisions, want)
 	}
@@ -184,6 +193,40 @@ func TestResolveTeamReviewsChangesRequestedBeatsApproval(t *testing.T) {
 
 	if len(statuses) != 1 || statuses[0].Status != TeamReviewChangesRequested {
 		t.Fatalf("statuses = %+v, want a single changes_requested entry", statuses)
+	}
+}
+
+func TestResolveTeamReviewsDismissedLeavesTeamPendingWithoutAnotherApproval(t *testing.T) {
+	// Stale-review auto-dismissal clears the member's approval without adding
+	// the team back to requested_teams, so PendingKeys is empty.
+	statuses := ResolveTeamReviews(TeamReviewInput{
+		Teams:       []TeamRef{teamRef("only-dismissed"), teamRef("still-approved"), teamRef("still-blocked")},
+		PendingKeys: map[string]bool{},
+		Members: map[string][]string{
+			"acme/only-dismissed": {"alice"},
+			"acme/still-approved": {"alice", "bob"},
+			"acme/still-blocked":  {"alice", "carol"},
+		},
+		Decisions: map[string]string{
+			"alice": "DISMISSED",
+			"bob":   "APPROVED",
+			"carol": "CHANGES_REQUESTED",
+		},
+	})
+
+	bySlug := map[string]string{}
+	for _, s := range statuses {
+		bySlug[s.Slug] = s.Status
+	}
+	want := map[string]string{
+		"only-dismissed": TeamReviewPending,
+		"still-approved": TeamReviewApproved,
+		"still-blocked":  TeamReviewChangesRequested,
+	}
+	for slug, w := range want {
+		if got := bySlug[slug]; got != w {
+			t.Errorf("%s status = %q, want %q", slug, got, w)
+		}
 	}
 }
 
@@ -265,6 +308,7 @@ func TestResolveTeamReviewsPersonalStatusFollowsMyOwnReview(t *testing.T) {
 		{"still requested", "", true, TeamReviewPending},
 		{"approved", "APPROVED", false, TeamReviewApproved},
 		{"asked for changes", "CHANGES_REQUESTED", false, TeamReviewChangesRequested},
+		{"dismissed", "DISMISSED", false, TeamReviewPending},
 		// The request is gone and no decision of ours survives: we reviewed and
 		// only commented, or somebody removed the request.
 		{"request cleared", "", false, TeamReviewReviewed},

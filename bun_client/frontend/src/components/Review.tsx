@@ -584,11 +584,17 @@ export default function Review({
         setFeedbackBody(res.feedback || '');
     };
 
+    // The review stays mounted from one PR to the next, so a reply for a PR
+    // it has since left (a slow GetPR when the reviewer pressed Next) is
+    // dropped rather than landing over the PR now open.
     const loadPR = async () => {
+        const key = prRef;
         // Previous / Next PR already fetched it (pr_handoff.ts).
         const handed = takeHandedPR<PRResponse>(owner, repo, number);
         if (handed) {
             applyPRResponse(handed);
+            // The last PR's load may still be in flight; it no longer clears this.
+            setLoading(false);
             return;
         }
         setLoading(true);
@@ -600,12 +606,14 @@ export default function Review({
                     Number: number,
                 },
             ]);
+            if (prKey.current !== key) return;
             applyPRResponse(res);
         } catch (e) {
             console.error(e);
+            if (prKey.current !== key) return;
             setContent('Error loading PR.');
         } finally {
-            setLoading(false);
+            if (prKey.current === key) setLoading(false);
         }
     };
 

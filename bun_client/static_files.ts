@@ -24,12 +24,19 @@ export function cacheControlFor(urlPath: string): string {
 /** Whether the request's Accept-Encoding takes gzip. */
 export function acceptsGzip(acceptEncoding: string | null): boolean {
     if (!acceptEncoding) return false;
-    return acceptEncoding.split(',').some(part => {
-        const [coding, ...params] = part.trim().toLowerCase().split(';');
-        if (coding !== 'gzip' && coding !== '*') return false;
-        const q = params.map(p => p.trim()).find(p => p.startsWith('q='));
-        return !q || parseFloat(q.slice(2)) > 0;
-    });
+    // gzip named decides; `*` only stands for codings not named (RFC 9110 §12.5.3).
+    let any = false;
+    for (const part of acceptEncoding.split(',')) {
+        const [coding, ...params] = part
+            .toLowerCase()
+            .split(';')
+            .map(p => p.trim());
+        const q = params.find(p => p.startsWith('q='));
+        const accepted = !q || parseFloat(q.slice(2)) > 0;
+        if (coding === 'gzip') return accepted;
+        if (coding === '*') any = accepted;
+    }
+    return any;
 }
 
 // Gzipped bytes by file, kept while the file is unchanged on disk.

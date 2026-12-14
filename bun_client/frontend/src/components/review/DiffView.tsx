@@ -1034,8 +1034,10 @@ export default function DiffView(props: DiffViewProps) {
                     }
                 },
                 // A screen or so ahead, so rows are usually there before
-                // they're scrolled to.
-                { rootMargin: '1500px 0px' }
+                // they're scrolled to: of the page, and (scrollMargin) of a
+                // split panel's own scroll box, which would otherwise clip
+                // the look-ahead to what the panel shows.
+                { rootMargin: '1500px 0px', scrollMargin: '1500px 0px' }
             );
             const observer = pendingObserver.current;
             observer.observe(el);

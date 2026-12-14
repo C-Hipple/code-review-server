@@ -532,6 +532,30 @@ test.describe('review view', () => {
         });
     });
 
+    test("a PR still loading when the reviewer moves on doesn't land over the next one", async ({
+        page,
+        backend,
+    }) => {
+        // #42's GetPR is slow; the reviewer goes on to #43, which opens on the
+        // payload Next PR already fetched.
+        await backend.holdNext('GetPR');
+        await page.goto(`/?owner=${PR42.owner}&repo=${PR42.repo}&number=${PR42.number}`);
+        await expect(page.getByText('Loading PR...')).toBeVisible();
+        await page.getByRole('button', { name: 'Next PR →' }).click();
+        await expect(page.getByRole('heading', { name: 'Refactor build scripts' })).toBeVisible();
+        await expect(page.getByRole('button', { name: '↻ Sync' })).toBeEnabled();
+
+        // #42's reply arrives after all, and is dropped.
+        const late = page.waitForResponse(r => r.url().endsWith('/api/get-pr'));
+        await backend.release('GetPR');
+        await late;
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))));
+        await expect(page.getByRole('heading', { name: 'Refactor build scripts' })).toBeVisible();
+        await expect(page).toHaveTitle('Refactor build scripts (#43)');
+        await expect(page.getByText('Closes #12.')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: '↻ Sync' })).toBeEnabled();
+    });
+
     test('moves between PRs in list order', async ({ page }) => {
         await openReview(page);
 

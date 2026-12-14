@@ -8,6 +8,7 @@ import DeviceQRCode from './components/DeviceQRCode';
 import RateLimitHistory from './components/RateLimitHistory';
 import ServerStatus from './components/ServerStatus';
 import { rpcCall } from './api';
+import { handOffPR } from './pr_handoff';
 import { useIsMobile } from './hooks/useMediaQuery';
 import { useServerHeartbeat } from './hooks/useServerHeartbeat';
 import {
@@ -202,11 +203,12 @@ function App() {
                     Previous: previous,
                 },
             ]);
-            handleOpenReview(
-                res.adjacent_owner || currentPR.owner,
-                res.adjacent_repo || currentPR.repo,
-                res.adjacent_number
-            );
+            const owner = res.adjacent_owner || currentPR.owner;
+            const repo = res.adjacent_repo || currentPR.repo;
+            // The reply is the PR's whole payload, as GetPR would send it:
+            // the review opens on it rather than asking again.
+            handOffPR(owner, repo, res.adjacent_number, res);
+            handleOpenReview(owner, repo, res.adjacent_number);
         } catch (e: any) {
             const msg = e?.message || String(e);
             const parsed = (() => {

@@ -84,6 +84,30 @@ The Emacs ones need a graphical Emacs, `markdown-mode`, `mermaid-mode` and `mmdc
 `import` and the DejaVu fonts. Set `CHROMIUM_PATH` to take the web ones with a
 Chromium other than the one Playwright downloads.
 
+## Performance benchmark
+
+`bench.ts` times the review view on two large PRs, against the same fakes,
+with `CRS_E2E_FIXTURES=bench` swapping in `fixtures/bench.ts`: commits
+`66b0a47` (45 files, ~5,300 diff lines) and `2425161` (14 files, ~1,900) of
+this repository, read with git (the bench passes its `git` to the fake as
+`CRS_E2E_GIT`, since the fake's `PATH` holds only shims), each with review
+threads spread across its files. Heartbeats come at the server's own pace
+(`CRS_E2E_HEARTBEAT_SECONDS=10`) rather than the suite's one a second.
+
+```bash
+cd bun_client
+bun --filter frontend build
+bun e2e/bench.ts                     # median of 5 runs; --runs N, --cpu 4 (slower CPU), --json out.json
+```
+
+It reports, per PR: `open` (page load to the PR's diff on screen),
+`settled` (to every row drawn and no long task for 300 ms — DiffView draws a
+large diff progressively), `blocked` (long-task time while opening), `next
+PR` / `next settled` (the toolbar's Next PR), keystroke latency in an inline
+comment, the comment tray toggle, Collapse All / Expand All, what a heartbeat
+costs an open review, and the page's element count. Interaction times run
+from the event to a task after the next frame, so they include rendering.
+
 ## Real language servers (opt-in)
 
 `lsp_real.e2e.ts` runs the diff and code-viewer LSP flows (the viewer's

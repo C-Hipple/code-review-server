@@ -614,25 +614,6 @@ test.describe('review view', () => {
         expect(add.params).toMatchObject({ Filename: 'deps.txt', Position: 14 });
     });
 
-    test('adds a comment from the general comment dialog', async ({ page, backend }) => {
-        await openReview(page);
-
-        await page.getByRole('button', { name: '+ Comment' }).click();
-        const dialog = modal(page, 'Add Comment');
-        await dialog.getByPlaceholder('Filename').fill('README.md');
-        await dialog.getByPlaceholder('Line Position in Diff').fill('5');
-        await dialog.getByPlaceholder('Comment', { exact: true }).fill('Document the flag too.');
-        await dialog.getByRole('button', { name: 'Add', exact: true }).click();
-
-        await expect(dialog).toHaveCount(0);
-        const [add] = await backend.calls('AddComment');
-        expect(add.params).toMatchObject({
-            Filename: 'README.md',
-            Position: 5,
-            Body: 'Document the flag too.',
-        });
-    });
-
     test("a PR still loading when the reviewer moves on doesn't land over the next one", async ({
         page,
         backend,

@@ -78,7 +78,6 @@ import AIReportModal from './AIReportModal';
 import AIReportPane from './AIReportPane';
 import ChatWidget from './ChatWidget';
 import CodeViewerModal from './CodeViewerModal';
-import AddCommentModal from './review/AddCommentModal';
 import AutoApproveBadge from './review/AutoApproveBadge';
 import CommentTray from './review/CommentTray';
 import DiffView, { showRowsThrough } from './review/DiffView';
@@ -215,7 +214,6 @@ export default function Review({
     const [loading, setLoading] = useState(false);
 
     // UI State
-    const [showCommentModal, setShowCommentModal] = useState(false); // For general comments
     const [activeLineIndex, setActiveLineIndex] = useState<number | null>(null); // For inline comments
     const [activeLspIndex, setActiveLspIndex] = useState<number | null>(null); // For LSP display
     const [showPlugins, setShowPlugins] = useState(false);
@@ -465,7 +463,6 @@ export default function Review({
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
                 setShowPlugins(false);
-                setShowCommentModal(false);
                 setSubmitting(false);
                 setActiveLineIndex(null);
                 setActiveLspIndex(null);
@@ -821,7 +818,6 @@ export default function Review({
         setFilename('');
         setPosition('');
         setCommentBody('');
-        setShowCommentModal(false);
         setActiveLineIndex(null);
         // Do not reset LSP index here as users might want to keep references open while adding a comment
     };
@@ -1152,7 +1148,6 @@ export default function Review({
             setFilename(file);
             setPosition(pos.toString());
             setActiveLineIndex(idx);
-            setShowCommentModal(false);
             setCommentBody('');
         }
     };
@@ -1588,16 +1583,6 @@ export default function Review({
                 💬 Comments
                 {trayCounts.all > 0 &&
                     (trayCounts.open > 0 ? ` (${trayCounts.open} open)` : ` (${trayCounts.all})`)}
-            </Button>
-            <Button
-                onClick={() => {
-                    setFilename('');
-                    setPosition('');
-                    setShowCommentModal(true);
-                }}
-                disabled={loading}
-            >
-                + Comment
             </Button>
             <Button
                 onClick={() => openSubmitModal()}
@@ -2384,19 +2369,6 @@ export default function Review({
                     </div>
                 );
             })()}
-
-            <AddCommentModal
-                isOpen={showCommentModal}
-                filename={filename}
-                position={position}
-                commentBody={commentBody}
-                isAddingComment={isAddingComment}
-                onChangeFilename={setFilename}
-                onChangePosition={setPosition}
-                onChangeCommentBody={setCommentBody}
-                onClose={resetCommentForm}
-                onSubmit={handleAddComment}
-            />
 
             <ReviewSubmitModal
                 isOpen={submitting}

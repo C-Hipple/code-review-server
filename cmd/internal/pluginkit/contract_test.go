@@ -87,3 +87,42 @@ func TestEncodedResponseMatchesContract(t *testing.T) {
 		t.Errorf("parsed annotations = %+v, want %+v", parsed.Annotations, want)
 	}
 }
+
+// TestIntermediateResponseMatchesContract checks that the server reads an
+// intermediate response as one, with its token and body.
+func TestIntermediateResponseMatchesContract(t *testing.T) {
+	token := `{"job": 7, "requested": true}`
+	var out bytes.Buffer
+	if err := EncodeResponse(&out, IntermediateResponse("Started [job 7](https://ci.example/7)", token)); err != nil {
+		t.Fatalf("EncodeResponse: %v", err)
+	}
+
+	parsed := server.ParsePluginOutput(out.String())
+	if !parsed.Intermediate() || parsed.PollToken != token {
+		t.Errorf("parsed state %q, token %q; want intermediate with %q", parsed.ResultState, parsed.PollToken, token)
+	}
+	if parsed.Body.BodyType != server.BodyTypeMarkdown || parsed.Body.BodyContent != "Started [job 7](https://ci.example/7)" {
+		t.Errorf("parsed body = %+v", parsed.Body)
+	}
+}
+
+// TestFinalResponseSaysNothingOfPolling checks that a final response leaves
+// result_state and poll_token out, so a plugin that never polls writes what it
+// always has.
+func TestFinalResponseSaysNothingOfPolling(t *testing.T) {
+	var out bytes.Buffer
+	if err := EncodeResponse(&out, MarkdownResponse("Done", nil)); err != nil {
+		t.Fatalf("EncodeResponse: %v", err)
+	}
+	for _, key := range []string{"result_state", "poll_token"} {
+		if strings.Contains(out.String(), key) {
+			t.Errorf("a final response carries %q: %s", key, out.String())
+		}
+	}
+	if MarkdownResponse("Done", nil).Intermediate() {
+		t.Error("a final response reads as intermediate")
+	}
+	if parsed := server.ParsePluginOutput(out.String()); parsed.Intermediate() {
+		t.Error("the server reads a final response as intermediate")
+	}
+}

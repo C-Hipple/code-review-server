@@ -178,3 +178,67 @@ func TestParsePluginOutputs_KeepsRawResultAlongsideParsed(t *testing.T) {
 		t.Errorf("unexpected parsed body: %+v", out.Body)
 	}
 }
+
+func TestParsePluginOutput_IntermediateResponse(t *testing.T) {
+	tests := []struct {
+		name      string
+		raw       string
+		wantState string
+		wantToken string
+		wantBody  PluginBody
+	}{
+		{"with a token and a body",
+			`{"result_state": "intermediate", "poll_token": "job-42", "body": {"body_type": "markdown", "body_content": "Started job 42"}}`,
+			ResultStateIntermediate, "job-42", PluginBody{BodyType: BodyTypeMarkdown, BodyContent: "Started job 42"}},
+		{"in any case",
+			`{"result_state": " Intermediate ", "body": {"body_type": "html", "body_content": "<p>queued</p>"}}`,
+			ResultStateIntermediate, "", PluginBody{BodyType: BodyTypeHTML, BodyContent: "<p>queued</p>"}},
+		// An intermediate response needs no body, and one it can't use is
+		// left out rather than showing the raw JSON.
+		{"without a body",
+			`{"result_state": "intermediate", "poll_token": "{\"id\": 7}"}`,
+			ResultStateIntermediate, `{"id": 7}`, PluginBody{BodyType: BodyTypeMarkdown}},
+		{"with an unknown body type",
+			`{"result_state": "intermediate", "body": {"body_type": "pdf", "body_content": "%PDF"}}`,
+			ResultStateIntermediate, "", PluginBody{BodyType: BodyTypeMarkdown}},
+		{"said to be final",
+			`{"result_state": "final", "poll_token": "ignored", "body": {"body_type": "markdown", "body_content": "Done"}}`,
+			ResultStateFinal, "", PluginBody{BodyType: BodyTypeMarkdown, BodyContent: "Done"}},
+		{"an unknown state is final",
+			`{"result_state": "running", "body": {"body_type": "markdown", "body_content": "Done"}}`,
+			ResultStateFinal, "", PluginBody{BodyType: BodyTypeMarkdown, BodyContent: "Done"}},
+		{"plain text is final", "Started job 42", ResultStateFinal, "", PluginBody{BodyType: BodyTypeMarkdown, BodyContent: "Started job 42"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := ParsePluginOutput(tt.raw)
+			if resp.ResultState != tt.wantState || resp.PollToken != tt.wantToken || resp.Body != tt.wantBody {
+				t.Errorf("parsed %+v, want state %q, token %q, body %+v", resp, tt.wantState, tt.wantToken, tt.wantBody)
+			}
+			if resp.Intermediate() != (tt.wantState == ResultStateIntermediate) {
+				t.Errorf("Intermediate() = %v", resp.Intermediate())
+			}
+		})
+	}
+}
+
+func TestParsePluginOutputs_MarksAPolledResultIntermediate(t *testing.T) {
+	db := setupTestDB(t)
+	raw := `{"result_state": "intermediate", "poll_token": "job-1", "body": {"body_type": "markdown", "body_content": "Started"}}`
+	db.UpsertPluginResult("owner", "repo", 2, "polled", raw, "pending", "sha2", "automatic")
+	// The same answer stored as a run's final one (by a server predating
+	// polling) is no intermediate result.
+	db.UpsertPluginResult("owner", "repo", 2, "stored", raw, "success", "sha2", "automatic")
+	results, err := db.GetPluginResults("owner", "repo", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outputs := parsePluginOutputs(results)
+	if out := outputs["polled"]; out.ResultState != ResultStateIntermediate || out.Status != "pending" || out.Body.BodyContent != "Started" {
+		t.Errorf("polled = %+v", out)
+	}
+	if out := outputs["stored"]; out.ResultState != "" {
+		t.Errorf("stored = %+v", out)
+	}
+}

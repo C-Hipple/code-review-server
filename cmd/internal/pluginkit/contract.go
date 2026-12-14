@@ -1,7 +1,9 @@
 // Package pluginkit holds the pieces a plugin binary in this repo needs to
 // speak the plugin response contract described in docs/plugins.md: a body the
 // client renders, plus line-level annotations anchored to the head side of the
-// PR's diff.
+// PR's diff. A plugin that starts a long external job can answer first with an
+// intermediate response (IntermediateResponse). The server then polls the
+// plugin with CallTypePoll until it answers with a final one.
 package pluginkit
 
 import (
@@ -16,6 +18,15 @@ const (
 	SeverityInfo    = "info"
 	SeverityWarning = "warning"
 	SeverityError   = "error"
+
+	// ResultStateFinal is a response that ends the run. A response without a
+	// result_state is final, so a plugin never needs to say so.
+	ResultStateFinal = "final"
+	// ResultStateIntermediate is a response saying the plugin's work is still
+	// going. The server stores it as the run still in progress, showing its
+	// body, and polls the plugin about every 30 seconds with --call-type poll
+	// and --poll-token until an answer is no longer intermediate.
+	ResultStateIntermediate = "intermediate"
 )
 
 // Body is the renderable portion of a plugin response.
@@ -34,8 +45,41 @@ type Annotation struct {
 
 // Response is the document a plugin writes to stdout.
 type Response struct {
+	// ResultState is ResultStateIntermediate on an intermediate response, and
+	// empty (final) otherwise; it is left out of the JSON when empty.
+	ResultState string `json:"result_state,omitempty"`
+	// PollToken is what an intermediate response asks the server to hand back
+	// on the next poll in --poll-token: a job ID, say, or a small JSON
+	// document with everything the poll needs. It goes on the plugin's
+	// command line, so keep it small. It is ignored on a final response.
+	PollToken   string       `json:"poll_token,omitempty"`
 	Body        Body         `json:"body"`
 	Annotations []Annotation `json:"annotations"`
+}
+
+// Intermediate reports whether the response says the plugin's work is still
+// going.
+func (r Response) Intermediate() bool {
+	return r.ResultState == ResultStateIntermediate
+}
+
+// IntermediateResponse builds an intermediate response: the plugin started work
+// that will outlive its process, such as an external job. The server stores it
+// as the run still in progress and shows body, a markdown note on how the
+// work is doing, such as a link to the job. Then it runs the plugin again
+// with --call-type poll and --poll-token set to pollToken, every 30 seconds,
+// until an answer is final. On each poll the plugin answers
+// IntermediateResponse again while the job runs, possibly with a new token,
+// and MarkdownResponse (or any other final output) once the job is done. A
+// poll that exits non-zero ends polling with an error. A plugin that wants to
+// ride out a failed status check answers intermediate again instead.
+func IntermediateResponse(body, pollToken string) Response {
+	return Response{
+		ResultState: ResultStateIntermediate,
+		PollToken:   pollToken,
+		Body:        Body{BodyType: BodyTypeMarkdown, BodyContent: body},
+		Annotations: []Annotation{},
+	}
 }
 
 // MarkdownResponse builds a response whose body is rendered as markdown,

@@ -541,6 +541,10 @@ export const test = base.extend<Options & Fixtures>({
 
         const context = await chromium.launchPersistentContext(profile, {
             channel: 'chromium', // the full browser: the headless shell can't load extensions
+            // A Chromium other than the one this Playwright version downloads
+            // (e.g. one preinstalled for an older Playwright); it must be the
+            // full browser too.
+            executablePath: process.env.CHROMIUM_PATH || undefined,
             headless,
             colorScheme,
             // No viewport emulation: Chromium hit-tests the modal's

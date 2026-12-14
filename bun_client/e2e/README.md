@@ -47,7 +47,9 @@ bunx playwright test -c e2e/playwright.config.ts lsp   # one spec, frontend alre
 bun run type-check:e2e
 ```
 
-Playwright's Chromium must be installed (`bunx playwright install chromium`).
+Playwright's Chromium must be installed (`bunx playwright install chromium`),
+or `CHROMIUM_PATH` set to another Chromium binary — one installed for a
+different Playwright version, say — which the suite launches instead.
 
 `harness/start_server.ts` boots each bridge with a `PATH` containing only shims
 for the fakes, so nothing installed on the machine leaks in. Two bridges run:

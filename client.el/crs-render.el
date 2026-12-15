@@ -17,8 +17,38 @@
 (declare-function crs--get-comment-context "crs-comments")
 (declare-function crs--get-current-review-info "crs-review")
 (declare-function delta-wash "washer")
+(declare-function crs--delta-async-command "washer")
+(declare-function crs--delta-cache-key "washer")
+(declare-function crs--delta-cache-get "washer")
+(declare-function crs--instant-colorize-diff "washer")
+(declare-function crs--cancel-async-delta "washer")
+(declare-function crs--delta-wash-async "washer")
 (declare-function my-code-review-mode "crs-review")
 (declare-function crs--refresh-discussion "crs-discussion")
+
+(defvar my-code-review-mode-hook)
+(defvar lsp-clients)
+(defvar lsp--client-packages-required)
+
+(defun crs--diff-line-marker-at (start end)
+  "Return ?+, ?-, ?\\s or nil for the diff content line spanning START..END.
+Allocation-free fast equivalent of `crs--diff-line-marker' for hot loops."
+  (when (< start end)
+    (let ((ch (char-after start)))
+      (cond
+       ((eq ch ?+) ?+)
+       ((eq ch ?-) ?-)
+       ((or (eq ch ?\s) (and (>= ch ?0) (<= ch ?9)))
+        (save-excursion
+          (goto-char start)
+          (if (and (search-forward "⋮" (min (+ start 24) end) t)
+                   (search-forward "│" (min (+ start 36) end) t))
+              (let ((m (and (< (point) end) (char-after (point)))))
+                (cond ((eq m ?+) ?+)
+                      ((eq m ?-) ?-)
+                      (t ?\s)))
+            (when (eq ch ?\s) ?\s))))
+       (t nil)))))
 
 (defun crs--diff-line-marker (line)
   "Return the unified-diff marker for a diff content LINE, or nil.
@@ -378,23 +408,25 @@ A window whose point wasn't on screen is centered on it instead."
               (recenter (if exact row home-row)))))))))
 
 
+(defun crs--comments-on-current-line ()
+  "Return the review comments attached to a compact indicator on the current line, or nil."
+  (let* ((beg (line-beginning-position))
+         (end (line-end-position))
+         (found (get-text-property beg 'crs-comments))
+         (pos beg))
+    (while (and (not found)
+                (setq pos (next-single-property-change pos 'crs-comments nil end))
+                (< pos end))
+      (setq found (get-text-property pos 'crs-comments)))
+    found))
+
 (defun crs--maybe-show-collapsed-comments ()
   "Preview collapsed comments and annotations for the line at point.
 Shows a one-line echo-area summary when the cursor sits on a line with a
 compact <C: ...> comment indicator or <A: ...> annotation indicator."
   (when (eq major-mode 'my-code-review-mode)
-    (let* ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
-           (comments
-            (when (and (not crs--buffer-show-comments)
-                       crs--buffer-comments
-                       (string-match "<C: [^>]+>" line))
-              ;; Extract file and position from context
-              (let* ((ctx (crs--get-comment-context))
-                     (file (nth 3 ctx))
-                     (pos (nth 4 ctx)))
-                (when (and file pos)
-                  (gethash (format "%s:%s" file pos)
-                           (crs--index-comments (crs--displayed-comments)))))))
+    (let* ((comments (unless crs--buffer-show-comments
+                       (crs--comments-on-current-line)))
            (annotations (unless crs--buffer-show-annotations
                           (crs--annotations-on-current-line)))
            (parts (delq nil
@@ -567,7 +599,9 @@ follows on its header; the rest its replies."
           (push (propertize (concat "    │ " reacted) 'crs-block-part 'reactions) lines)))
       (push "    └─" lines)
       (push "" lines)
-      (mapconcat #'identity (nreverse lines) "\n"))))
+      (let ((str (mapconcat #'identity (nreverse lines) "\n")))
+        (add-text-properties 0 (length str) '(crs-block t) str)
+        str))))
 
 (defun crs--format-compact-comment-indicator (comments)
   "Format a compact comment indicator for COMMENTS.
@@ -652,7 +686,9 @@ visible diff line."
           (push (concat "    │ " content-line) lines))))
     (push "    └─" lines)
     (push "" lines)
-    (mapconcat #'identity (nreverse lines) "\n")))
+    (let ((str (mapconcat #'identity (nreverse lines) "\n")))
+      (add-text-properties 0 (length str) '(crs-block t) str)
+      str)))
 
 ;;; Block faces
 ;;
@@ -708,13 +744,16 @@ is unknown, as on a terminal without them, or `crs-block-tint' is nil."
   "Give each comment and annotation block in the current buffer its faces.
 Blocks are drawn by `crs--render-comment-tree' and
 `crs--render-annotation-block'; this runs once their bodies are rendered."
-  (let ((tints (mapcar (lambda (border) (cons border (crs--block-tint border)))
-                       '(crs-comment-border crs-pending-comment-border crs-annotation-border))))
-    (save-excursion
-      (goto-char (point-min))
-      (while (re-search-forward "^    ┌─ " nil t)
+  (save-excursion
+    (goto-char (point-min))
+    (when (re-search-forward "^    ┌─ " nil t)
+      (let ((tints (mapcar (lambda (border) (cons border (crs--block-tint border)))
+                           '(crs-comment-border crs-pending-comment-border crs-annotation-border))))
         (forward-line 0)
-        (crs--decorate-block tints)))))
+        (crs--decorate-block tints)
+        (while (re-search-forward "^    ┌─ " nil t)
+          (forward-line 0)
+          (crs--decorate-block tints))))))
 
 (defun crs--decorate-header (comment annotation border)
   "Give the header line at point its faces.
@@ -788,6 +827,30 @@ TINTS maps each border face to the background drawn beside it
            (t (setq done t)))))
       (forward-line 1))))
 
+(defun crs--index-annotations-by-file (annotations)
+  "Index ANNOTATIONS into a hash table mapping FILE -> (MAX-LINE . LINE-MAP).
+LINE-MAP maps integer line numbers to lists of annotations in server order."
+  (let ((by-file (make-hash-table :test 'equal)))
+    (seq-do (lambda (annotation)
+              (let* ((file (crs--normalize-annotation-path
+                            (cdr (assq 'filename annotation))))
+                     (line (cdr (assq 'line annotation)))
+                     (entry (or (gethash file by-file)
+                                (let ((e (cons 0 (make-hash-table :test 'eql))))
+                                  (puthash file e by-file)
+                                  e)))
+                     (line-map (cdr entry)))
+                (when (integerp line)
+                  (when (> line (car entry))
+                    (setcar entry line))
+                  (puthash line (cons annotation (gethash line line-map)) line-map))))
+            (or annotations []))
+    (maphash (lambda (_file entry)
+               (let ((line-map (cdr entry)))
+                 (maphash (lambda (ln lst) (puthash ln (nreverse lst) line-map)) line-map)))
+             by-file)
+    by-file))
+
 (defun crs--insert-annotations-into-buffer (annotations show-full)
   "Insert plugin ANNOTATIONS into the current buffer's washed diff.
 An annotation anchors to the line matching its head-side line number, so
@@ -805,64 +868,73 @@ anchor line when expanded — so the echo-area preview and
 after `delta-wash' and after `crs--insert-comments-into-buffer' so line
 positions are final and the washer's painting is untouched."
   (when (> (length (or annotations [])) 0)
-    (let ((annotation-map (crs--index-annotations annotations))
-          (anchored (make-hash-table :test 'equal))
-          (first-hunks (make-hash-table :test 'equal))
-          (insertions nil)
-          (current-file nil)
-          (head-line nil)
-          (in-hunk nil))
+    (let* ((by-file (crs--index-annotations-by-file annotations))
+           (anchored (make-hash-table :test 'equal))
+           (first-hunks (make-hash-table :test 'equal))
+           (insertions nil)
+           (file-header-re
+            "^\\(?:\\(?:modified\\|deleted\\|new file\\|renamed\\)[[:space:]]+\\(.*\\)$\\|diff \\|\\+\\+\\+ b/\\(.*\\)$\\)"))
       (save-excursion
         (goto-char (point-min))
-        (while (not (eobp))
-          (let* ((line-start (point))
-                 (line-end (line-end-position))
-                 (line (buffer-substring-no-properties line-start line-end)))
-            (cond
-             ;; Simplified file header
-             ((string-match "^\\(modified\\|deleted\\|new file\\|renamed\\)[[:space:]]+\\(.*\\)$" line)
-              (setq current-file (string-trim (match-string 2 line)))
-              (setq in-hunk nil))
-
-             ;; Raw diff headers
-             ((string-prefix-p "diff " line)
-              (setq current-file nil)
-              (setq in-hunk nil))
-
-             ((string-match "^\\+\\+\\+ b/\\(.*\\)" line)
-              (setq current-file (match-string 1 line))
-              (setq in-hunk nil))
-
-             ;; Hunk header: reset the head-side line counter
-             ((string-match "^@@ -[0-9]+\\(?:,[0-9]+\\)? \\+\\([0-9]+\\)\\(?:,[0-9]+\\)? @@" line)
-              (setq head-line (string-to-number (match-string 1 line)))
-              (setq in-hunk t)
-              (when (and current-file (not (gethash current-file first-hunks)))
-                (puthash current-file (cons line-start line-end) first-hunks)))
-
-             ;; Skip interleaved comment/annotation blocks
-             ((string-match-p "^[[:cntrl:][:space:]]*[│┌└├]" line)
-              nil)
-
-             ;; Content line (raw or delta-washed).  Only added and context
-             ;; lines exist on the head side, so removed lines neither match
-             ;; an annotation nor advance the head-line counter.
-             ((and in-hunk current-file head-line (crs--diff-line-marker line))
-              (unless (eq (crs--diff-line-marker line) ?-)
-                (let* ((key (format "%s:%d" current-file head-line))
-                       (line-annotations (gethash key annotation-map)))
-                  (when line-annotations
-                    (puthash key t anchored)
-                    (push (cons line-end
-                                (if show-full
-                                    (list 'block
-                                          (concat "\n" (string-trim-right
-                                                        (crs--render-annotation-block line-annotations)))
-                                          line-annotations line-start line-end)
-                                  (list 'indicator line-annotations)))
-                          insertions)))
-                (setq head-line (1+ head-line))))))
-          (forward-line 1)))
+        ;; Jump straight from file header to file header; files with no
+        ;; annotations are skipped in one C-level regex search.
+        (while (re-search-forward file-header-re nil t)
+          (let* ((file (cond ((match-beginning 1) (string-trim (match-string-no-properties 1)))
+                             ((match-beginning 2) (match-string-no-properties 2))
+                             (t nil)))
+                 (entry (and file (gethash file by-file))))
+            (when entry
+              (let ((max-line (car entry))
+                    (line-map (cdr entry))
+                    (file-end (save-excursion
+                                (forward-line 1)
+                                (if (re-search-forward file-header-re nil t)
+                                    (match-beginning 0)
+                                  (point-max))))
+                    (head-line nil)
+                    (in-hunk nil)
+                    (done nil))
+                (forward-line 1)
+                (while (and (not done) (< (point) file-end))
+                  (let* ((line-start (point))
+                         (line-end (line-end-position))
+                         (ch (char-after line-start)))
+                    (cond
+                     ;; Hunk header: reset head-side line counter.
+                     ((and (eq ch ?@)
+                           (looking-at "^@@ -[0-9]+\\(?:,[0-9]+\\)? \\+\\([0-9]+\\)\\(?:,[0-9]+\\)? @@"))
+                      (setq head-line (string-to-number (match-string 1)))
+                      (setq in-hunk t)
+                      (unless (gethash file first-hunks)
+                        (puthash file (cons line-start line-end) first-hunks))
+                      ;; Past the highest annotated line in this file: stop scanning.
+                      (when (> head-line max-line)
+                        (setq done t)))
+                     ;; Skip interleaved comment/annotation blocks.
+                     ((or (get-text-property line-start 'crs-block)
+                          (looking-at-p "^[[:cntrl:][:space:]]*[│┌└├]"))
+                      nil)
+                     ;; Content line (raw or delta-washed).
+                     ((and in-hunk head-line)
+                      (let ((marker (crs--diff-line-marker-at line-start line-end)))
+                        (when (and marker (not (eq marker ?-)))
+                          (let ((line-annotations (gethash head-line line-map)))
+                            (when line-annotations
+                              (puthash (format "%s:%d" file head-line) t anchored)
+                              (push (cons line-end
+                                          (if show-full
+                                              (list 'block
+                                                    (concat "\n" (string-trim-right
+                                                                  (crs--render-annotation-block line-annotations)))
+                                                    line-annotations line-start line-end)
+                                            (list 'indicator line-annotations)))
+                                    insertions)))
+                          (setq head-line (1+ head-line))
+                          (when (and (> head-line max-line)
+                                     (gethash file first-hunks))
+                            (setq done t)))))))
+                  (forward-line 1))
+                (goto-char file-end))))))
 
       ;; Annotations the diff can't show a row for hang off their file's
       ;; first hunk header instead of disappearing, like file-level comments.
@@ -905,17 +977,18 @@ positions are final and the washer's painting is untouched."
               (let* ((line-annotations (nth 1 content))
                      (indicator (propertize
                                  (crs--format-compact-annotation-indicator line-annotations)
-                                 'crs-annotations line-annotations))
+                                 'crs-annotations line-annotations
+                                 'crs-indicator t))
                      (line-length (- (point) (line-beginning-position)))
                      (padding (max (- 120 line-length) 1)))
-                (insert (make-string padding ?\s) indicator)))
+                (insert (propertize (make-string padding ?\s) 'crs-indicator t) indicator)))
              ((eq (car content) 'block)
               (let* ((text (nth 1 content))
                      (line-annotations (nth 2 content))
                      (anchor-beg (nth 3 content))
                      (anchor-end (nth 4 content))
                      (start (point)))
-                (insert (propertize text 'crs-annotations line-annotations))
+                (insert (propertize text 'crs-annotations line-annotations 'crs-block t))
                 ;; A block anchored to a diff line is inserted after it, so the
                 ;; line keeps its positions; an unanchored block is inserted
                 ;; above its hunk header, which shifts by the block's length.
@@ -1080,16 +1153,27 @@ This must be called after delta-wash."
   (save-excursion
     (goto-char (point-min))
     (while (re-search-forward "^diff --git a/\\(.*?\\) b/\\(.*?\\)$" nil t)
-      (let* ((file-a (match-string 1))
-             (file-b (match-string 2))
+      (let* ((file-a (match-string-no-properties 1))
+             (file-b (match-string-no-properties 2))
              ;; Prefer the b/ side unless it's /dev/null (deleted file)
              (filename (if (string= file-b "dev/null") file-a file-b))
              (start (match-beginning 0))
              (type "modified")
+             ;; Bound header search to the next diff --git (or EOF), and
+             ;; locate the end of this file's header block FIRST so metadata
+             ;; checks only scan the ~4 header lines instead of the full hunk body.
              (limit (save-excursion
                       (if (re-search-forward "^diff --git" nil t)
                           (match-beginning 0)
-                        (point-max)))))
+                        (point-max))))
+             (end-marker-pos
+              (save-excursion
+                (goto-char start)
+                (when (re-search-forward "^\\(?:\\+\\+\\+ .*\n\\|Binary files .*\n\\|@@ \\)" limit t)
+                  (if (eq (char-after (match-beginning 0)) ?@)
+                      (match-beginning 0)
+                    (point)))))
+             (header-bound (or end-marker-pos limit)))
 
         (save-excursion
           (cond
@@ -1097,41 +1181,34 @@ This must be called after delta-wash."
            ((string= file-b "dev/null") (setq type "deleted"))
            (t
             (goto-char start)
-            (if (re-search-forward "^new file mode" limit t)
-                (setq type "new file")
-              (goto-char start)
-              (if (re-search-forward "^deleted file mode" limit t)
-                  (setq type "deleted")
-                (goto-char start)
-                (if (re-search-forward "^@@ -0,0" limit t)
-                    (setq type "new file")
-                  (when (not (string= file-a file-b))
-                    (setq type "renamed"))))))))
+            (cond
+             ((re-search-forward "^new file mode" header-bound t)
+              (setq type "new file"))
+             ((progn (goto-char start)
+                     (re-search-forward "^deleted file mode" header-bound t))
+              (setq type "deleted"))
+             ((and end-marker-pos
+                   (progn (goto-char end-marker-pos)
+                          (looking-at-p "@@ -0,0")))
+              (setq type "new file"))
+             ((not (string= file-a file-b))
+              (setq type "renamed"))))))
 
-        (let ((end-marker-pos
-               (save-excursion
-                 (goto-char start)
-                 (cond
-                  ((re-search-forward "^\\+\\+\\+ .*\n" limit t) (point))
-                  ((re-search-forward "^Binary files .*\n" limit t) (point))
-                  ((re-search-forward "^@@ .*\n" limit t) (match-beginning 0))
-                  (t nil)))))
+        (when (and (not end-marker-pos)
+                   (or (string= type "new file") (string= type "deleted")
+                       (string= type "renamed")))
+          (setq end-marker-pos limit))
 
-          (when (and (not end-marker-pos)
-                     (or (string= type "new file") (string= type "deleted")
-                         (string= type "renamed")))
-            (setq end-marker-pos limit))
-
-          (if end-marker-pos
-              (progn
-                (delete-region start end-marker-pos)
-                (let ((pad (cond ((string= type "modified") "     ")
-                                 ((string= type "new file") "     ")
-                                 ((string= type "deleted")  "      ")
-                                 ((string= type "renamed")  "      ")
-                                 (t "     "))))
-                  (insert (format "%s%s%s\n" type pad filename))))
-            (message "Could not find end of header for %s" filename)))))))
+        (if end-marker-pos
+            (progn
+              (delete-region start end-marker-pos)
+              (let ((pad (cond ((string= type "modified") "     ")
+                               ((string= type "new file") "     ")
+                               ((string= type "deleted")  "      ")
+                               ((string= type "renamed")  "      ")
+                               (t "     "))))
+                (insert (format "%s%s%s\n" type pad filename))))
+          (message "Could not find end of header for %s" filename))))))
 
 ;;; Hunk expansions
 ;;
@@ -1189,55 +1266,76 @@ though they stay in the buffer, where they still count as positions.  Runs
 after `crs--simplify-diff-headers' and before comments are inserted."
   (save-excursion
     (goto-char (point-min))
-    (let ((file nil)
-          (new-line nil)
-          ;; The ranges the run of touching hunks above spans so far, and
-          ;; where its first header starts.
+    (let ((header-or-hunk-re
+           "^\\(?:@@ \\|\\(?:modified\\|deleted\\|new file\\|renamed\\)[[:space:]]+\\(.*\\)$\\|diff \\|\\+\\+\\+ b/\\(.*\\)$\\)")
+          (expanded-files (when expanded
+                            (let ((ht (make-hash-table :test 'equal)))
+                              (maphash (lambda (k _)
+                                         (when-let ((colon (string-search ":" k)))
+                                           (puthash (substring k 0 colon) t ht)))
+                                       expanded)
+                              ht)))
+          (file nil)
           (run nil)
           (run-start nil))
-      (while (not (eobp))
-        (let* ((start (line-beginning-position))
-               (end (line-end-position))
-               (line (buffer-substring-no-properties start end))
-               (hunk (crs--parse-hunk-header line))
-               (marker (unless hunk (crs--diff-line-marker line))))
+      ;; Jump directly between file headers and @@ hunk headers in C, only
+      ;; walking content lines inside files that actually have expanded lines.
+      (while (re-search-forward header-or-hunk-re nil t)
+        (let* ((start (match-beginning 0))
+               (end (line-end-position)))
           (cond
-           ((string-match "^\\(modified\\|deleted\\|new file\\|renamed\\)[[:space:]]+\\(.*\\)$" line)
-            (setq file (match-string 2 line) new-line nil run nil))
-           ((string-prefix-p "diff " line)
-            (setq file nil new-line nil run nil))
-           ((string-match "^\\+\\+\\+ b/\\(.*\\)" line)
-            (setq file (match-string 1 line) new-line nil run nil))
-           ((and hunk run (crs--hunks-touch-p run hunk))
-            (setq new-line (plist-get hunk :new-start))
-            ;; Hide this header, newline and all, and stretch the run's first
-            ;; header over its lines.
-            (put-text-property start (min (1+ end) (point-max)) 'invisible 'crs-joined-hunk)
-            (setq run (list :orig-start (plist-get run :orig-start)
-                            :orig-length (- (+ (plist-get hunk :orig-start) (plist-get hunk :orig-length))
-                                            (plist-get run :orig-start))
-                            :new-start (plist-get run :new-start)
-                            :new-length (- (+ (plist-get hunk :new-start) (plist-get hunk :new-length))
-                                           (plist-get run :new-start))))
-            (save-excursion
-              (goto-char run-start)
-              (when (looking-at "@@ -[0-9]+\\(?:,[0-9]+\\)? \\+[0-9]+\\(?:,[0-9]+\\)? @@")
-                (replace-match (format "@@ -%d,%d +%d,%d @@"
-                                       (plist-get run :orig-start) (plist-get run :orig-length)
-                                       (plist-get run :new-start) (plist-get run :new-length))
-                               t t))))
-           (hunk
-            (setq new-line (plist-get hunk :new-start)
-                  run hunk
-                  run-start start))
-           ;; Content line (raw or delta-washed).  Removed lines aren't in
-           ;; the head, so they neither match nor advance NEW-LINE.
-           ((and new-line marker (not (eq marker ?-)))
-            (when (and expanded (eq marker ?\s)
-                       (gethash (format "%s:%d" file new-line) expanded))
-              (put-text-property start end 'crs-expanded t))
-            (setq new-line (1+ new-line)))))
-        (forward-line 1)))))
+           ((match-beginning 1)
+            (setq file (match-string-no-properties 1) run nil))
+           ((match-beginning 2)
+            (setq file (match-string-no-properties 2) run nil))
+           ((eq (char-after start) ?d)
+            (setq file nil run nil))
+           ((eq (char-after start) ?@)
+            (let* ((line (buffer-substring-no-properties start end))
+                   (hunk (crs--parse-hunk-header line)))
+              (when hunk
+                (let ((new-line (plist-get hunk :new-start)))
+                  (if (and run (crs--hunks-touch-p run hunk))
+                      (progn
+                        ;; Hide this header, newline and all, and stretch the run's first
+                        ;; header over its lines.
+                        (put-text-property start (min (1+ end) (point-max)) 'invisible 'crs-joined-hunk)
+                        (setq run (list :orig-start (plist-get run :orig-start)
+                                        :orig-length (- (+ (plist-get hunk :orig-start) (plist-get hunk :orig-length))
+                                                        (plist-get run :orig-start))
+                                        :new-start (plist-get run :new-start)
+                                        :new-length (- (+ (plist-get hunk :new-start) (plist-get hunk :new-length))
+                                                       (plist-get run :new-start))))
+                        (save-excursion
+                          (goto-char run-start)
+                          (when (looking-at "@@ -[0-9]+\\(?:,[0-9]+\\)? \\+[0-9]+\\(?:,[0-9]+\\)? @@")
+                            (replace-match (format "@@ -%d,%d +%d,%d @@"
+                                                   (plist-get run :orig-start) (plist-get run :orig-length)
+                                                   (plist-get run :new-start) (plist-get run :new-length))
+                                           t t))))
+                    (setq run hunk
+                          run-start start))
+                  ;; Only walk hunk content lines when this file has expanded lines.
+                  (when (and expanded-files file (gethash file expanded-files))
+                    (let ((hunk-end (save-excursion
+                                      (forward-line 1)
+                                      (if (re-search-forward header-or-hunk-re nil t)
+                                          (match-beginning 0)
+                                        (point-max)))))
+                      (forward-line 1)
+                      (while (< (point) hunk-end)
+                        (let* ((ls (point))
+                               (le (line-end-position))
+                               (marker (crs--diff-line-marker-at ls le)))
+                          (when (and marker (not (eq marker ?-)))
+                            (when (and (eq marker ?\s)
+                                       (gethash (format "%s:%d" file new-line) expanded))
+                              (put-text-property ls le 'crs-expanded t))
+                            (setq new-line (1+ new-line))))
+                        (forward-line 1))
+                      (goto-char hunk-end)))))))))
+        (unless (bolp)
+          (forward-line 1))))))
 
 (defun crs--render-from-stored-data ()
   "Render the buffer content from stored diff, comments, and preamble.
@@ -1261,87 +1359,131 @@ Uses `crs--buffer-show-comments' to determine whether to show full comments or c
      preamble
      (crs--render-diff crs--buffer-diff comment-map crs--buffer-show-comments))))
 
+(defun crs--index-comments-by-file (comments)
+  "Index file-anchored COMMENTS into FILE -> (MAX-POS FILE-COMMENTS POS-MAP).
+POS-MAP maps integer diff positions to lists of comments in server order.
+Comments with an empty or nil path (conversation comments) are ignored."
+  (let ((by-file (make-hash-table :test 'equal)))
+    (seq-do (lambda (comment)
+              (let ((file (cdr (assq 'path comment))))
+                (when (and (stringp file) (not (string-empty-p file)))
+                  (let* ((entry (or (gethash file by-file)
+                                    (let ((e (list 0 nil (make-hash-table :test 'eql))))
+                                      (puthash file e by-file)
+                                      e)))
+                         (pos (cdr (assq 'position comment)))
+                         (pos-num (cond
+                                   ((integerp pos) (and (> pos 0) pos))
+                                   ((and (stringp pos) (not (string-empty-p pos)))
+                                    (let ((n (string-to-number pos)))
+                                      (and (> n 0) n))))))
+                    (if pos-num
+                        (let ((pos-map (nth 2 entry)))
+                          (when (> pos-num (car entry))
+                            (setcar entry pos-num))
+                          (puthash pos-num (cons comment (gethash pos-num pos-map)) pos-map))
+                      (setcar (cdr entry) (cons comment (nth 1 entry))))))))
+            (or comments []))
+    (maphash (lambda (_file entry)
+               (setcar (cdr entry) (nreverse (nth 1 entry)))
+               (let ((pos-map (nth 2 entry)))
+                 (maphash (lambda (p lst) (puthash p (nreverse lst) pos-map)) pos-map)))
+             by-file)
+    by-file))
+
 (defun crs--insert-comments-into-buffer (comments show-full-comments)
   "Insert COMMENTS into the current buffer which contains the diff.
 SHOW-FULL-COMMENTS determines whether to show full content or indicators."
-  (let ((comment-map (crs--index-comments comments))
-        (insertions nil)
-        (current-file nil)
-        (position 0)
-        (first-hunk-seen nil))
-    (save-excursion
-      (goto-char (point-min))
-      (while (not (eobp))
-        (let* ((line-start (point))
-               (line-end (line-end-position))
-               (line (buffer-substring-no-properties line-start line-end)))
-          (cond
-           ;; File Header - match simplified first as it's more specific if simplification happened
-           ((string-match "^\\(modified\\|deleted\\|new file\\|renamed\\)[[:space:]]+\\(.*\\)$" line)
-            (setq current-file (match-string 2 line))
-            (setq first-hunk-seen nil))
+  (let ((by-file (crs--index-comments-by-file comments)))
+    (when (> (hash-table-count by-file) 0)
+      (let ((insertions nil)
+            (file-header-re
+             "^\\(?:\\(?:modified\\|deleted\\|new file\\|renamed\\)[[:space:]]+\\(.*\\)$\\|diff \\|\\+\\+\\+ b/\\(.*\\)$\\)"))
+        (save-excursion
+          (goto-char (point-min))
+          ;; Jump straight from file header to file header; files without any
+          ;; comments are skipped in one C-level regex search.
+          (while (re-search-forward file-header-re nil t)
+            (let* ((file (cond ((match-beginning 1) (match-string-no-properties 1))
+                               ((match-beginning 2) (match-string-no-properties 2))
+                               (t nil)))
+                   (entry (and file (gethash file by-file))))
+              (when entry
+                (let ((max-pos (nth 0 entry))
+                      (file-comments (nth 1 entry))
+                      (pos-map (nth 2 entry))
+                      (file-end (save-excursion
+                                  (forward-line 1)
+                                  (if (re-search-forward file-header-re nil t)
+                                      (match-beginning 0)
+                                    (point-max))))
+                      (position 0)
+                      (first-hunk-seen nil)
+                      (done nil))
+                  (forward-line 1)
+                  (while (and (not done) (< (point) file-end))
+                    (let* ((line-start (point))
+                           (line-end (line-end-position))
+                           (ch (char-after line-start)))
+                      (cond
+                       ;; Hunk header
+                       ((and (eq ch ?@) (looking-at-p "@@ "))
+                        (if (not first-hunk-seen)
+                            (progn
+                              (setq position 0)
+                              (setq first-hunk-seen t)
+                              (when file-comments
+                                (if show-full-comments
+                                    (push (cons line-start (crs--render-comment-tree file-comments)) insertions)
+                                  (push (cons line-end (list 'append
+                                                             (crs--format-compact-comment-indicator file-comments)
+                                                             file-comments))
+                                        insertions)))
+                              (when (= max-pos 0)
+                                (setq done t)))
+                          (setq position (1+ position))
+                          (when (> position max-pos)
+                            (setq done t))))
+                       ;; Context a hunk expansion spliced in takes no position.
+                       ((get-text-property line-start 'crs-expanded)
+                        nil)
+                       ;; Content line (raw or delta-washed)
+                       ((and first-hunk-seen
+                             (crs--diff-line-marker-at line-start line-end))
+                        (setq position (1+ position))
+                        (let ((line-comments (gethash position pos-map)))
+                          (when line-comments
+                            (if show-full-comments
+                                (push (cons line-end (concat "\n" (string-trim-right (crs--render-comment-tree line-comments)))) insertions)
+                              (push (cons line-end (list 'append
+                                                         (crs--format-compact-comment-indicator line-comments)
+                                                         line-comments))
+                                    insertions))))
+                        (when (>= position max-pos)
+                          (setq done t)))))
+                    (forward-line 1))
+                  (goto-char file-end))))))
 
-           ;; Fallback to standard diff header
-           ((string-prefix-p "diff " line)
-            (setq current-file nil)
-            (setq first-hunk-seen nil))
+        ;; Execute insertions (sorted by point descending)
+        (setq insertions (sort insertions (lambda (a b) (> (car a) (car b)))))
 
-           ((string-match "^\\+\\+\\+ b/\\(.*\\)" line)
-            (setq current-file (match-string 1 line)))
-
-           ;; Hunk Header
-           ((string-prefix-p "@@ " line)
-            (if (not first-hunk-seen)
-                (progn
-                  (setq position 0)
-                  (setq first-hunk-seen t)
-                  ;; File comments
-                  (when current-file
-                    (let ((file-comments (gethash (format "%s:" current-file) comment-map)))
-                      (when file-comments
-                        (if show-full-comments
-                            ;; Insert before line
-                            (push (cons line-start (crs--render-comment-tree file-comments)) insertions)
-                          ;; Compact: append to line
-                          (push (cons line-end (list 'append (crs--format-compact-comment-indicator file-comments))) insertions))))))
-              (setq position (1+ position))))
-
-           ;; Context a hunk expansion spliced in isn't in the PR's diff, so
-           ;; it takes no position (see `crs--show-hunk-expansions').
-           ((get-text-property line-start 'crs-expanded)
-            nil)
-
-           ;; Content Line (raw or delta-washed)
-           ((and first-hunk-seen
-                 (crs--diff-line-marker line))
-            (setq position (1+ position))
-            (let* ((key (when current-file (format "%s:%d" current-file position)))
-                   (line-comments (when key (gethash key comment-map))))
-              (when line-comments
-                (if show-full-comments
-                    ;; Insert after line
-                    (push (cons line-end (concat "\n" (string-trim-right (crs--render-comment-tree line-comments)))) insertions)
-                  ;; Compact: append
-                  (push (cons line-end (list 'append (crs--format-compact-comment-indicator line-comments))) insertions))))))
-          )
-        (forward-line 1)))
-
-    ;; Execute insertions (sorted by point descending)
-    (setq insertions (sort insertions (lambda (a b) (> (car a) (car b)))))
-
-    (dolist (ins insertions)
-      (goto-char (car ins))
-      (let ((content (cdr ins)))
-        (if (and (listp content) (eq (car content) 'append))
-            ;; Append with alignment, at the line's end: rewriting the line
-            ;; would drop the washer's colours, overlays and all.
-            (let* ((indicator (cadr content))
-                   (current-line (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
-                   (new-line (crs--append-right-aligned current-line indicator 120)))
-              (goto-char (line-end-position))
-              (insert (substring new-line (length current-line))))
-          ;; Normal insert
-          (insert content))))))
+        (dolist (ins insertions)
+          (goto-char (car ins))
+          (let ((content (cdr ins)))
+            (if (and (listp content) (eq (car content) 'append))
+                ;; Append with alignment, at the line's end: rewriting the line
+                ;; would drop the washer's colours, overlays and all.
+                (let* ((indicator (nth 1 content))
+                       (line-comments (nth 2 content))
+                       (line-length (- (line-end-position) (line-beginning-position)))
+                       (padding (max (- 120 line-length) 1)))
+                  (goto-char (line-end-position))
+                  (insert (propertize (make-string padding ?\s) 'crs-indicator t)
+                          (propertize indicator
+                                      'crs-indicator t
+                                      'crs-comments line-comments)))
+              ;; Normal insert
+              (insert content))))))))
 
 (defun crs--auto-approve-header-line (badge)
   "The review header's line for BADGE, the metadata's `auto_approve', or nil.
@@ -1602,13 +1744,106 @@ Returns the line number, or nil if not found."
           (forward-line 1))
         found-line))))
 
+;;; Deferred & narrowed `lsp' / `diff-lsp' startup
+
+(defun crs--lsp-hook-p (fn)
+  "Non-nil when FN is an LSP entry point on `my-code-review-mode-hook'."
+  (memq fn '(lsp lsp-deferred)))
+
+(defun crs--cancel-deferred-lsp ()
+  "Cancel any pending deferred LSP timer in the current buffer."
+  (when (timerp crs--lsp-timer)
+    (cancel-timer crs--lsp-timer)
+    (setq crs--lsp-timer nil)))
+
+(defun crs--cleanup-async-tasks ()
+  "Stop async delta washing and deferred LSP timers when a review buffer dies."
+  (crs--cancel-async-delta)
+  (crs--cancel-deferred-lsp)
+  (when (markerp crs--diff-start-marker)
+    (set-marker crs--diff-start-marker nil)
+    (setq crs--diff-start-marker nil)))
+
+(defun crs--invoke-lsp-for-review (lsp-fn)
+  "Call LSP-FN in a review buffer without loading unrelated language clients.
+When `diff-lsp' is already registered in `lsp-clients', temporarily setting
+`lsp--client-packages-required' to t avoids loading 120+ unrelated `lsp-*.el'
+packages (~1.2s on first open) while leaving the global flag untouched for
+real source files, and narrowing `lsp-clients' to `diff-lsp' skips scanning
+every other registered client."
+  (let* ((orig-clients (and (boundp 'lsp-clients) (symbol-value 'lsp-clients)))
+         (diff-client (and (hash-table-p orig-clients)
+                           (gethash 'diff-lsp orig-clients)))
+         (narrow-clients (when diff-client
+                           (let ((ht (make-hash-table :test 'eq :size 1)))
+                             (puthash 'diff-lsp diff-client ht)
+                             ht))))
+    (if narrow-clients
+        ;; Use `set' + `unwind-protect' rather than `let' so these stay dynamic
+        ;; even when `crs-render' is loaded interpreted before `lsp-mode'.
+        (let* ((had-req (boundp 'lsp--client-packages-required))
+               (orig-req (and had-req (symbol-value 'lsp--client-packages-required))))
+          (unwind-protect
+              (progn
+                (set 'lsp--client-packages-required t)
+                (set 'lsp-clients narrow-clients)
+                (funcall lsp-fn))
+            (set 'lsp-clients orig-clients)
+            (if had-req
+                (set 'lsp--client-packages-required orig-req)
+              (makunbound 'lsp--client-packages-required))))
+      (funcall lsp-fn))))
+
+(defun crs--schedule-deferred-lsp (buffer generation lsp-hooks)
+  "Schedule LSP-HOOKS to run in BUFFER shortly after display.
+Runs only if BUFFER is still live and on GENERATION."
+  (when (and lsp-hooks (buffer-live-p buffer))
+    (with-current-buffer buffer
+      (crs--cancel-deferred-lsp)
+      (setq crs--lsp-timer
+            (run-with-timer
+             (max 0.01 (or crs-lsp-delay 0.05))
+             nil
+             (lambda ()
+               (when (and (buffer-live-p buffer)
+                          (eq (buffer-local-value 'crs--render-generation buffer) generation))
+                 (with-current-buffer buffer
+                   (setq crs--lsp-timer nil)
+                   (when (eq major-mode 'my-code-review-mode)
+                     (dolist (fn lsp-hooks)
+                       (when (fboundp fn)
+                         (condition-case err
+                             (crs--invoke-lsp-for-review fn)
+                           (error
+                            (message "crs: deferred %s failed: %s"
+                                     fn (error-message-string err)))))))))))))))
+
+(defun crs--payload-signature (payload)
+  "Return a comparable signature of the PR fields PAYLOAD renders."
+  (when (and payload (listp payload) (not (stringp payload)))
+    (list (cdr (assq 'diff payload))
+          (cdr (assq 'comments payload))
+          (or (cdr (assq 'outdated_comments payload))
+              (cdr (assq 'outdated-comments payload)))
+          (cdr (assq 'metadata payload))
+          (cdr (assq 'reviews payload))
+          (cdr (assq 'commits payload))
+          (cdr (assq 'annotations payload))
+          (cdr (assq 'images payload))
+          (cdr (assq 'feedback payload)))))
+
 (defun crs--render-and-update (buffer content &optional target-line target-context)
   "Render CONTENT (which can be a string, JSON-RPC result alist, or nil) into BUFFER.
 If CONTENT is nil, re-renders from stored data (useful for toggle operations).
 TARGET-LINE is a fallback line number. TARGET-CONTEXT is (filename position file-line)
 for more robust position restoration."
   (with-current-buffer buffer
-    (let ((inhibit-read-only t)
+    ;; Cancel any stale async delta or deferred LSP from an earlier render.
+    (crs--cancel-async-delta)
+    (crs--cancel-deferred-lsp)
+    (setq crs--render-generation (1+ (or crs--render-generation 0)))
+    (let ((generation crs--render-generation)
+          (inhibit-read-only t)
           (old-pos (point))
           ;; Extract data before mode change (which kills local vars)
           (new-diff nil)
@@ -1638,6 +1873,9 @@ for more robust position restoration."
           ;; run on the finished buffer -- or, should rendering fail, on
           ;; what it got to, as they did before they were delayed.
           (mode-set nil)
+          ;; Set to (EXE . ARGS) when async delta washing should run after render.
+          (async-delta-cmd nil)
+          (async-delta-raw nil)
           ;; Preserve existing data for re-render case
           (existing-diff crs--buffer-diff)
           (existing-comments crs--buffer-comments)
@@ -1663,7 +1901,7 @@ for more robust position restoration."
                (commits (cdr (assq 'commits content)))
                (images (cdr (assq 'images content)))
                (raw-content (cdr (assq 'content content)))
-               (preamble (if raw-content
+               (preamble (if (and raw-content (not (string-empty-p raw-content)))
                              (if (string-match "Files changed (.*)\n\n" raw-content)
                                  (substring raw-content 0 (match-end 0))
                                raw-content)
@@ -1708,165 +1946,221 @@ for more robust position restoration."
       (setq crs--buffer-show-annotations new-show-annotations)
       (setq crs--buffer-review-feedback existing-review-feedback)
 
+      (when (and content (listp content) (not (stringp content)))
+        (setq crs--buffer-rendered-signature (crs--payload-signature content)))
+      (when (stringp content)
+        (setq crs--buffer-rendered-signature nil))
+
       (unless (local-variable-p 'crs--buffer-collapsed-sections)
         (setq crs--buffer-collapsed-sections
               (copy-sequence crs-review-collapsed-sections)))
 
-      (unwind-protect
-          (progn
-            ;; The folds go with the text they hid; they're put back below.
-            (remove-overlays (point-min) (point-max) 'codereview-hide t)
-            (erase-buffer)
+      (let ((deferred-lsp-hooks nil))
+        (unwind-protect
+            (progn
+              ;; The folds go with the text they hid; they're put back below.
+              (remove-overlays (point-min) (point-max) 'codereview-hide t)
+              (when (markerp crs--diff-start-marker)
+                (set-marker crs--diff-start-marker nil)
+                (setq crs--diff-start-marker nil))
+              (erase-buffer)
 
-            (cond
-             ;; String content: insert directly
-             ((stringp content)
-              (insert content)
-              (delta-wash)
-              (crs--simplify-diff-headers)
-              ;; The mode hooks wait for the finished buffer (`run-mode-hooks'
-              ;; below).
-              (delay-mode-hooks (my-code-review-mode))
-              (setq mode-set t))
+              (cond
+               ;; String content: insert directly
+               ((stringp content)
+                (insert content)
+                (delta-wash)
+                (crs--simplify-diff-headers)
+                ;; The mode hooks wait for the finished buffer (`run-mode-hooks'
+                ;; below).
+                (delay-mode-hooks (my-code-review-mode))
+                (setq mode-set t))
 
-             ;; nil or alist: render from stored data
-             (t
-              ;; 1. Insert Diff
-              (insert (or crs--buffer-diff ""))
+               ;; nil or alist: render from stored data
+               (t
+                (let* ((raw-diff (or crs--buffer-diff ""))
+                       (delta-cmd (and (not (string-empty-p raw-diff))
+                                       (crs--delta-async-command)))
+                       (cached-washed (when delta-cmd
+                                        (crs--delta-cache-get
+                                         (crs--delta-cache-key raw-diff (cdr delta-cmd))))))
+                  ;; 1 & 2. Insert diff + highlight.
+                  ;; Fast path: cached washed diff (instant, 0 overlays), or
+                  ;; raw diff + instant lightweight faces with async delta in
+                  ;; the background.  Fallback: synchronous `delta-wash'.
+                  (cond
+                   (cached-washed
+                    (insert cached-washed)
+                    (crs--simplify-diff-headers))
+                   (delta-cmd
+                    (insert raw-diff)
+                    (crs--simplify-diff-headers)
+                    (crs--instant-colorize-diff)
+                    (setq async-delta-cmd delta-cmd
+                          async-delta-raw raw-diff))
+                   (t
+                    (insert raw-diff)
+                    (delta-wash)
+                    (crs--simplify-diff-headers))))
 
-              ;; 2. Delta Wash
-              (delta-wash)
+                ;; 3.5. Mark the context hunk expansions spliced in, which the
+                ;; position counting below skips, and draw the hunks they left
+                ;; touching as one.
+                (crs--show-hunk-expansions (crs--expanded-diff-lines crs--buffer-diff))
 
-              ;; 3. Simplify Headers
-              (crs--simplify-diff-headers)
+                ;; 4. Insert Comments (only regular comments in-line with diff).
+                ;; Their positions count rows of the PR's full diff; on a filtered
+                ;; diff, those it shows are moved to their rows there.
+                (crs--insert-comments-into-buffer (crs--displayed-comments) crs--buffer-show-comments)
 
-              ;; 3.5. Mark the context hunk expansions spliced in, which the
-              ;; position counting below skips, and draw the hunks they left
-              ;; touching as one.
-              (crs--show-hunk-expansions (crs--expanded-diff-lines crs--buffer-diff))
+                ;; 4.5. Insert plugin annotations (after comments so their line
+                ;; positions account for the interleaved comment blocks)
+                (crs--insert-annotations-into-buffer crs--buffer-annotations crs--buffer-show-annotations)
 
-              ;; 4. Insert Comments (only regular comments in-line with diff).
-              ;; Their positions count rows of the PR's full diff; on a filtered
-              ;; diff, those it shows are moved to their rows there.
-              (crs--insert-comments-into-buffer (crs--displayed-comments) crs--buffer-show-comments)
+                ;; Track where the diff begins (insertion-type t advances past
+                ;; the preamble inserted at `point-min' below).
+                (setq crs--diff-start-marker (copy-marker (point-min) t))
 
-              ;; 4.5. Insert plugin annotations (after comments so their line
-              ;; positions account for the interleaved comment blocks)
-              (crs--insert-annotations-into-buffer crs--buffer-annotations crs--buffer-show-annotations)
+                ;; 5. Insert Preamble & Feedback at TOP
+                (let* ((header (crs--render-header-from-metadata crs--buffer-metadata))
+                       (conversation (crs--render-conversation-from-data
+                                      crs--buffer-comments
+                                      crs--buffer-reviews
+                                      crs--buffer-outdated-comments
+                                      crs--buffer-commits))
+                       (changes-header
+                        (let* ((meta crs--buffer-metadata)
+                               (nfiles (or (cdr (assq 'changed_files meta)) 0))
+                               (adds (or (cdr (assq 'additions meta)) 0))
+                               (dels (or (cdr (assq 'deletions meta)) 0)))
+                          (concat "\nChanges\n"
+                                  (format "%d file%s changed, +%d addition%s, -%d deletion%s\n"
+                                          nfiles (if (= nfiles 1) "" "s")
+                                          adds (if (= adds 1) "" "s")
+                                          dels (if (= dels 1) "" "s"))
+                                  (if (and crs--buffer-diff-filter crs--buffer-filtered-diff)
+                                      (concat (crs--filtered-diff-summary
+                                               crs--buffer-filtered-diff
+                                               (crs--diff-filter-name crs--buffer-diff-filter))
+                                              "\n")
+                                    ""))))
+                       (preamble (concat header "\n" conversation changes-header "\n"))
+                       (feedback existing-review-feedback))
 
-              ;; 5. Insert Preamble & Feedback at TOP
-              (let* ((header (crs--render-header-from-metadata crs--buffer-metadata))
-                     (conversation (crs--render-conversation-from-data
-                                    crs--buffer-comments
-                                    crs--buffer-reviews
-                                    crs--buffer-outdated-comments
-                                    crs--buffer-commits))
-                     (changes-header
-                      (let* ((meta crs--buffer-metadata)
-                             (nfiles (or (cdr (assq 'changed_files meta)) 0))
-                             (adds (or (cdr (assq 'additions meta)) 0))
-                             (dels (or (cdr (assq 'deletions meta)) 0)))
-                        (concat "\nChanges\n"
-                                (format "%d file%s changed, +%d addition%s, -%d deletion%s\n"
-                                        nfiles (if (= nfiles 1) "" "s")
-                                        adds (if (= adds 1) "" "s")
-                                        dels (if (= dels 1) "" "s"))
-                                (if (and crs--buffer-diff-filter crs--buffer-filtered-diff)
-                                    (concat (crs--filtered-diff-summary
-                                             crs--buffer-filtered-diff
-                                             (crs--diff-filter-name crs--buffer-diff-filter))
-                                            "\n")
-                                  ""))))
-                     (preamble (concat header "\n" conversation changes-header "\n"))
-                     (feedback existing-review-feedback))
+                  ;; Inject feedback into preamble (logic from crs--render-from-stored-data)
+                  (if (and feedback (not (string-empty-p feedback)))
+                      (if (string-match "^Your Review Feedback\n" preamble)
+                          (let* ((start (match-end 0))
+                                 (rest (substring preamble start))
+                                 (next-section (string-match crs--section-header-regexp rest))
+                                 (content-str (concat "──────────────────────────────────\n" feedback "\n\n")))
+                            (if next-section
+                                (setq preamble (concat (substring preamble 0 start) content-str (substring rest next-section)))
+                              (setq preamble (concat (substring preamble 0 start) content-str))))
+                        (setq preamble (concat preamble "\nYour Review Feedback\n──────────────────────────────────\n" feedback "\n\n"))))
 
-                ;; Inject feedback into preamble (logic from crs--render-from-stored-data)
-                (if (and feedback (not (string-empty-p feedback)))
-                    (if (string-match "^Your Review Feedback\n" preamble)
-                        (let* ((start (match-end 0))
-                               (rest (substring preamble start))
-                               (next-section (string-match crs--section-header-regexp rest))
-                               (content-str (concat "──────────────────────────────────\n" feedback "\n\n")))
-                          (if next-section
-                              (setq preamble (concat (substring preamble 0 start) content-str (substring rest next-section)))
-                            (setq preamble (concat (substring preamble 0 start) content-str))))
-                      (setq preamble (concat preamble "\nYour Review Feedback\n──────────────────────────────────\n" feedback "\n\n"))))
+                  (goto-char (point-min))
+                  (insert preamble))
 
-                (goto-char (point-min))
-                (insert preamble))
+                (delay-mode-hooks (my-code-review-mode))
+                (setq mode-set t)))
 
-              (delay-mode-hooks (my-code-review-mode))
-              (setq mode-set t)))
+              ;; The major-mode change above wiped the buffer-locals, and rendering a
+              ;; body needs the cached image paths, so put those back first.
+              (setq crs--buffer-images (or new-images existing-images))
+              ;; When inline comments are collapsed (and content isn't a raw string),
+              ;; HTML placeholders only exist in the preamble above the diff.
+              (crs--process-html-placeholders
+               (when (and (not (stringp content))
+                          (not new-show-comments)
+                          (markerp crs--diff-start-marker))
+                 crs--diff-start-marker))
+              (crs--decorate-blocks)
+              ;; Once the bodies are in, whose lines can read like headings.
+              (crs--apply-collapsed-sections)
 
-            ;; The major-mode change above wiped the buffer-locals, and rendering a
-            ;; body needs the cached image paths, so put those back first.
-            (setq crs--buffer-images (or new-images existing-images))
-            (crs--process-html-placeholders)
-            (crs--decorate-blocks)
-            ;; Once the bodies are in, whose lines can read like headings.
-            (crs--apply-collapsed-sections)
+              ;; Re-set the buffer-local variables AFTER mode change
+              (setq crs--buffer-diff (or new-diff existing-diff))
+              (setq crs--buffer-comments (or new-comments existing-comments))
+              (setq crs--buffer-outdated-comments (or new-outdated-comments existing-outdated-comments))
+              (setq crs--buffer-metadata (or new-metadata existing-metadata))
+              (setq crs--buffer-reviews (or new-reviews existing-reviews))
+              (setq crs--buffer-commits (or new-commits existing-commits))
+              (setq crs--buffer-images (or new-images existing-images))
+              (setq crs--buffer-preamble (or new-preamble existing-preamble))
+              (setq crs--buffer-show-comments new-show-comments)
+              (setq crs--buffer-annotations (or new-annotations existing-annotations))
+              (setq crs--buffer-show-annotations new-show-annotations)
+              (setq crs--buffer-review-feedback existing-review-feedback)
 
-            ;; Re-set the buffer-local variables AFTER mode change
-            (setq crs--buffer-diff (or new-diff existing-diff))
-            (setq crs--buffer-comments (or new-comments existing-comments))
-            (setq crs--buffer-outdated-comments (or new-outdated-comments existing-outdated-comments))
-            (setq crs--buffer-metadata (or new-metadata existing-metadata))
-            (setq crs--buffer-reviews (or new-reviews existing-reviews))
-            (setq crs--buffer-commits (or new-commits existing-commits))
-            (setq crs--buffer-images (or new-images existing-images))
-            (setq crs--buffer-preamble (or new-preamble existing-preamble))
-            (setq crs--buffer-show-comments new-show-comments)
-            (setq crs--buffer-annotations (or new-annotations existing-annotations))
-            (setq crs--buffer-show-annotations new-show-annotations)
-            (setq crs--buffer-review-feedback existing-review-feedback)
+              (add-hook 'kill-buffer-hook #'crs--cleanup-async-tasks nil t)
 
-            (let ((final-pos
-                   (cond
-                    ;; First try using context (filename + position) for accurate restoration
-                    ((and target-context (nth 0 target-context) (nth 1 target-context))
-                     (let* ((ctx-filename (nth 0 target-context))
-                            (ctx-position (nth 1 target-context))
-                            (found-line (crs--find-position-in-diff ctx-filename ctx-position)))
-                       (if found-line
-                           (progn
+              (let ((final-pos
+                     (cond
+                      ;; First try using context (filename + position) for accurate restoration
+                      ((and target-context (nth 0 target-context) (nth 1 target-context))
+                       (let* ((ctx-filename (nth 0 target-context))
+                              (ctx-position (nth 1 target-context))
+                              (found-line (crs--find-position-in-diff ctx-filename ctx-position)))
+                         (if found-line
+                             (progn
+                               (goto-char (point-min))
+                               (forward-line (1- found-line))
+                               (point))
+                           ;; Fallback to target-line if context-based search fails
+                           (when target-line
                              (goto-char (point-min))
-                             (forward-line (1- found-line))
-                             (point))
-                         ;; Fallback to target-line if context-based search fails
-                         (when target-line
-                           (goto-char (point-min))
-                           (forward-line (1- target-line))
-                           (if (> (point) (point-max))
-                               (point-max)
-                             (point))))))
-                    ;; Fallback to absolute line number
-                    (target-line
-                     (progn
-                       (goto-char (point-min))
-                       (forward-line (1- target-line))
-                       (if (> (point) (point-max))
-                           (point-max)
-                         (point))))
-                    ;; Default: restore old position
-                    (t (min old-pos (point-max))))))
-              (goto-char final-pos)
-              ;; Also update point in any windows showing this buffer
-              (dolist (win (get-buffer-window-list buffer nil t))
-                (set-window-point win final-pos)))
-            (setq buffer-read-only t))
-        ;; Only now is the buffer the one the reviewer sees: the HTML
-        ;; bodies are rendered (one placeholder line becomes as many lines
-        ;; as the description or comment has), the buffer-locals are back,
-        ;; point is restored and the buffer is read-only. A hook that reads
-        ;; the buffer needs that -- diff-lsp.el's `lsp' snapshots it to the
-        ;; tempfile diff-lsp maps lines with, and the snapshot taken before
-        ;; the HTML was rendered put every diff line off by the extra lines
-        ;; the description renders to. Run from the cleanup, so a render
-        ;; that fails past the mode switch still runs them, and outside
-        ;; the `inhibit-read-only' the rendering binds.
-        (when mode-set
-          (let ((inhibit-read-only nil))
-            (run-mode-hooks))))
+                             (forward-line (1- target-line))
+                             (if (> (point) (point-max))
+                                 (point-max)
+                               (point))))))
+                      ;; Fallback to absolute line number
+                      (target-line
+                       (progn
+                         (goto-char (point-min))
+                         (forward-line (1- target-line))
+                         (if (> (point) (point-max))
+                             (point-max)
+                           (point))))
+                      ;; Default: restore old position
+                      (t (min old-pos (point-max))))))
+                (goto-char final-pos)
+                ;; Also update point in any windows showing this buffer
+                (dolist (win (get-buffer-window-list buffer nil t))
+                  (set-window-point win final-pos)))
+              (setq buffer-read-only t))
+          ;; Only now is the buffer the one the reviewer sees: the HTML
+          ;; bodies are rendered (one placeholder line becomes as many lines
+          ;; as the description or comment has), the buffer-locals are back,
+          ;; point is restored and the buffer is read-only. A hook that reads
+          ;; the buffer needs that -- diff-lsp.el's `lsp' snapshots it to the
+          ;; tempfile diff-lsp maps lines with, and the snapshot taken before
+          ;; the HTML was rendered put every diff line off by the extra lines
+          ;; the description renders to. Run from the cleanup, so a render
+          ;; that fails past the mode switch still runs them, and outside
+          ;; the `inhibit-read-only' the rendering binds.
+          (when mode-set
+            (let ((inhibit-read-only nil))
+              (if (and crs-defer-lsp
+                       (boundp 'my-code-review-mode-hook)
+                       (listp my-code-review-mode-hook)
+                       (seq-some #'crs--lsp-hook-p my-code-review-mode-hook))
+                  (let ((immediate (seq-remove #'crs--lsp-hook-p my-code-review-mode-hook)))
+                    (setq deferred-lsp-hooks (seq-filter #'crs--lsp-hook-p my-code-review-mode-hook))
+                    (let ((my-code-review-mode-hook immediate))
+                      (run-mode-hooks)))
+                (run-mode-hooks)))))
+        ;; Launch async delta highlighting (if pending) and schedule deferred
+        ;; LSP once the buffer has its final lines (including any delta gutter).
+        (cond
+         (async-delta-cmd
+          (crs--delta-wash-async
+           buffer generation async-delta-raw async-delta-cmd
+           (when deferred-lsp-hooks
+             (lambda ()
+               (crs--schedule-deferred-lsp buffer generation deferred-lsp-hooks)))))
+         (deferred-lsp-hooks
+          (crs--schedule-deferred-lsp buffer generation deferred-lsp-hooks))))
       (when refresh-filter
         (crs--refresh-diff-filter buffer))
       ;; A fresh payload can bring new comments, reviews or a new

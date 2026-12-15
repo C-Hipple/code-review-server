@@ -57,13 +57,23 @@ func dispatchAutomaticAIFeatures(owner, repo string, number int) {
 // client read triggers finds them in flight rather than queueing its own.
 func requestAppliedAIFeatures(owner, repo string, number int) {
 	cfg := config.C()
+	var ids []string
 	for _, f := range aiRunner.Registry().Features() {
 		if !ai.IsApplied(f) {
 			continue
 		}
 		if entry, _ := cfg.AIFeatureSettings(f.ID()); entry.Enabled {
-			aiRunner.Dispatch(aiJob(owner, repo, number, f.ID(), ai.TriggerExplicit))
+			ids = append(ids, f.ID())
 		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	// Compute the cache key once for all applied features instead of reading
+	// the DB caches and hashing them once per feature.
+	sha, digest := currentAIInputs(repo, number)
+	for _, id := range ids {
+		aiRunner.Dispatch(aiJobWithInputs(owner, repo, number, id, ai.TriggerExplicit, sha, digest))
 	}
 }
 
@@ -75,6 +85,10 @@ func aiJob(owner, repo string, number int, feature string, trigger ai.Trigger) a
 		return autoApproveJob(owner, repo, number, trigger)
 	}
 	sha, digest := currentAIInputs(repo, number)
+	return aiJobWithInputs(owner, repo, number, feature, trigger, sha, digest)
+}
+
+func aiJobWithInputs(owner, repo string, number int, feature string, trigger ai.Trigger, sha, digest string) ai.Job {
 	return ai.Job{
 		Owner:   owner,
 		Repo:    repo,
@@ -97,7 +111,7 @@ func currentAIInputs(repo string, number int) (sha, digest string) {
 	if db == nil {
 		return "", ""
 	}
-	_, sha, _ = db.GetPullRequest(number, repo)
+	sha, _, _ = db.GetPullRequestSHAs(number, repo)
 	comments, _ := db.GetPRComments(number, repo)
 	reviews, _ := db.GetPRReviews(number, repo)
 	threads, _ := db.GetPRReviewThreads(number, repo)

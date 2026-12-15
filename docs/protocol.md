@@ -529,7 +529,8 @@ This is a read-only query as far as the caller is concerned: it never blocks on 
 | `Owner`     | string | Yes      | Repository owner (e.g., `"octocat"`) |
 | `Repo`      | string | Yes      | Repository name (e.g., `"hello"`)    |
 | `Number`    | int    | Yes      | Pull request number                  |
-| `SkipCache` | bool   | No       | If `true`, bypass the DB caches and fetch from GitHub |
+| `SkipCache`   | bool   | No       | If `true`, bypass the DB caches and fetch from GitHub |
+| `OmitContent` | bool   | No       | If `true`, omit the legacy formatted `content` string (which duplicates `diff`) so structured clients avoid building and transferring it twice |
 
 **Reply** (`GetPRReply`): [the PR payload](#the-pr-payload), with no extra fields.
 
@@ -546,7 +547,8 @@ Fetches the next or previous pull request relative to the given PR in the sorted
 | `Repo`     | string | Yes      | Repository name of the **current** PR                    |
 | `Number`   | int    | Yes      | Pull request number of the **current** PR                |
 | `SkipCache`| bool   | No       | If `true`, bypass cached data for the adjacent PR        |
-| `Previous` | bool   | No       | If `true`, return the previous PR; if `false` (default), return the next PR |
+| `Previous`    | bool   | No       | If `true`, return the previous PR; if `false` (default), return the next PR |
+| `OmitContent` | bool   | No       | If `true`, omit the legacy formatted `content` string (which duplicates `diff`) |
 
 **Reply** (`GetAdjacentPRReply`): [the PR payload](#the-pr-payload), plus:
 

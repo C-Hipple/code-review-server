@@ -185,30 +185,37 @@ The content and prefix are base64 encoded to avoid issues with special character
                   html-encoded)
         (format "<CRS-HTML>%s</CRS-HTML>" html-encoded)))))
 
-(defun crs--process-html-placeholders ()
-  "Find and replace all HTML placeholders in the current buffer with rendered HTML.
-This should be called after inserting content but before setting the buffer to read-only.
+(defun crs--process-html-placeholders (&optional bound)
+  "Replace HTML placeholders in the current buffer with rendered HTML.
+When BOUND is non-nil (a position or marker), stop searching there instead of
+scanning the rest of the buffer (e.g., an inline-indicator-only diff).
+Call after inserting content and before setting the buffer to read-only.
 Each rendered body carries a `crs-body' text property: a line of one can
 read like a section heading (\"I renamed it\"), and isn't one
 \(`crs--section-header-line-p')."
   (save-excursion
     (goto-char (point-min))
-    (while (re-search-forward crs--html-placeholder-regexp nil t)
-      (let* ((prefix-encoded (match-string 1))
-             (prefix (when prefix-encoded
-                       (decode-coding-string (base64-decode-string prefix-encoded) 'utf-8)))
-             (html-encoded (match-string 2))
-             (html-string (decode-coding-string (base64-decode-string html-encoded) 'utf-8))
-             (start (match-beginning 0)))
-        (delete-region (match-beginning 0) (match-end 0))
-        (goto-char start)
-        (let ((end (copy-marker start t)))
-          (unwind-protect
-              (progn
-                (crs--insert-html html-string prefix)
-                (put-text-property start end 'crs-body t)
-                (goto-char end))
-            (set-marker end nil)))))))
+    ;; Fast C-level literal search skips straight to the next placeholder
+    ;; instead of running a non-greedy regexp across megabytes of diff.
+    (while (search-forward "<CRS-HTML" bound t)
+      (goto-char (match-beginning 0))
+      (if (looking-at crs--html-placeholder-regexp)
+          (let* ((prefix-encoded (match-string 1))
+                 (prefix (when prefix-encoded
+                           (decode-coding-string (base64-decode-string prefix-encoded) 'utf-8)))
+                 (html-encoded (match-string 2))
+                 (html-string (decode-coding-string (base64-decode-string html-encoded) 'utf-8))
+                 (start (match-beginning 0)))
+            (delete-region (match-beginning 0) (match-end 0))
+            (goto-char start)
+            (let ((end (copy-marker start t)))
+              (unwind-protect
+                  (progn
+                    (crs--insert-html html-string prefix)
+                    (put-text-property start end 'crs-body t)
+                    (goto-char end))
+                (set-marker end nil))))
+        (forward-char 9)))))
 
 (defun crs--strip-comments-tree (content)
   "Remove *** Comments sub-trees from CONTENT org string.

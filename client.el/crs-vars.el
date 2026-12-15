@@ -82,6 +82,34 @@ Set to nil to disable the timeout."
                  (const :tag "No timeout" nil))
   :group 'crs)
 
+(defcustom crs-async-delta t
+  "When non-nil, run git-delta highlighting asynchronously in the background.
+A review buffer opens immediately with lightweight diff faces, then paints
+git-delta's syntax highlighting in place using `font-lock-face' text properties
+\(avoiding thousands of overlays) and caches washed diffs by content hash so
+re-renders (toggling comments or annotations, reopening a PR) apply cached
+colors instantaneously.  Set to nil to call `delta-wash' synchronously."
+  :type 'boolean
+  :group 'crs)
+
+(defcustom crs-defer-lsp t
+  "When non-nil, defer `lsp' / `lsp-deferred' hooks when opening a review buffer.
+`diff-lsp.el' adds `lsp' to `my-code-review-mode-hook'; running it synchronously
+blocks displaying the buffer while `lsp-mode' loads language packages, checks
+clients, and sends `textDocument/didOpen'.  When non-nil, non-LSP hooks still
+run immediately while `lsp' starts after `crs-lsp-delay' seconds of idle time
+\(once any asynchronous delta wash has settled) with client discovery narrowed
+to `diff-lsp' when it is already registered."
+  :type 'boolean
+  :group 'crs)
+
+(defcustom crs-lsp-delay 0.05
+  "Delay in seconds before starting deferred `lsp' in a review buffer.
+Only used when `crs-defer-lsp' is non-nil; when `crs-async-delta' is also
+non-nil, this delay starts once delta has finished painting the buffer."
+  :type 'number
+  :group 'crs)
+
 (defcustom crs-review-show-comments nil
   "Whether a new review buffer draws its comment threads in the diff.
 Nil, the default, opens it on the code: a line with comments carries a
@@ -298,6 +326,45 @@ Each entry carries the URL as it appears in a body and the path of the
 copy the server downloaded, which is what makes a screenshot on a private
 repository renderable here: GitHub serves it only to an authenticated
 request, and the server holds the token.")
+
+;; Async rendering & deferred LSP state (permanent-local because rendering
+;; re-enters `my-code-review-mode').
+(defvar-local crs--render-generation 0
+  "Monotonic render counter for the current review buffer.
+Incremented on every `crs--render-and-update' so stale asynchronous delta
+processes and deferred LSP timers from an earlier render become no-ops.")
+(put 'crs--render-generation 'permanent-local t)
+
+(defvar-local crs--delta-process nil
+  "In-flight asynchronous `delta' process washing the current review buffer.")
+(put 'crs--delta-process 'permanent-local t)
+
+(defvar-local crs--delta-paint-timer nil
+  "Pending idle/short timer applying chunked delta highlighting.")
+(put 'crs--delta-paint-timer 'permanent-local t)
+
+(defvar-local crs--lsp-timer nil
+  "Pending idle timer scheduled to invoke deferred `lsp' in this buffer.")
+(put 'crs--lsp-timer 'permanent-local t)
+
+(defvar-local crs--diff-start-marker nil
+  "Marker pointing at the start of the diff section in this review buffer.")
+(put 'crs--diff-start-marker 'permanent-local t)
+
+(defvar-local crs--buffer-rendered-signature nil
+  "Snapshot of the PR payload fields last rendered into this review buffer.
+Used by `crs-get-review' to avoid erasing and re-rendering an already-open
+review buffer (and restarting `diff-lsp') when reopening an unchanged PR.")
+(put 'crs--buffer-rendered-signature 'permanent-local t)
+
+(defvar crs--delta-cache (make-hash-table :test 'equal)
+  "LRU cache mapping (MD5-OF-RAW-DIFF . DELTA-ARGS) to propertized washed diff.")
+
+(defvar crs--delta-cache-order nil
+  "Keys in `crs--delta-cache', most recently used first.")
+
+(defconst crs--delta-cache-max-entries 20
+  "Maximum number of washed diffs retained in `crs--delta-cache'.")
 
 ;; Filtered diffs (crs-filtered-diff.el).  The buffer-local ones are
 ;; permanent: rendering re-enters the review buffer's major mode, which

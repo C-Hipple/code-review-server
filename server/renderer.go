@@ -1170,25 +1170,30 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 	remote := forge.ForRepo(owner, repo)
 	ctx := context.Background()
 
-	// Probe all caches upfront to record hit/miss state for the log.
-	// This happens before the existing cache logic so we capture the true pre-fetch state.
-	// The probes run even under skipCache: a forced refresh doesn't consult the
-	// caches, but reporting every field as MISS just because we chose not to
-	// read them tells us nothing about whether the warm path is working.
+	// Read all caches once upfront to record hit/miss state for the log AND
+	// reuse the cached values below on the non-skipCache path (instead of
+	// reading each table twice and the PullRequests diff blob three times).
+	// The reads run even under skipCache so the log captures the real pre-fetch
+	// cache state rather than reporting every field as MISS.
 	missState := cacheMissState{owner: owner, repo: repo, number: number, skipCache: skipCache}
-	if v, _ := config.C().DB.GetPRMetadataCache(owner, repo, number); v != "" {
+	cachedMetadataJSON, cachedMetadataErr := config.C().DB.GetPRMetadataCache(owner, repo, number)
+	if cachedMetadataJSON != "" {
 		missState.metadataHit = true
 	}
-	if v, _, _ := config.C().DB.GetPullRequest(number, repo); v != "" {
+	cachedDiff, cachedHeadSHA, cachedDiffErr := config.C().DB.GetPullRequest(number, repo)
+	if cachedDiff != "" {
 		missState.diffHit = true
 	}
-	if v, _ := config.C().DB.GetPRComments(number, repo); v != "" {
+	cachedCommentsJSON, cachedCommentsErr := config.C().DB.GetPRComments(number, repo)
+	if cachedCommentsJSON != "" {
 		missState.commentsHit = true
 	}
-	if v, _ := config.C().DB.GetPRReviews(number, repo); v != "" {
+	cachedReviewsJSON, cachedReviewsErr := config.C().DB.GetPRReviews(number, repo)
+	if cachedReviewsJSON != "" {
 		missState.reviewsHit = true
 	}
-	if v, _ := config.C().DB.GetPRCommits(number, repo); v != "" {
+	cachedCommitsJSON, cachedCommitsErr := config.C().DB.GetPRCommits(number, repo)
+	if cachedCommitsJSON != "" {
 		missState.commitsHit = true
 	}
 	defer func() { writeCacheMissLog(missState) }()
@@ -1206,14 +1211,10 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 
 	// 1. Try to load metadata from cache first (unless skipCache)
 	if !skipCache {
-		cachedMetadataJSON, err := config.C().DB.GetPRMetadataCache(owner, repo, number)
-		if err == nil && cachedMetadataJSON != "" {
+		if cachedMetadataErr == nil && cachedMetadataJSON != "" {
 			if err := json.Unmarshal([]byte(cachedMetadataJSON), &metadata); err == nil {
 				slog.Debug("Using cached PR metadata", "pr", number, "repo", repo)
-				// We have cached metadata, but we still need SHA for diff lookup
-				// Get it from the PullRequests table
-				_, sha, _ := config.C().DB.GetPullRequest(number, repo)
-				headSHA = sha
+				headSHA = cachedHeadSHA
 			} else {
 				needsFreshFetch = true
 			}
@@ -1418,11 +1419,8 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 
 	// 3. Fetch Diff (with caching)
 	var diff string
-	if !skipCache {
-		cachedDiff, _, err := config.C().DB.GetPullRequest(number, repo)
-		if err == nil && cachedDiff != "" {
-			diff = cachedDiff
-		}
+	if !skipCache && cachedDiffErr == nil && cachedDiff != "" {
+		diff = cachedDiff
 	}
 	if diff == "" {
 		missState.missedFields = append(missState.missedFields, "diff")
@@ -1448,8 +1446,7 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 	var githubComments []*github.PullRequestComment
 	commentsLoaded := false
 	if !skipCache {
-		cachedCommentsJSON, err := config.C().DB.GetPRComments(number, repo)
-		if err == nil && cachedCommentsJSON != "" {
+		if cachedCommentsErr == nil && cachedCommentsJSON != "" {
 			if err := json.Unmarshal([]byte(cachedCommentsJSON), &githubComments); err != nil {
 				slog.Error("Error unmarshaling cached PR comments", "pr", number, "repo", repo, "error", err)
 			}
@@ -1512,10 +1509,22 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 
 	// 5. Load Reviews (with caching)
 	if !reviewsLoaded {
-		if !missState.reviewsHit {
-			missState.missedFields = append(missState.missedFields, "reviews")
+		if !skipCache && cachedReviewsErr == nil && cachedReviewsJSON != "" {
+			if err := json.Unmarshal([]byte(cachedReviewsJSON), &reviews); err != nil {
+				slog.Error("Error unmarshaling cached reviews", "error", err)
+			} else {
+				if reviews == nil {
+					reviews = []ReviewJSON{}
+				}
+				reviewsLoaded = true
+			}
 		}
-		reviews, _ = GetPRReviews(owner, repo, number, skipCache)
+		if !reviewsLoaded {
+			if !missState.reviewsHit {
+				missState.missedFields = append(missState.missedFields, "reviews")
+			}
+			reviews, _ = GetPRReviews(owner, repo, number, skipCache)
+		}
 	}
 
 	applyReviewReactions(reviews, reactions)
@@ -1523,8 +1532,7 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 	// 6. Fetch Commits (with caching)
 	var commits []CommitJSON
 	if !skipCache {
-		cachedCommitsJSON, err := config.C().DB.GetPRCommits(number, repo)
-		if err == nil && cachedCommitsJSON != "" {
+		if cachedCommitsErr == nil && cachedCommitsJSON != "" {
 			if err := json.Unmarshal([]byte(cachedCommitsJSON), &commits); err != nil {
 				slog.Error("Error unmarshaling cached PR commits", "pr", number, "repo", repo, "error", err)
 			}

@@ -1644,3 +1644,75 @@ func TestPRMetadataTimelineTimes(t *testing.T) {
 		}
 	}
 }
+
+func TestGetPROmitContent(t *testing.T) {
+	db := setupTestDB(t)
+	config.SetC(config.Config{DB: db})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+
+	md := PRMetadata{
+		Number:  42,
+		Title:   "Fast open",
+		Author:  "alice",
+		BaseRef: "main",
+		HeadRef: "feat",
+		State:   "open",
+		URL:     "https://github.com/acme/widgets/pull/42",
+	}
+	mdJSON, err := json.Marshal(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := "diff --git a/foo.go b/foo.go\n--- a/foo.go\n+++ b/foo.go\n@@ -1,1 +1,2 @@\n package foo\n+// added\n"
+	if err := db.UpsertPRMetadataCache("acme", "widgets", 42, string(mdJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPullRequest(42, "widgets", "abc123", "def456", diff); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPRComments(42, "widgets", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPRReviews(42, "widgets", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPRCommits(42, "widgets", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPRReviewThreads(42, "widgets", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPRReactions(42, "widgets", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertRequestedReviewers(42, "widgets", `{"users":[],"teams":[]}`); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &RPCHandler{}
+
+	var withContent GetPRReply
+	if err := h.GetPR(&GetPRstructArgs{Owner: "acme", Repo: "widgets", Number: 42}, &withContent); err != nil {
+		t.Fatalf("GetPR default: %v", err)
+	}
+	if withContent.Content == "" {
+		t.Error("GetPR without OmitContent returned empty Content")
+	}
+	if !strings.Contains(withContent.Diff, "// added") {
+		t.Errorf("GetPR Diff missing hunk: %q", withContent.Diff)
+	}
+
+	var omitted GetPRReply
+	if err := h.GetPR(&GetPRstructArgs{Owner: "acme", Repo: "widgets", Number: 42, OmitContent: true}, &omitted); err != nil {
+		t.Fatalf("GetPR OmitContent: %v", err)
+	}
+	if omitted.Content != "" {
+		t.Errorf("GetPR with OmitContent returned non-empty Content (%d bytes)", len(omitted.Content))
+	}
+	if omitted.Diff != withContent.Diff {
+		t.Errorf("GetPR with OmitContent changed Diff: got %q, want %q", omitted.Diff, withContent.Diff)
+	}
+	if omitted.Metadata == nil || omitted.Metadata.Title != "Fast open" {
+		t.Errorf("GetPR with OmitContent lost metadata: %+v", omitted.Metadata)
+	}
+}

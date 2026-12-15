@@ -1,6 +1,6 @@
-# Reviews each PR with Claude Code (https://github.com/C-Hipple/simple-reviewer).
-# Add "Claude Code review" as a required status check to block merges on blocking findings.
-name: Claude Code review
+# Reviews each PR with Simple Reviewer (https://github.com/C-Hipple/simple-reviewer).
+# Add "Simple Reviewer" as a required status check to block merges on blocking findings.
+name: Simple Reviewer
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ on:
 
 # A new push cancels the review of the commit it replaces.
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
+  group: simple-reviewer-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 # Comments are posted with the GitHub App's token, so the built-in token only needs to read.
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   review:
-    name: Claude Code review
+    name: Simple Reviewer
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

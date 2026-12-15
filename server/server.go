@@ -167,10 +167,11 @@ func (h *RPCHandler) GetAllReviews(args *GetReviewsArgs, reply *GetReviewsReply)
 }
 
 type GetPRstructArgs struct {
-	Repo      string `json:"Repo"`
-	Owner     string `json:"Owner"`
-	Number    int    `json:"Number"`
-	SkipCache bool   `json:"SkipCache"`
+	Repo        string `json:"Repo"`
+	Owner       string `json:"Owner"`
+	Number      int    `json:"Number"`
+	SkipCache   bool   `json:"SkipCache"`
+	OmitContent bool   `json:"OmitContent"`
 }
 
 // PRPayload is the shared body of every RPC reply that returns a PR's full
@@ -244,7 +245,7 @@ type GetPRReply struct {
 }
 
 func (h *RPCHandler) GetPR(args *GetPRstructArgs, reply *GetPRReply) error {
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, args.SkipCache)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, args.SkipCache, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -253,11 +254,12 @@ func (h *RPCHandler) GetPR(args *GetPRstructArgs, reply *GetPRReply) error {
 	return nil
 }
 
-// fetchPR fetches PR details plus the fully formatted content string. It is a
-// pure query: it reads caches (or GitHub on a miss) but never dispatches
-// plugins or AI features — callers that want those side effects invoke
-// ensurePostUpdateHooks explicitly.
-func (h *RPCHandler) fetchPR(owner, repo string, number int, skipCache bool) (*PRDetails, string, error) {
+// fetchPR fetches PR details plus the fully formatted content string (unless
+// omitContent is set, for clients that render from the structured fields and
+// would otherwise receive the diff twice). It is a pure query: it reads caches
+// (or GitHub on a miss) but never dispatches plugins or AI features — callers
+// that want those side effects invoke ensurePostUpdateHooks explicitly.
+func (h *RPCHandler) fetchPR(owner, repo string, number int, skipCache, omitContent bool) (*PRDetails, string, error) {
 	fetchStart := time.Now()
 	details, err := GetPRDetails(owner, repo, number, skipCache)
 	if err != nil {
@@ -266,18 +268,21 @@ func (h *RPCHandler) fetchPR(owner, repo string, number int, skipCache bool) (*P
 	}
 	fetchMS := time.Since(fetchStart).Milliseconds()
 
-	// Get the full formatted response for the UI.
-	// We pass the already fetched details to avoid redundant API calls.
+	var content string
 	renderStart := time.Now()
-	content, err := GetFullPRResponse(owner, repo, number, false, details)
-	if err != nil {
-		slog.Error("Error building formatted PR response", "repo", repo, "pr", number, "error", err)
+	if !omitContent {
+		// Get the full formatted response for clients (e.g. TUI) that display it.
+		// We pass the already fetched details to avoid redundant API calls.
+		content, err = GetFullPRResponse(owner, repo, number, false, details)
+		if err != nil {
+			slog.Error("Error building formatted PR response", "repo", repo, "pr", number, "error", err)
+		}
 	}
 
 	// Timed because this is what a reviewer waits on when opening a PR: a slow
 	// open shows up here as either fetch time (a cache miss going to GitHub) or
 	// render time, rather than having to be guessed at from surrounding logs.
-	slog.Info("Served PR", "repo", repo, "pr", number, "skip_cache", skipCache,
+	slog.Info("Served PR", "repo", repo, "pr", number, "skip_cache", skipCache, "omit_content", omitContent,
 		"fetch_ms", fetchMS, "render_ms", time.Since(renderStart).Milliseconds())
 
 	return details, content, nil
@@ -344,7 +349,7 @@ func dispatchPostUpdateHooks(owner, repo string, number int, details *PRDetails)
 	// nothing was watching: a stored result that covers them ends it there.
 	go checkAutoApprove(owner, repo, number)
 
-	_, sha, err := config.C().DB.GetPullRequest(number, repo)
+	sha, _, err := config.C().DB.GetPullRequestSHAs(number, repo)
 	if err != nil {
 		slog.Warn("Error reading cached PR SHA for hook dispatch", "repo", repo, "pr", number, "error", err)
 	}
@@ -372,11 +377,12 @@ func dispatchPostUpdateHooks(owner, repo string, number int, details *PRDetails)
 }
 
 type GetAdjacentPRArgs struct {
-	Repo      string `json:"Repo"`
-	Owner     string `json:"Owner"`
-	Number    int    `json:"Number"`
-	SkipCache bool   `json:"SkipCache"`
-	Previous  bool   `json:"Previous"` // true = previous PR, false = next PR
+	Repo        string `json:"Repo"`
+	Owner       string `json:"Owner"`
+	Number      int    `json:"Number"`
+	SkipCache   bool   `json:"SkipCache"`
+	Previous    bool   `json:"Previous"` // true = previous PR, false = next PR
+	OmitContent bool   `json:"OmitContent"`
 }
 
 // GetAdjacentPRReply extends the standard PR reply with the adjacent PR's identity,
@@ -426,7 +432,7 @@ func (h *RPCHandler) GetAdjacentPR(args *GetAdjacentPRArgs, reply *GetAdjacentPR
 
 	adjacent := items[adjacentIdx]
 	slog.Info("GetAdjacentPR returning", "owner", adjacent.Owner, "repo", adjacent.Repo, "number", adjacent.Number)
-	details, content, err := h.fetchPR(adjacent.Owner, adjacent.Repo, adjacent.Number, args.SkipCache)
+	details, content, err := h.fetchPR(adjacent.Owner, adjacent.Repo, adjacent.Number, args.SkipCache, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -440,13 +446,14 @@ func (h *RPCHandler) GetAdjacentPR(args *GetAdjacentPRArgs, reply *GetAdjacentPR
 }
 
 type AddCommentArgs struct {
-	Owner     string `json:"Owner"`
-	Repo      string `json:"Repo"`
-	Number    int    `json:"Number"`
-	Filename  string
-	Position  int64
-	Body      string
-	ReplyToID *int64
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	Filename    string
+	Position    int64
+	Body        string
+	ReplyToID   *int64
+	OmitContent bool `json:"OmitContent"`
 }
 
 type AddCommentReply struct {
@@ -462,7 +469,7 @@ func (h *RPCHandler) AddComment(args *AddCommentArgs, reply *AddCommentReply) er
 	}
 	reply.ID = comment.ID
 
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -471,11 +478,12 @@ func (h *RPCHandler) AddComment(args *AddCommentArgs, reply *AddCommentReply) er
 }
 
 type EditCommentArgs struct {
-	Owner  string `json:"Owner"`
-	Repo   string `json:"Repo"`
-	Number int    `json:"Number"`
-	ID     int64  `json:"ID"`
-	Body   string `json:"Body"`
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	ID          int64  `json:"ID"`
+	Body        string `json:"Body"`
+	OmitContent bool   `json:"OmitContent"`
 }
 
 type EditCommentReply struct {
@@ -489,7 +497,7 @@ func (h *RPCHandler) EditComment(args *EditCommentArgs, reply *EditCommentReply)
 		return err
 	}
 
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -498,10 +506,11 @@ func (h *RPCHandler) EditComment(args *EditCommentArgs, reply *EditCommentReply)
 }
 
 type DeleteCommentArgs struct {
-	Owner  string `json:"Owner"`
-	Repo   string `json:"Repo"`
-	Number int    `json:"Number"`
-	ID     int64  `json:"ID"`
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	ID          int64  `json:"ID"`
+	OmitContent bool   `json:"OmitContent"`
 }
 
 type DeleteCommentReply struct {
@@ -515,7 +524,7 @@ func (h *RPCHandler) DeleteComment(args *DeleteCommentArgs, reply *DeleteComment
 		return err
 	}
 
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -524,10 +533,11 @@ func (h *RPCHandler) DeleteComment(args *DeleteCommentArgs, reply *DeleteComment
 }
 
 type SetFeedbackArgs struct {
-	Owner  string `json:"Owner"`
-	Repo   string `json:"Repo"`
-	Number int    `json:"Number"`
-	Body   string
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	Body        string
+	OmitContent bool `json:"OmitContent"`
 }
 
 type SetFeedbackReply struct {
@@ -542,7 +552,7 @@ func (h *RPCHandler) SetFeedback(args *SetFeedbackArgs, reply *SetFeedbackReply)
 		return err
 	}
 
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -551,9 +561,10 @@ func (h *RPCHandler) SetFeedback(args *SetFeedbackArgs, reply *SetFeedbackReply)
 }
 
 type RemovePRCommentsArgs struct {
-	Repo   string `json:"Repo"`
-	Owner  string `json:"Owner"`
-	Number int    `json:"Number"`
+	Repo        string `json:"Repo"`
+	Owner       string `json:"Owner"`
+	Number      int    `json:"Number"`
+	OmitContent bool   `json:"OmitContent"`
 }
 
 type RemovePRCommentsReply struct {
@@ -567,7 +578,7 @@ func (h *RPCHandler) RemovePRComments(args *RemovePRCommentsArgs, reply *RemoveP
 		return err
 	}
 
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, false, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -576,11 +587,12 @@ func (h *RPCHandler) RemovePRComments(args *RemovePRCommentsArgs, reply *RemoveP
 }
 
 type SubmitReviewArgs struct {
-	Owner  string `json:"Owner"`
-	Repo   string `json:"Repo"`
-	Number int    `json:"Number"`
-	Event  string `json:"Event"` // APPROVE, REQUEST_CHANGES, or COMMENT
-	Body   string `json:"Body"`  // Top-level review body (optional)
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	Event       string `json:"Event"` // APPROVE, REQUEST_CHANGES, or COMMENT
+	Body        string `json:"Body"`  // Top-level review body (optional)
+	OmitContent bool   `json:"OmitContent"`
 }
 
 type SubmitReviewReply struct {
@@ -745,7 +757,7 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 		h.afterSubmit(args.Owner, args.Repo, args.Number)
 	}
 
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, true)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, true, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -818,9 +830,10 @@ func (h *RPCHandler) MergePR(args *MergePRArgs, reply *MergePRReply) error {
 }
 
 type SyncPRArgs struct {
-	Owner  string `json:"Owner"`
-	Repo   string `json:"Repo"`
-	Number int    `json:"Number"`
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	OmitContent bool   `json:"OmitContent"`
 }
 
 type SyncPRReply struct {
@@ -834,7 +847,7 @@ func (h *RPCHandler) SyncPR(args *SyncPRArgs, reply *SyncPRReply) error {
 	// cache entries.
 	before := readSyncSnapshot(args.Repo, args.Number)
 
-	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, true)
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, true, args.OmitContent)
 	if err != nil {
 		return err
 	}
@@ -860,7 +873,7 @@ type syncSnapshot struct {
 }
 
 func readSyncSnapshot(repo string, number int) syncSnapshot {
-	_, sha, _ := config.C().DB.GetPullRequest(number, repo)
+	sha, _, _ := config.C().DB.GetPullRequestSHAs(number, repo)
 	commentsJSON, _ := config.C().DB.GetPRComments(number, repo)
 	reviewsJSON, _ := config.C().DB.GetPRReviews(number, repo)
 	return syncSnapshot{sha: sha, commentsJSON: commentsJSON, reviewsJSON: reviewsJSON}

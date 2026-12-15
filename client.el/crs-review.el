@@ -32,13 +32,17 @@
 (declare-function crs-run-on-demand-plugin "crs-plugins")
 (declare-function crs-rerun-plugin "crs-plugins")
 
+(declare-function crs--payload-signature "crs-render")
+
+(defvar crs--review-font-lock-keywords)
+
 (defvar-keymap my-code-review-mode-map
   :doc "Keymap for `my-code-review-mode'.  Bindings are defined in crs-client.el.")
 
 (define-derived-mode my-code-review-mode fundamental-mode "Code Review"
   "Major mode for viewing code reviews."
-  (highlight-at-at-lines-blue)
-  (highlight-review-comments)
+  (setq-local font-lock-defaults '(crs--review-font-lock-keywords t))
+  (goto-address-mode 1)
   (add-to-invisibility-spec '(codereview-hide . t))
   ;; Headers of hunks drawn as part of the one above (`crs--show-hunk-expansions').
   (add-to-invisibility-spec 'crs-joined-hunk)
@@ -61,7 +65,8 @@
    "RPCHandler.GetPR"
    (vector (list (cons 'Owner owner)
                  (cons 'Repo repo)
-                 (cons 'Number number)))
+                 (cons 'Number number)
+                 (cons 'OmitContent t)))
    (lambda (result)
      (when crs-debug
        (message "DEBUG GetPR result: %s"
@@ -75,15 +80,25 @@
          (if (file-directory-p project-path)
              (cd project-path)
            (message "Directory not found: %s" project-path)))
-       (if error-info
-           (with-current-buffer buffer
-             (let ((inhibit-read-only t))
-               (erase-buffer)
-               (insert (format "Error loading review: %s"
-                               (if (stringp error-info) error-info (cdr (assq 'message error-info)))))
-               (my-code-review-mode)))
+       (cond
+        (error-info
+         (with-current-buffer buffer
+           (let ((inhibit-read-only t))
+             (erase-buffer)
+             (insert (format "Error loading review: %s"
+                             (if (stringp error-info) error-info (cdr (assq 'message error-info)))))
+             (my-code-review-mode))))
+        ;; Re-opening an already-open review whose PR data hasn't changed:
+        ;; skip erasing, re-washing and restarting diff-lsp.
+        ((with-current-buffer buffer
+           (and (eq major-mode 'my-code-review-mode)
+                (not crs--buffer-diff-filter)
+                crs--buffer-rendered-signature
+                (equal crs--buffer-rendered-signature (crs--payload-signature result))))
+         nil)
+        (t
          ;; Pass the whole result to crs--render-and-update
-         (crs--render-and-update buffer result))
+         (crs--render-and-update buffer result)))
        (pop-to-buffer buffer)
        (message "Review loaded into buffer")))))
 
@@ -101,7 +116,8 @@ If PREVIOUS is non-nil, navigate to the previous PR; otherwise navigate to the n
      (vector (list (cons 'Owner owner)
                    (cons 'Repo repo)
                    (cons 'Number number)
-                   (cons 'Previous (if previous t :json-false))))
+                   (cons 'Previous (if previous t :json-false))
+                   (cons 'OmitContent t)))
      (lambda (result)
        (let ((err (cdr (assq 'error result))))
          (if err
@@ -384,7 +400,8 @@ review buffer."
      "RPCHandler.SyncPR"
      (vector (list (cons 'Owner owner)
                    (cons 'Repo repo)
-                   (cons 'Number number)))
+                   (cons 'Number number)
+                   (cons 'OmitContent t)))
      (lambda (result)
        (let ((err (cdr (assq 'error result))))
          (if err

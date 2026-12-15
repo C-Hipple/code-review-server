@@ -1729,7 +1729,7 @@ the tests of the opening view check."
       (should (= (length sent) 1))
       (should (equal (nth 0 (car sent)) "RPCHandler.SubmitReview"))
       (should (equal (json-encode (nth 1 (car sent)))
-                     "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,\"Event\":\"APPROVE\",\"Body\":\"Ship it\"}]"))
+                     "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,\"Event\":\"APPROVE\",\"Body\":\"Ship it\",\"OmitContent\":true}]"))
       ;; Nothing has come back yet: the reviewer is told it is under way,
       ;; and the buffer is as it was.
       (should (equal events '((message . "Approving acme/widgets #42..."))))
@@ -5163,6 +5163,230 @@ What was folded by hand stays so as the list is read again."
   (crs-test--with-dashboard
     (crs-test--dashboard-goto-row 1234)
     (should (equal (crs--diagram-read-pr) '("acme" "gadgets" 1234)))))
+
+;;; --- Fast review open: ANSI faces, delta cache, async paint, deferred LSP ---
+
+(ert-deftest crs-test-ansi-propertize-line ()
+  "ANSI SGR sequences become `font-lock-face' text properties with zero overlays."
+  (let* ((raw "\033[1;38;2;255;128;0;48;2;16;32;48mhello\033[0m \033[38;5;196mred\033[K\033[m!")
+         (out (crs--ansi-propertize-line raw)))
+    (should (equal (substring-no-properties out) "hello red!"))
+    (should (equal (get-text-property 0 'font-lock-face out)
+                   '(:foreground "#ff8000" :background "#102030" :weight bold)))
+    (should-not (get-text-property 5 'font-lock-face out))
+    (should (equal (plist-get (get-text-property 6 'font-lock-face out) :foreground)
+                   "#ff0000"))
+    (should-not (get-text-property 9 'font-lock-face out))))
+
+(ert-deftest crs-test-delta-cache-lru ()
+  "The delta cache retains recent entries and evicts the oldest past its cap."
+  (let ((crs--delta-cache (make-hash-table :test 'equal))
+        (crs--delta-cache-order nil))
+    (dotimes (i (+ crs--delta-cache-max-entries 3))
+      (crs--delta-cache-put (list (format "k%d" i)) (format "v%d" i)))
+    (should (= (hash-table-count crs--delta-cache) crs--delta-cache-max-entries))
+    ;; The oldest 3 entries were evicted.
+    (should-not (crs--delta-cache-get '("k0")))
+    (should-not (crs--delta-cache-get '("k2")))
+    ;; Accessing k3 bumps it to MRU so it survives the next eviction.
+    (should (equal (crs--delta-cache-get '("k3")) "v3"))
+    (crs--delta-cache-put '("k-new") "v-new")
+    (should (equal (crs--delta-cache-get '("k3")) "v3"))
+    (should-not (crs--delta-cache-get '("k4")))))
+
+(ert-deftest crs-test-diff-line-marker-at-matches-diff-line-marker ()
+  "Allocation-free `crs--diff-line-marker-at' matches `crs--diff-line-marker'."
+  (dolist (line '("+added" "-removed" " context" "" "@@ -1,2 +1,2 @@"
+                  "modified     a.go" "    ┌─ alice"
+                  "  4 ⋮  4 │ context"
+                  "    ⋮  5 │+added"
+                  "  5 ⋮    │-removed"
+                  " 12 ⋮ 13 │ "))
+    (with-temp-buffer
+      (insert line)
+      (should (eq (crs--diff-line-marker-at (point-min) (point-max))
+                  (crs--diff-line-marker line))))))
+
+(ert-deftest crs-test-async-delta-paints-in-place-preserving-indicators-and-blocks ()
+  "Async chunked delta painting applies `font-lock-face' without losing indicators, blocks, or expansions."
+  (let* ((raw-diff (concat "diff --git a/a.txt b/a.txt\n"
+                           "--- a/a.txt\n"
+                           "+++ b/a.txt\n"
+                           "@@ -1,3 +1,4 @@\n"
+                           " ctx one\n"
+                           "+added two\n"
+                           "-removed three\n"
+                           " ctx four\n"))
+         (ansi-lines (list "diff --git a/a.txt b/a.txt"
+                           "--- a/a.txt"
+                           "+++ b/a.txt"
+                           "@@ -1,3 +1,4 @@"
+                           " 1 ⋮ 1 │ ctx one"
+                           "\033[38;2;0;200;0m   ⋮ 2 │+added two\033[0m"
+                           "\033[38;2;200;0;0m 2 ⋮   │-removed three\033[0m"
+                           " 3 ⋮ 3 │ ctx four"
+                           ""))
+         (payload `((diff . ,raw-diff)
+                    (metadata . ((number . 42) (title . "Test") (author . "alice")
+                                 (state . "open") (url . "https://github.com/acme/widgets/pull/42")
+                                 (base_ref . "main") (head_ref . "feat")
+                                 (changed_files . 1) (additions . 1) (deletions . 1)
+                                 (body . "Summary.")))
+                    (comments . [((id . "1") (author . "bob") (path . "a.txt")
+                                  (position . "2") (body . "Nice line") (outdated . :json-false))])
+                    (outdated_comments . [])
+                    (reviews . [])
+                    (commits . [])
+                    (annotations . [((filename . "a.txt") (line . 2)
+                                     (plugin . "lint") (severity . "warning")
+                                     (content . "Check this"))])
+                    (images . [])))
+         (crs--delta-cache (make-hash-table :test 'equal))
+         (crs--delta-cache-order nil)
+         (crs-async-delta nil))
+    ;; Test both collapsed indicators and expanded comment blocks.
+    (dolist (show-comments '(nil t))
+      (let ((done nil))
+        (crs-test--with-review-buffer nil
+          (let ((crs-review-show-comments show-comments))
+            (cl-letf (((symbol-function 'crs--send-request) #'ignore)
+                      ((symbol-function 'delta-wash) #'ignore))
+              (crs--render-and-update buffer payload)))
+          (with-current-buffer buffer
+            ;; Mark " ctx one" as expanded to verify crs-expanded survives gutter insertion.
+            (let ((inhibit-read-only t))
+              (goto-char crs--diff-start-marker)
+              (search-forward " ctx one")
+              (put-text-property (line-beginning-position) (line-end-position) 'crs-expanded t))
+            (let ((ov-before (length (overlays-in (point-min) (point-max)))))
+              (crs--paint-washed-diff-chunked
+               buffer crs--render-generation
+               (split-string raw-diff "\n")
+               ansi-lines
+               (list "test-key" show-comments)
+               nil
+               (lambda () (setq done t)))
+              (should done)
+              ;; Zero extra overlays created.
+              (should (= (length (overlays-in (point-min) (point-max))) ov-before))
+              ;; Syntax color & gutter landed on "+added two".
+              (goto-char crs--diff-start-marker)
+              (search-forward "⋮ 2 │+added two")
+              (should (equal (plist-get (get-text-property (match-beginning 0) 'font-lock-face) :foreground)
+                             "#00c800"))
+              ;; `crs-expanded' survived on " ctx one".
+              (goto-char crs--diff-start-marker)
+              (search-forward " 1 ⋮ 1 │ ctx one")
+              (should (get-text-property (line-beginning-position) 'crs-expanded))
+              ;; Indicators or expanded comment blocks survived intact.
+              (goto-char crs--diff-start-marker)
+              (search-forward "⋮ 2 │+added two")
+              (if show-comments
+                  (progn
+                    (forward-line 1)
+                    (should (string-match-p "┌─ bob" (crs--line-text))))
+                (let ((line-str (crs--line-text)))
+                  (should (string-match-p "<C: bob>" line-str))
+                  (should (string-match-p "<A: lint>" line-str))
+                  (should (crs--comments-on-current-line))
+                  (should (crs--annotations-on-current-line))))
+              ;; Cache was populated.
+              (should (crs--delta-cache-get (list "test-key" show-comments))))))))))
+
+(ert-deftest crs-test-defer-lsp-runs-non-lsp-hooks-immediately-and-defers-lsp ()
+  "With `crs-defer-lsp', non-LSP hooks run immediately while `lsp' is deferred and narrowed."
+  (let* ((events nil)
+         (seen-lsp-state nil)
+         (fake-clients (make-hash-table :test 'eq))
+         (had-clients (boundp 'lsp-clients))
+         (orig-clients (and had-clients (symbol-value 'lsp-clients)))
+         (had-req (boundp 'lsp--client-packages-required))
+         (orig-req (and had-req (symbol-value 'lsp--client-packages-required)))
+         (crs-defer-lsp t)
+         (crs-lsp-delay 0.01)
+         (crs-async-delta nil)
+         (non-lsp-hook (lambda () (push 'non-lsp events))))
+    (puthash 'diff-lsp 'fake-diff-lsp-client fake-clients)
+    (puthash 'pylsp 'fake-pylsp-client fake-clients)
+    (unwind-protect
+        (progn
+          (set 'lsp-clients fake-clients)
+          (set 'lsp--client-packages-required nil)
+          (crs-test--with-review-buffer nil
+            (let ((my-code-review-mode-hook (list non-lsp-hook #'lsp)))
+              (cl-letf (((symbol-function 'crs--send-request) #'ignore)
+                        ((symbol-function 'delta-wash) #'ignore)
+                        ((symbol-function 'lsp)
+                         (lambda ()
+                           (push 'lsp events)
+                           (let ((cur-clients (symbol-value 'lsp-clients)))
+                             (setq seen-lsp-state
+                                   (list :packages-required (symbol-value 'lsp--client-packages-required)
+                                         :client-count (hash-table-count cur-clients)
+                                         :has-diff-lsp (not (null (gethash 'diff-lsp cur-clients)))))))))
+                (crs--render-and-update buffer crs-test--pr-payload)
+                ;; Non-LSP hook ran immediately; `lsp' was deferred, not called yet.
+                (should (equal events '(non-lsp)))
+                (let ((timer (buffer-local-value 'crs--lsp-timer buffer)))
+                  (should (timerp timer))
+                  ;; Fire the deferred timer synchronously: `lsp' runs narrowed to `diff-lsp'.
+                  (cancel-timer timer)
+                  (funcall (timer--function timer)))
+                (should (equal events '(lsp non-lsp)))
+                (should (equal seen-lsp-state
+                               '(:packages-required t :client-count 1 :has-diff-lsp t)))
+                ;; Global `lsp-mode' state remains untouched for non-review buffers.
+                (should-not (symbol-value 'lsp--client-packages-required))
+                (should (= (hash-table-count (symbol-value 'lsp-clients)) 2))
+                ;; With `crs-defer-lsp' nil, `lsp' runs synchronously inside render.
+                (setq events nil)
+                (let ((crs-defer-lsp nil))
+                  (crs--render-and-update buffer nil)
+                  (should (memq 'lsp events))
+                  (should-not (buffer-local-value 'crs--lsp-timer buffer)))))))
+      (if had-clients
+          (set 'lsp-clients orig-clients)
+        (makunbound 'lsp-clients))
+      (if had-req
+          (set 'lsp--client-packages-required orig-req)
+        (makunbound 'lsp--client-packages-required)))))
+
+(ert-deftest crs-test-get-review-sends-omit-content-and-skips-unchanged-rerender ()
+  "`crs-get-review' requests OmitContent and skips re-rendering an unchanged buffer."
+  (let* ((crs--process 'fake)
+         (sent nil)
+         (renders 0)
+         (crs-async-delta nil)
+         (buf-name (crs--review-buffer-name "acme" "widgets" 42)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                  ((symbol-function 'pop-to-buffer) #'ignore)
+                  ((symbol-function 'delta-wash) #'ignore)
+                  ((symbol-function 'crs--send-request)
+                   (lambda (method params callback)
+                     (push (list method params callback) sent)))
+                  ((symbol-function 'crs--render-and-update)
+                   (let ((orig (symbol-function 'crs--render-and-update)))
+                     (lambda (buffer content &rest rest)
+                       (setq renders (1+ renders))
+                       (apply orig buffer content rest)))))
+          ;; First open: sends OmitContent: t and renders once.
+          (crs-get-review "acme" "widgets" 42)
+          (should (equal (nth 0 (car sent)) "RPCHandler.GetPR"))
+          (should (eq (cdr (assq 'OmitContent (aref (nth 1 (car sent)) 0))) t))
+          (funcall (nth 2 (car sent)) crs-test--pr-payload)
+          (should (= renders 1))
+          ;; Second open with identical payload: skips re-render.
+          (crs-get-review "acme" "widgets" 42)
+          (funcall (nth 2 (car sent)) crs-test--pr-payload)
+          (should (= renders 1))
+          ;; Third open with changed payload: re-renders.
+          (let ((changed (cons '(feedback . "Updated") (copy-alist crs-test--pr-payload))))
+            (crs-get-review "acme" "widgets" 42)
+            (funcall (nth 2 (car sent)) changed)
+            (should (= renders 2))))
+      (when (get-buffer buf-name)
+        (kill-buffer buf-name)))))
 
 (provide 'crs-tests)
 ;;; crs-tests.el ends here

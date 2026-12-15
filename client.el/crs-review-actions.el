@@ -114,7 +114,8 @@ review.  A PR takes one submit at a time."
                        (cons 'Repo repo)
                        (cons 'Number number)
                        (cons 'Event event)
-                       (cons 'Body (or body ""))))
+                       (cons 'Body (or body ""))
+                       (cons 'OmitContent t)))
          (lambda (result)
            (crs--review-submit-finished owner repo number event body result)))
       ;; Never sent, so no reply will come to clear it.

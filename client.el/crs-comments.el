@@ -47,7 +47,8 @@
                          (cons 'Repo repo)
                          (cons 'Number number)
                          (cons 'ID editing-id)
-                         (cons 'Body body)))
+                         (cons 'Body body)
+                         (cons 'OmitContent t)))
            (lambda (result)
              (let ((err (cdr (assq 'error result))))
                (if err
@@ -66,7 +67,8 @@
                        (cons 'Filename filename)
                        (cons 'Position position)
                        (cons 'ReplyToID reply-to-id)
-                       (cons 'Body body)))
+                       (cons 'Body body)
+                       (cons 'OmitContent t)))
          (lambda (result)
            (let ((err (cdr (assq 'error result))))
              (if err
@@ -409,7 +411,8 @@ opening a comment buffer, with the body
                        (cons 'Filename filename)
                        (cons 'Position full-position)
                        (cons 'ReplyToID nil)
-                       (cons 'Body body)))
+                       (cons 'Body body)
+                       (cons 'OmitContent t)))
          (lambda (result)
            (let ((err (cdr (assq 'error result))))
              (if err
@@ -462,7 +465,8 @@ If not on a local comment, displays a warning message."
            (vector (list (cons 'Owner owner)
                          (cons 'Repo repo)
                          (cons 'Number number)
-                         (cons 'ID id)))
+                         (cons 'ID id)
+                         (cons 'OmitContent t)))
            (lambda (result)
              (let ((err (cdr (assq 'error result))))
                (if err

@@ -138,11 +138,12 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 	// for the plugin twice at one head. So such a run waits for the sections
 	// to be written and then takes the call type they give it; the section's
 	// own run and this one are then one run (executePlugin's queue key and
-	// runSettled).
-	if !force && awaitsSections(pluginMap, sectionRuns) {
+	// runSettled). Only those runs wait: the rest start at once.
+	waits := awaitsSections(sectionRuns)
+	sectionRunsAfterWrites := sync.OnceValue(func() map[string]bool {
 		awaitSectionWrites()
-		sectionRuns = sectionPlugins(owner, repo, number)
-	}
+		return sectionPlugins(owner, repo, number)
+	})
 
 	for _, plugin := range config.C().Plugins {
 		// If specific plugins requested, skip if not in the list
@@ -163,7 +164,11 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 					slog.Error("Plugin runner panicked", "plugin", p.Name, "panic", r)
 				}
 			}()
-			executePlugin(p, owner, repo, number, sha, diff, commentsJSON, metadataJSON, branch, callTypeFor(p, force, sectionRuns[p.Name]), force)
+			inSection := sectionRuns[p.Name]
+			if !force && waits(p) {
+				inSection = sectionRunsAfterWrites()[p.Name]
+			}
+			executePlugin(p, owner, repo, number, sha, diff, commentsJSON, metadataJSON, branch, callTypeFor(p, force, inSection), force)
 		}(plugin)
 	}
 
@@ -175,28 +180,21 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 // cycle.
 var awaitSectionWrites = workflows.WaitForSectionWrites
 
-// awaitsSections reports whether an unforced run of the plugins named in
-// requested (every configured one when it is empty) holds a plugin that would
-// run automatically although some section always runs it, the PR not being in
-// such a section (sectionRuns) yet. Deferred plugins never run automatically,
-// so only one that runs on its own counts.
-func awaitsSections(requested map[string]bool, sectionRuns map[string]bool) bool {
-	cfg := config.C()
+// awaitsSections returns whether an unforced run of a plugin waits for the
+// sections to be written: it would run automatically although some section
+// always runs it, the PR not being in such a section (sectionRuns) yet.
+// Deferred plugins never run automatically, so only one that runs on its own
+// waits.
+func awaitsSections(sectionRuns map[string]bool) func(config.Plugin) bool {
 	elsewhere := map[string]bool{}
-	for _, names := range cfg.SectionPlugins() {
+	for _, names := range config.C().SectionPlugins() {
 		for _, name := range names {
 			elsewhere[name] = true
 		}
 	}
-	for _, plugin := range cfg.Plugins {
-		if plugin.OnlyOnDemand || sectionRuns[plugin.Name] || !elsewhere[plugin.Name] {
-			continue
-		}
-		if len(requested) == 0 || requested[plugin.Name] {
-			return true
-		}
+	return func(plugin config.Plugin) bool {
+		return !plugin.OnlyOnDemand && !sectionRuns[plugin.Name] && elsewhere[plugin.Name]
 	}
-	return false
 }
 
 // markPluginDeferred records a "deferred" status so clients know a plugin

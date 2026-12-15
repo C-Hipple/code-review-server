@@ -1030,3 +1030,38 @@ func TestRunPlugins_WaitsForTheSectionsOnlyForAPluginASectionAlwaysRuns(t *testi
 		t.Errorf("waited %d times for the sections, want none", got)
 	}
 }
+
+func TestRunPlugins_OnlyThePluginASectionAlwaysRunsWaitsForTheSections(t *testing.T) {
+	db := setupTestDB(t)
+	validator, validatorLog := runLogScript(t, "validator")
+	plain, plainLog := runLogScript(t, "plain")
+	cfg := sectionNormalPluginConfig(db, validator)
+	cfg.Plugins = append(cfg.Plugins, config.Plugin{Name: "plain", Command: plain})
+	config.SetC(cfg)
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	putInSection(t, db, "Mine", "owner", "repo", 1)
+	// The cycle doesn't finish writing its sections until the plugin no
+	// section runs has run: that one mustn't wait for them.
+	waits := cycleWritesSections(t, func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for len(runs(t, plainLog)) == 0 {
+			if time.Now().After(deadline) {
+				t.Error("plain waited for the sections")
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	RunPlugins("owner", "repo", 1, "sha123", "", "", "", "main")
+
+	if got := waits.Load(); got != 1 {
+		t.Errorf("waited %d times for the sections, want 1", got)
+	}
+	if got := runs(t, plainLog); len(got) != 1 || !strings.Contains(got[0], "--call-type automatic") {
+		t.Errorf("plain ran %q, want its automatic run", got)
+	}
+	if got := runs(t, validatorLog); len(got) != 1 || !strings.Contains(got[0], "--call-type automatic") {
+		t.Errorf("validator ran %q, want its automatic run once the sections were written", got)
+	}
+}

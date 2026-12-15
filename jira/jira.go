@@ -81,25 +81,71 @@ func (t targetSet) lookup(ref RepoRef) (RepoRef, bool) {
 	return configured, ok
 }
 
-// GetProjectPRKeys returns the PR numbers for every target repo under a JIRA epic,
-// keyed by the repo they belong to.
+// GetProjectPRKeys returns the PR numbers for every target repo under the given
+// JIRA epics, keyed by the repo they belong to. A PR linked from several of the
+// epics' issues is listed once.
 //
-// A non-nil error means the answer may be missing PRs: the epic search failed
-// (the map is empty), or looking up the PR linked from some of its issues did.
-// The map then holds what was found, and the caller can't tell a PR that left
-// the epic from one whose lookup failed. An issue with no PR linked, or one
-// linked to a repo outside repos, is not an error.
-func GetProjectPRKeys(domain string, epicKey string, repos []RepoRef) (map[RepoRef][]int, error) {
+// However many epics there are, their issues come from one JQL search (paged),
+// and each issue then costs one dev-status request, at most
+// devStatusConcurrency at a time: Jira has no batch endpoint for an issue's
+// linked PRs.
+//
+// A non-nil error means the answer may be missing PRs: the search failed (the
+// map is empty), or looking up the PR linked from some of the issues did. The
+// map then holds what was found, and the caller can't tell a PR that left the
+// epics from one whose lookup failed. An issue with no PR linked, or one linked
+// to a repo outside repos, is not an error.
+func GetProjectPRKeys(domain string, epicKeys []string, repos []RepoRef) (map[RepoRef][]int, error) {
 	if !strings.HasSuffix(domain, "/") {
 		domain += "/"
 	}
 
-	data, err := searchIssues(domain, fmt.Sprintf("Parent = %s", epicKey))
+	epics := uniqueEpicKeys(epicKeys)
+	if len(epics) == 0 {
+		return map[RepoRef][]int{}, errors.New("no epic keys given")
+	}
+
+	data, err := searchIssues(domain, epicChildrenJQL(epics))
 	if err != nil {
-		return map[RepoRef][]int{}, fmt.Errorf("searching the issues of %s: %w", epicKey, err)
+		return map[RepoRef][]int{}, fmt.Errorf("searching the issues of %s: %w", strings.Join(epics, ", "), err)
 	}
 
 	return processIssues(domain, data, repos)
+}
+
+// uniqueEpicKeys trims the keys and drops blanks and repeats. Jira issue keys
+// are case-insensitive, so BOARD-1 and board-1 are one epic; the first spelling
+// is kept.
+func uniqueEpicKeys(keys []string) []string {
+	out := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if key == "" || seen[strings.ToUpper(key)] {
+			continue
+		}
+		seen[strings.ToUpper(key)] = true
+		out = append(out, key)
+	}
+	return out
+}
+
+// epicChildrenJQL is the search for every issue whose parent is one of the
+// epics, so any number of epics is one search rather than one per epic.
+func epicChildrenJQL(epics []string) string {
+	quoted := make([]string, len(epics))
+	for i, epic := range epics {
+		quoted[i] = jqlQuote(epic)
+	}
+	return fmt.Sprintf("parent in (%s)", strings.Join(quoted, ", "))
+}
+
+// jqlQuote writes s as a JQL string literal, so a key from the config can't
+// change the shape of the query.
+func jqlQuote(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + s + `"`
 }
 
 // maxSearchPages caps how many pages of issues searchIssues follows, so a
@@ -178,63 +224,87 @@ func parsePRURL(prURL string) (RepoRef, int, error) {
 	return RepoRef{Owner: parts[len(parts)-4], Repo: parts[len(parts)-3]}, num, nil
 }
 
-func processIssues(domain string, data JiraSearchResponse, target_repos []RepoRef) (map[RepoRef][]int, error) {
-	// Returns a map of repo -> list of PR numbers for that repo. PRs linked to
-	// repos outside the target list are dropped, so a project spanning several
-	// repos gets each repo's PRs grouped independently. The error joins every
-	// issue whose linked PR couldn't be looked up.
+// devStatusConcurrency caps the dev-status requests in flight at once. Several
+// epics can hold hundreds of issues between them, and a request each all at
+// once is what gets a client rate-limited.
+const devStatusConcurrency = 8
 
+// processIssues returns a map of repo -> PR numbers for that repo, each PR once
+// however many issues link it. PRs linked to repos outside the target list are
+// dropped, so a project spanning several repos gets each repo's PRs grouped
+// independently. The error joins every issue whose linked PR couldn't be looked
+// up.
+func processIssues(domain string, data JiraSearchResponse, target_repos []RepoRef) (map[RepoRef][]int, error) {
 	targets := newTargetSet(target_repos)
 
-	var wg sync.WaitGroup
-
-	errChan := make(chan error, len(data.Issues))
-	resultsChan := make(chan issuePR, len(data.Issues))
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		seen = make(map[issuePR]bool)
+		out  = make(map[RepoRef][]int)
+		errs []error
+	)
+	sem := make(chan struct{}, devStatusConcurrency)
+	looked := make(map[string]bool, len(data.Issues))
 
 	for _, issue := range data.Issues {
+		// A search whose pages shift under it can hand back an issue twice.
+		if looked[issue.ID] {
+			continue
+		}
+		looked[issue.ID] = true
+
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(issue Issue) {
 			defer wg.Done()
+			defer func() { <-sem }()
 
-			pr, err := getPRLinkForIssue(domain, issue.ID)
-			if err != nil {
-				errChan <- fmt.Errorf("getting the PR linked from issue %s: %w", issue.ID, err)
-				return
-			}
-			if pr == nil || pr.URL == "" {
-				// No PR linked from this issue.
-				return
-			}
+			found, err := linkedPR(domain, issue, targets)
 
-			ref, num, err := parsePRURL(pr.URL)
+			mu.Lock()
+			defer mu.Unlock()
 			if err != nil {
-				errChan <- fmt.Errorf("issue %s: %w", issue.ID, err)
+				errs = append(errs, err)
 				return
 			}
-			// Match on owner and repo together: a project may span repos that
-			// share a short name under different owners.
-			configured, ok := targets.lookup(ref)
-			if !ok {
-				slog.Debug("Issue's PR is in a repo the project doesn't list", "issue", issue.ID, "repo", ref.FullName())
+			if found == nil || seen[*found] {
 				return
 			}
-			resultsChan <- issuePR{ref: configured, num: num}
+			seen[*found] = true
+			out[found.ref] = append(out[found.ref], found.num)
 		}(issue)
 	}
 
 	wg.Wait()
-	close(errChan)
-	close(resultsChan)
-
-	out := make(map[RepoRef][]int)
-	for r := range resultsChan {
-		out[r.ref] = append(out[r.ref], r.num)
-	}
-	var errs []error
-	for err := range errChan {
-		errs = append(errs, err)
-	}
 	return out, errors.Join(errs...)
+}
+
+// linkedPR looks up the PR linked from issue, as the repo it was configured
+// under. It returns nil, nil when the issue links no PR or one in a repo the
+// project doesn't list.
+func linkedPR(domain string, issue Issue, targets targetSet) (*issuePR, error) {
+	pr, err := getPRLinkForIssue(domain, issue.ID)
+	if err != nil {
+		return nil, fmt.Errorf("getting the PR linked from issue %s: %w", issue.ID, err)
+	}
+	if pr == nil || pr.URL == "" {
+		// No PR linked from this issue.
+		return nil, nil
+	}
+
+	ref, num, err := parsePRURL(pr.URL)
+	if err != nil {
+		return nil, fmt.Errorf("issue %s: %w", issue.ID, err)
+	}
+	// Match on owner and repo together: a project may span repos that
+	// share a short name under different owners.
+	configured, ok := targets.lookup(ref)
+	if !ok {
+		slog.Debug("Issue's PR is in a repo the project doesn't list", "issue", issue.ID, "repo", ref.FullName())
+		return nil, nil
+	}
+	return &issuePR{ref: configured, num: num}, nil
 }
 
 func getPRLinkForIssue(domain string, issueID string) (*JiraPullRequestIdentifier, error) {

@@ -714,12 +714,12 @@ function WorkflowCard({
                 />
             )}
 
-            {shows('JiraEpic') && (
+            {shows('JiraEpics') && (
                 <Input
-                    label="Jira epic key"
-                    value={workflow.JiraEpic ?? ''}
-                    onChange={e => onChange({ JiraEpic: e.target.value })}
-                    placeholder="BOARD-123"
+                    label="Jira epic keys (comma separated)"
+                    value={joinList(workflow.JiraEpics, ',')}
+                    onChange={e => onChange({ JiraEpics: splitList(e.target.value, ',') })}
+                    placeholder="BOARD-123,BOARD-456"
                 />
             )}
 

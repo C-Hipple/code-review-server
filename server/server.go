@@ -1393,6 +1393,7 @@ func normalizeWorkflows(wfs *[]config.RawWorkflow) *[]config.RawWorkflow {
 		wf.Owner = strings.TrimSpace(wf.Owner)
 		wf.Repo = strings.TrimSpace(wf.Repo)
 		wf.JiraEpic = strings.TrimSpace(wf.JiraEpic)
+		wf.JiraEpics = trimList(wf.JiraEpics)
 		wf.SectionTitle = strings.TrimSpace(wf.SectionTitle)
 		wf.PRState = strings.TrimSpace(wf.PRState)
 		wf.GithubUsername = strings.TrimSpace(wf.GithubUsername)

@@ -197,7 +197,7 @@ A delivery can change which sections a PR belongs in, not only what its rows say
 - **rewritten** — details included — in one it still matches,
 - **dropped** from one it no longer matches; a row no workflow claims any more is removed.
 
-What "matches" means is what the workflow's own run would decide: for a repository-list workflow, the PR's repository and state and its filters; for *Review Requested*, a review request to you or one of your teams, then its filters; for *Waiting on me*, its filters. A project-list workflow's PRs are whatever its Jira epic links, which a PR can't tell, so there a delivery keeps (and rewrites) a PR the section already lists while its filters pass, drops one they now reject, and adds none.
+What "matches" means is what the workflow's own run would decide: for a repository-list workflow, the PR's repository and state and its filters; for *Review Requested*, a review request to you or one of your teams, then its filters; for *Waiting on me*, its filters. A project-list workflow's PRs are whatever its Jira epics link, which a PR can't tell, so there a delivery keeps (and rewrites) a PR the section already lists while its filters pass, drops one they now reject, and adds none.
 
 The same check runs, with or without webhooks, when you submit a review from a client: see [`SubmitReview`](protocol.md#rpchandlersubmitreview).
 

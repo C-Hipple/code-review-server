@@ -82,7 +82,7 @@ func TestBuildProjectListWorkflowKeepsAllRepos(t *testing.T) {
 				WorkflowType: "ProjectListWorkflow",
 				Name:         "Project - Multi",
 				SectionTitle: "Multi Repo Project",
-				JiraEpic:     "BOARD-123",
+				JiraEpics:    []string{"BOARD-123", "BOARD-456"},
 				Repos:        []string{"C-Hipple/code-review-server", "C-Hipple/diff-lsp"},
 			},
 			wantRepos: []string{"C-Hipple/code-review-server", "C-Hipple/diff-lsp"},
@@ -93,7 +93,7 @@ func TestBuildProjectListWorkflowKeepsAllRepos(t *testing.T) {
 				WorkflowType: "ProjectListWorkflow",
 				Name:         "Project - Global",
 				SectionTitle: "Global Repo Project",
-				JiraEpic:     "BOARD-123",
+				JiraEpics:    []string{"BOARD-123"},
 			},
 			wantRepos: globalRepos,
 		},
@@ -103,7 +103,7 @@ func TestBuildProjectListWorkflowKeepsAllRepos(t *testing.T) {
 				WorkflowType: "ProjectListWorkflow",
 				Name:         "Project - Legacy",
 				SectionTitle: "Legacy Project",
-				JiraEpic:     "BOARD-123",
+				JiraEpics:    []string{"BOARD-123"},
 				Owner:        "C-Hipple",
 				Repo:         "diff-lsp",
 			},
@@ -125,8 +125,8 @@ func TestBuildProjectListWorkflowKeepsAllRepos(t *testing.T) {
 			if !reflect.DeepEqual(wf.Repos, tt.wantRepos) {
 				t.Errorf("Repos = %v, want %v", wf.Repos, tt.wantRepos)
 			}
-			if wf.JiraEpic != tt.raw.JiraEpic {
-				t.Errorf("JiraEpic = %q, want %q", wf.JiraEpic, tt.raw.JiraEpic)
+			if !reflect.DeepEqual(wf.JiraEpics, tt.raw.JiraEpics) {
+				t.Errorf("JiraEpics = %v, want %v", wf.JiraEpics, tt.raw.JiraEpics)
 			}
 		})
 	}
@@ -137,8 +137,8 @@ func TestBuildProjectListWorkflowKeepsAllRepos(t *testing.T) {
 // repo it spans.
 func TestProjectListWorkflowDeclaresNoRequirements(t *testing.T) {
 	wf := ProjectListWorkflow{
-		Repos:    []string{"C-Hipple/code-review-server", "C-Hipple/diff-lsp"},
-		JiraEpic: "BOARD-123",
+		Repos:     []string{"C-Hipple/code-review-server", "C-Hipple/diff-lsp"},
+		JiraEpics: []string{"BOARD-123"},
 	}
 	if reqs := wf.GetPRRequirements(); reqs != nil {
 		t.Errorf("GetPRRequirements() = %v, want nil", reqs)

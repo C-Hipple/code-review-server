@@ -131,7 +131,7 @@ func TestUpdateConfigSavesMultiRepoProjectList(t *testing.T) {
 		WorkflowType: "ProjectListWorkflow",
 		Name:         "Project - Multi",
 		SectionTitle: "Multi Repo Project",
-		JiraEpic:     "BOARD-123",
+		JiraEpics:    []string{" BOARD-123 ", "", "BOARD-456"},
 		Repos:        []string{" C-Hipple/code-review-server ", "", "C-Hipple/diff-lsp"},
 	}}
 	reply := &UpdateConfigReply{}
@@ -171,6 +171,35 @@ func TestUpdateConfigSavesMultiRepoProjectList(t *testing.T) {
 	}
 	if !reflect.DeepEqual(wf.Repos, wantRepos) {
 		t.Errorf("built workflow Repos = %v, want %v", wf.Repos, wantRepos)
+	}
+	if want := []string{"BOARD-123", "BOARD-456"}; !reflect.DeepEqual(wf.JiraEpics, want) {
+		t.Errorf("built workflow JiraEpics = %v, want blank entries dropped and the rest trimmed, %v", wf.JiraEpics, want)
+	}
+}
+
+// A workflow a client still sends with the single-epic JiraEpic is saved and
+// read back as JiraEpics, which is what GetConfig then shows.
+func TestUpdateConfigReadsLegacyJiraEpicAsJiraEpics(t *testing.T) {
+	useTempConfig(t, testConfigTOML)
+
+	h := &RPCHandler{}
+	newWorkflows := []config.RawWorkflow{{
+		WorkflowType: "ProjectListWorkflow",
+		Name:         "Project",
+		SectionTitle: "Project",
+		JiraEpic:     " BOARD-123 ",
+		Repos:        []string{"C-Hipple/code-review-server"},
+	}}
+	reply := &UpdateConfigReply{}
+	if err := h.UpdateConfig(&UpdateConfigArgs{Workflows: &newWorkflows}, reply); err != nil {
+		t.Fatalf("UpdateConfig() error = %v", err)
+	}
+	if !reply.Okay {
+		t.Fatalf("expected the legacy JiraEpic to satisfy validation, got %v", reply.Errors)
+	}
+	got := reply.Config.Workflows[0]
+	if want := []string{"BOARD-123"}; !reflect.DeepEqual(got.JiraEpics, want) || got.JiraEpic != "" {
+		t.Errorf("JiraEpics = %v, JiraEpic = %q; want %v and no JiraEpic", got.JiraEpics, got.JiraEpic, want)
 	}
 }
 

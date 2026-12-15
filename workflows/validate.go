@@ -60,8 +60,8 @@ var workflowTypes = []WorkflowTypeInfo{
 	},
 	{
 		Name:           "ProjectListWorkflow",
-		Description:    "Sync the pull requests linked to the children of a Jira epic. Repos takes a list, so one workflow can cover a project spanning several repositories. Requires JiraDomain plus the JIRA_API_TOKEN and JIRA_API_EMAIL environment variables.",
-		RequiredFields: []string{"JiraEpic"},
+		Description:    "Sync the pull requests linked to the children of one or more Jira epics. JiraEpics and Repos both take a list, so one workflow can cover a project spanning several epics and repositories. Requires JiraDomain plus the JIRA_API_TOKEN and JIRA_API_EMAIL environment variables.",
+		RequiredFields: []string{"JiraEpics"},
 		OptionalFields: []string{"Repos", "Filters", "IncludeDiff", "DesktopNotifications", "AlwaysRunPlugins", "RankPrompt", "AutoApprove", "AutoApprovePlugins", "AutoApprovePrompt", "Forge"},
 	},
 }
@@ -258,11 +258,19 @@ func validateTypeSpecific(index int, raw config.RawWorkflow, globalRepos []strin
 			})
 		}
 	case "ProjectListWorkflow":
-		if strings.TrimSpace(raw.JiraEpic) == "" {
+		if len(raw.JiraEpics) == 0 {
 			problems = append(problems, config.ValidationError{
-				Workflow: index, Field: "JiraEpic",
-				Message: "is required (the Jira epic key, e.g. BOARD-123)",
+				Workflow: index, Field: "JiraEpics",
+				Message: "is required (one or more Jira epic keys, e.g. BOARD-123)",
 			})
+		}
+		for j, epic := range raw.JiraEpics {
+			if strings.TrimSpace(epic) == "" {
+				problems = append(problems, config.ValidationError{
+					Workflow: index, Field: "JiraEpics",
+					Message: fmt.Sprintf("entry %d is empty", j),
+				})
+			}
 		}
 		if len(raw.Repos) == 0 && len(globalRepos) == 0 && (raw.Owner == "" || raw.Repo == "") {
 			problems = append(problems, config.ValidationError{

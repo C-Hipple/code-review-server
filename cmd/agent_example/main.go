@@ -30,7 +30,8 @@ const (
 	// runTimeout keeps the run inside the server's five-minute plugin
 	// timeout, with room to write the report.
 	runTimeout = 4*time.Minute + 15*time.Second
-	// decideTimeout bounds the decision after the agent is done.
+	// decideTimeout bounds the decision after the agent is done; the agent
+	// stops this much short of the run's deadline to leave it the time.
 	decideTimeout = 30 * time.Second
 
 	automaticTurns = 15
@@ -237,8 +238,16 @@ func check(ctx context.Context, model pluginkit.ChatModel, modelName string, dec
 	// main conversation with every file it read.
 	agent.Tools = append(agent.Tools, agent.DelegateTool(0))
 
+	// The decision runs after the agent, so the agent finishes in time for it.
+	agentCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok && decider != nil {
+		var cancel context.CancelFunc
+		agentCtx, cancel = context.WithDeadline(ctx, deadline.Add(-decideTimeout))
+		defer cancel()
+	}
+
 	var got answer
-	res, err := agent.Run(ctx, pluginkit.Task{
+	res, err := agent.Run(agentCtx, pluginkit.Task{
 		Prompt: in.prompt(),
 		Submit: pluginkit.SubmitJSON(submitSchema(), &got, in.accept(pluginkit.DiffHeadLines(in.diff))),
 	})

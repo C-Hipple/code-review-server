@@ -127,11 +127,20 @@ func (w *Workspace) cleanRel(p string) (string, error) {
 	}
 	rel := filepath.ToSlash(clean)
 	for _, part := range strings.Split(rel, "/") {
-		if part == ".git" {
-			return "", errors.New("the .git directory can't be read as files; use the git tools for history")
+		if isGitName(part) {
+			return "", errGitDir
 		}
 	}
 	return rel, nil
+}
+
+// errGitDir refuses a path into .git, whose config can hold credentials.
+var errGitDir = errors.New("the .git directory can't be read as files; use the git tools for history")
+
+// isGitName says a path component names .git, in any case: on a
+// case-insensitive filesystem (macOS's, Windows') .GIT is the same directory.
+func isGitName(name string) bool {
+	return strings.EqualFold(name, ".git")
 }
 
 // resolve finds a path on disk, refusing one that is, or goes through, a
@@ -151,10 +160,26 @@ func (w *Workspace) resolve(p string) (abs, rel string, err error) {
 	if !within(w.Root, real) {
 		return "", "", fmt.Errorf("%s links outside the checkout", rel)
 	}
-	if inner, err := filepath.Rel(w.Root, real); err == nil {
-		for _, part := range strings.Split(filepath.ToSlash(inner), "/") {
-			if part == ".git" {
-				return "", "", errors.New("the .git directory can't be read as files; use the git tools for history")
+	inner, err := filepath.Rel(w.Root, real)
+	if err != nil {
+		return "", "", err
+	}
+	if inner != "." {
+		// The names are checked again as they resolved, and each directory
+		// on the way is compared with Root's .git itself, which a spelling
+		// the filesystem takes for it (a Windows short name, say) or a hard
+		// link to a .git file is.
+		gitInfo, gitErr := os.Lstat(filepath.Join(w.Root, ".git"))
+		at := w.Root
+		for _, part := range strings.Split(inner, string(filepath.Separator)) {
+			if isGitName(part) {
+				return "", "", errGitDir
+			}
+			at = filepath.Join(at, part)
+			if gitErr == nil {
+				if info, err := os.Lstat(at); err == nil && os.SameFile(info, gitInfo) {
+					return "", "", errGitDir
+				}
 			}
 		}
 	}
@@ -201,7 +226,7 @@ func (w *Workspace) fileList() ([]string, error) {
 			if err != nil {
 				return nil
 			}
-			if d.IsDir() && d.Name() == ".git" {
+			if d.IsDir() && isGitName(d.Name()) {
 				return filepath.SkipDir
 			}
 			if d.IsDir() {
@@ -372,7 +397,7 @@ func (w *Workspace) listDirectoryTool() Tool {
 			fmt.Fprintf(&b, "%s:\n", rel)
 			shown := 0
 			for _, e := range entries {
-				if e.Name() == ".git" {
+				if isGitName(e.Name()) {
 					continue
 				}
 				if shown == maxListEntries {

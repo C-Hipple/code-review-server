@@ -192,6 +192,69 @@ func TestAgentSubmitsWhenTheDeadlineIsNear(t *testing.T) {
 	}
 }
 
+// TestAgentKeepsTheReserveFromASlowTool: a tool that would run past the
+// deadline less the reserve is stopped there, so the answer still has it.
+func TestAgentKeepsTheReserveFromASlowTool(t *testing.T) {
+	slow := Tool{ChatTool: ChatTool{Name: "slow"}, Run: func(ctx context.Context, _ json.RawMessage) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}}
+	conv := &scripted{turns: []ChatTurn{call("slow", `{}`), call("submit", `{}`)}}
+	submit := &Submit{ChatTool: ChatTool{Name: "submit"}, Accept: func(json.RawMessage, bool) error { return nil }}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	agent := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, Tools: []Tool{slow}, FinishReserve: 2 * time.Second}
+	if _, err := agent.Run(ctx, Task{Prompt: "go", Submit: submit}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Error("the tool ran to the deadline")
+	}
+	if got := conv.results[0][0].Content; !strings.Contains(got, "stopped to leave time for your answer") {
+		t.Errorf("tool result = %q", got)
+	}
+	if strings.Join(conv.requires, ",") != ",submit" {
+		t.Errorf("requires = %q, want the second turn to be the last", conv.requires)
+	}
+}
+
+// slowConversation's model takes until its context ends to choose a tool,
+// and answers when made to.
+type slowConversation struct{ scripted }
+
+func (s *slowConversation) Next(ctx context.Context, require string) (ChatTurn, error) {
+	if require == "" {
+		s.requires = append(s.requires, require)
+		<-ctx.Done()
+		return ChatTurn{}, ctx.Err()
+	}
+	return s.scripted.Next(ctx, require)
+}
+
+type conversationModel struct{ conv Conversation }
+
+func (m conversationModel) StartChat(string, []ChatTool) Conversation { return m.conv }
+
+// TestAgentAsksForTheAnswerWhenATurnRunsIntoTheReserve: a turn the model is
+// still on at the deadline less the reserve is asked again, as the last.
+func TestAgentAsksForTheAnswerWhenATurnRunsIntoTheReserve(t *testing.T) {
+	conv := &slowConversation{scripted{turns: []ChatTurn{call("submit", `{"ok":true}`)}}}
+	submit := &Submit{ChatTool: ChatTool{Name: "submit"}, Accept: func(json.RawMessage, bool) error { return nil }}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	agent := Agent{Model: conversationModel{conv}, FinishReserve: 2 * time.Second}
+	res, err := agent.Run(ctx, Task{Prompt: "go", Submit: submit})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Error("the turn ran to the deadline")
+	}
+	if string(res.Submitted) != `{"ok":true}` || res.Turns != 1 || strings.Join(conv.requires, ",") != ",submit" {
+		t.Errorf("result = %+v, requires = %q", res, conv.requires)
+	}
+}
+
 func TestAgentHandsToolFailuresBackToTheModel(t *testing.T) {
 	failing := Tool{ChatTool: ChatTool{Name: "fail"}, Run: func(context.Context, json.RawMessage) (string, error) {
 		return "", errors.New("no such file")

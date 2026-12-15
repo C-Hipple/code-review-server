@@ -112,6 +112,8 @@ func TestReadFile(t *testing.T) {
 		`{"path": "/etc/passwd"}`:               "outside the checkout",
 		`{"path": ".git/config"}`:               ".git directory can't be read",
 		`{"path": "lib/../.git/HEAD"}`:          ".git directory can't be read",
+		`{"path": ".GIT/config"}`:               ".git directory can't be read",
+		`{"path": "lib/../.Git/HEAD"}`:          ".git directory can't be read",
 		`{"path": "nope.go"}`:                   "nope.go does not exist",
 		`{"path": "lib"}`:                       "is a directory",
 		`{"path": "main.go", "start_line": 99}`: "past its end",
@@ -127,6 +129,45 @@ func TestReadFileAcceptsAnAbsolutePathInside(t *testing.T) {
 	out := mustRun(t, ws.FileTools(), "read_file", `{"path": "`+filepath.ToSlash(filepath.Join(ws.Root, "main.go"))+`"}`)
 	if !strings.HasPrefix(out, "main.go, lines 1-5 of 5") {
 		t.Errorf("read_file = %q", out)
+	}
+}
+
+// TestWorkspaceRefusesOtherNamesForGit covers what a case-insensitive
+// filesystem would take for .git: another spelling, and another name for the
+// same file (a hard link here, a Windows short name there).
+func TestWorkspaceRefusesOtherNamesForGit(t *testing.T) {
+	dir := t.TempDir()
+	// A worktree's .git is a file naming the real one.
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, ".git"), filepath.Join(dir, "gitlink")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".GIT"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".GIT", "config"), []byte("token = hunter2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := NewWorkspace(dir, true)
+	if err != nil {
+		t.Fatalf("NewWorkspace: %v", err)
+	}
+	tools := ws.FileTools()
+	for _, args := range []string{`{"path": "gitlink"}`, `{"path": ".GIT/config"}`, `{"path": ".git"}`} {
+		if _, err := runTool(t, tools, "read_file", args); err == nil || !strings.Contains(err.Error(), ".git directory can't be read") {
+			t.Errorf("read_file %s = %v", args, err)
+		}
+	}
+	if out := mustRun(t, tools, "list_directory", `{}`); strings.Contains(out, ".GIT") || !strings.Contains(out, "main.go") {
+		t.Errorf("list_directory should leave .GIT out:\n%s", out)
+	}
+	if out := mustRun(t, tools, "search_code", `{"pattern": "hunter2"}`); strings.Contains(out, "hunter2") {
+		t.Errorf("search_code read .GIT:\n%s", out)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const diff = `diff --git a/lib/greet.go b/lib/greet.go
@@ -27,14 +28,18 @@ const diff = `diff --git a/lib/greet.go b/lib/greet.go
 
 // conv scripts the model's side of a conversation.
 type conv struct {
-	turns   []pluginkit.ChatTurn
-	results [][]pluginkit.ToolResult
-	users   []string
+	turns     []pluginkit.ChatTurn
+	results   [][]pluginkit.ToolResult
+	users     []string
+	deadlines []time.Time
 }
 
 func (c *conv) AddUser(text string)                           { c.users = append(c.users, text) }
 func (c *conv) AddToolResults(results []pluginkit.ToolResult) { c.results = append(c.results, results) }
-func (c *conv) Next(context.Context, string) (pluginkit.ChatTurn, error) {
+func (c *conv) Next(ctx context.Context, _ string) (pluginkit.ChatTurn, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		c.deadlines = append(c.deadlines, deadline)
+	}
 	if len(c.turns) == 0 {
 		return pluginkit.ChatTurn{}, errors.New("script exhausted")
 	}
@@ -61,14 +66,18 @@ func call(name, args string) pluginkit.ChatTurn {
 
 // decider answers every question yes with probability yes.
 type decider struct {
-	yes   float64
-	asked []decisions.Request
+	yes       float64
+	asked     []decisions.Request
+	deadlines []time.Time
 }
 
 func (d *decider) Provider() string { return "gemini" }
 func (d *decider) Model() string    { return "gemini-decision-1" }
-func (d *decider) Decide(_ context.Context, req decisions.Request) (*decisions.Response, error) {
+func (d *decider) Decide(ctx context.Context, req decisions.Request) (*decisions.Response, error) {
 	d.asked = append(d.asked, req)
+	if deadline, ok := ctx.Deadline(); ok {
+		d.deadlines = append(d.deadlines, deadline)
+	}
 	answers := map[string]decisions.Answer{}
 	for key := range req.Questions {
 		answers[key] = decisions.Answer{Type: decisions.YesNo, Yes: d.yes}
@@ -138,6 +147,30 @@ func TestCheckInvestigatesSubmitsAndDecides(t *testing.T) {
 		if !strings.Contains(parsed.Body.BodyContent, want) {
 			t.Errorf("report lacks %q:\n%s", want, parsed.Body.BodyContent)
 		}
+	}
+}
+
+// TestCheckLeavesTheDecisionItsTime: the agent stops decideTimeout short of
+// the run's deadline, so a run that takes all its time still gets a verdict.
+func TestCheckLeavesTheDecisionItsTime(t *testing.T) {
+	c := &conv{turns: []pluginkit.ChatTurn{call(submitTool, `{"summary": "", "findings": []}`)}}
+	d := &decider{yes: 0.1}
+	ctx, cancel := context.WithTimeout(context.Background(), decideTimeout+time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// One turn, so it is the last, which runs to the agent's deadline.
+	response, err := check(ctx, &model{c: c}, "Gemini", d, input{diff: diff, turns: 1})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(c.deadlines) != 1 || c.deadlines[0].After(deadline.Add(-decideTimeout)) {
+		t.Errorf("the agent ran until %v; the run ends at %v", c.deadlines, deadline)
+	}
+	if len(d.deadlines) != 1 || time.Until(d.deadlines[0]) < decideTimeout-5*time.Second {
+		t.Errorf("the decision has until %v", d.deadlines)
+	}
+	if !strings.Contains(response.Body.BodyContent, "Likelihood of breaking something: 10%") {
+		t.Errorf("body = %q", response.Body.BodyContent)
 	}
 }
 

@@ -19,7 +19,8 @@ import (
 // model answers. A plugin picks the model per Agent, so one run can use a
 // cheap model for a first pass and a stronger one to check it.
 
-// Conversation is the part of a Chat an Agent drives.
+// Conversation is the part of a Chat an Agent drives. A Next that fails
+// leaves the conversation as it was, so it can be asked again.
 type Conversation interface {
 	AddUser(text string)
 	AddToolResults(results []ToolResult)
@@ -108,7 +109,9 @@ type Agent struct {
 	ToolTimeout time.Duration
 	// FinishReserve is the time a Task keeps back to answer: once the
 	// context's deadline is closer than this, the model is made to answer on
-	// the next turn. Zero means DefaultFinishReserve.
+	// the next turn. Tool calls and the turns before the last stop at the
+	// deadline less the reserve, so the answer always has it. Zero means
+	// DefaultFinishReserve.
 	FinishReserve time.Duration
 	// Log, when set, gets a line per turn and per tool call — os.Stderr,
 	// which the server logs, is the usual place. Stdout is the plugin's
@@ -194,16 +197,8 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < reserve {
 			last = true
 		}
-		require := ""
-		switch {
-		case !last:
-		case task.Submit != nil:
-			require = task.Submit.Name
-		default:
-			require = NoTool
-		}
 
-		reply, err := conv.Next(ctx, require)
+		reply, last, err := a.next(ctx, conv, task, last, reserve)
 		if err != nil {
 			return res, fmt.Errorf("turn %d: %w", turn, err)
 		}
@@ -243,7 +238,7 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 					"Error: the answer was not accepted: %v\nFix it and call %s again.", err, task.Submit.Name)})
 				continue
 			}
-			content, record := a.runTool(ctx, byName, call)
+			content, record := a.runTool(ctx, byName, call, reserve)
 			record.Turn = turn
 			res.Calls = append(res.Calls, record)
 			results = append(results, ToolResult{Call: call, Content: content})
@@ -264,8 +259,41 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 	}
 }
 
-// runTool runs one call, returning what goes back to the model.
-func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCall) (string, CallRecord) {
+// next asks the model for a turn, the last one when last is set: one that
+// must answer, by calling the submit tool, or in text. Any other turn runs
+// only until the deadline less the reserve; a model still thinking then is
+// asked again for its answer, so the last turn always has the reserve. It
+// says whether the turn was the last.
+func (a Agent) next(ctx context.Context, conv Conversation, task Task, last bool, reserve time.Duration) (ChatTurn, bool, error) {
+	if !last {
+		turnCtx, cancel := untilReserve(ctx, reserve)
+		reply, err := conv.Next(turnCtx, "")
+		cancel()
+		if err == nil || ctx.Err() != nil || turnCtx.Err() == nil {
+			return reply, false, err
+		}
+		a.logf("the deadline is near and the model hasn't answered; asking it to")
+	}
+	require := NoTool
+	if task.Submit != nil {
+		require = task.Submit.Name
+	}
+	reply, err := conv.Next(ctx, require)
+	return reply, true, err
+}
+
+// untilReserve is ctx ending reserve before its deadline, when it has one.
+func untilReserve(ctx context.Context, reserve time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(ctx, deadline.Add(-reserve))
+	}
+	return context.WithCancel(ctx)
+}
+
+// runTool runs one call, returning what goes back to the model. The call
+// stops at its timeout, or at the deadline less the reserve if that is
+// sooner.
+func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCall, reserve time.Duration) (string, CallRecord) {
 	record := CallRecord{Name: call.Name, Args: call.Args}
 	tl, ok := byName[call.Name]
 	if !ok {
@@ -275,9 +303,15 @@ func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCal
 	}
 
 	timeout := orDefault(a.ToolTimeout, DefaultToolTimeout)
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	start := time.Now()
+	stopAt := start.Add(timeout)
+	stopped := fmt.Sprintf("the call took longer than %s and was stopped", timeout)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-reserve).Before(stopAt) {
+		stopAt = deadline.Add(-reserve)
+		stopped = "the call was stopped to leave time for your answer: the run is nearly out of time"
+	}
+	callCtx, cancel := context.WithDeadline(ctx, stopAt)
+	defer cancel()
 	// The tool runs on a goroutine of its own, so one that ignores its
 	// context — blocked on a read, say — can't hold the run past its
 	// timeout: it is left behind, and its answer, if one comes, dropped.
@@ -300,7 +334,7 @@ func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCal
 	}
 	record.Duration = time.Since(start)
 	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		err = fmt.Errorf("the call took longer than %s and was stopped", timeout)
+		err = errors.New(stopped)
 	}
 	if err != nil {
 		record.Err = err.Error()

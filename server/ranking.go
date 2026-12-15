@@ -26,16 +26,24 @@ const rankingTimeout = 2 * time.Minute
 // PR itself didn't change.
 const RankingEvent = "ranking"
 
-// newRankingClient builds the decisions client a ranking asks. It is the [AI]
-// table's DefaultProvider when that provider has a decisions API, and Gemini's
-// (which needs GEMINI_API_KEY) otherwise: a command or a provider without one
-// can't rank. A variable so tests can answer for the API.
+// newRankingClient builds the decisions client a ranking asks: the
+// configured decisions API (decisionsProvider). A variable so tests can answer
+// for the API.
 var newRankingClient = func(cfg config.Config) (decisions.Client, error) {
+	return decisions.New(decisionsProvider(cfg), "")
+}
+
+// decisionsProvider is the decisions API the server is configured to ask: the
+// [AI] table's DefaultProvider when that provider has one, and Gemini's
+// (which needs GEMINI_API_KEY) otherwise — a command, or a provider without a
+// decisions driver, can't answer one. Section rankings ask it, and every
+// plugin is told it (pluginEnv), so a plugin's decisions go to the same place.
+func decisionsProvider(cfg config.Config) string {
 	provider := cfg.AIProviderFor(config.AIFeature{}).Provider
 	if !decisions.Supports(provider) {
 		provider = decisions.ProviderGemini
 	}
-	return decisions.New(provider, "")
+	return provider
 }
 
 // rankingNow is the clock the ranking's "today" comes from.

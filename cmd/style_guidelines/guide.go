@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crs/cmd/internal/pluginkit"
 	"encoding/json"
 	"errors"
@@ -303,8 +304,8 @@ func truncate(s, hint string) string {
 }
 
 // guideTools are the tools both phases get for reading the guide.
-func guideTools(g *styleGuide) []tool {
-	return []tool{
+func guideTools(g *styleGuide) []pluginkit.Tool {
+	return []pluginkit.Tool{
 		{
 			ChatTool: pluginkit.ChatTool{
 				Name:        "search_style_guide",
@@ -319,7 +320,7 @@ func guideTools(g *styleGuide) []tool {
 					Required:         []string{"pattern"},
 				},
 			},
-			run: func(args json.RawMessage) (string, error) {
+			Run: func(_ context.Context, args json.RawMessage) (string, error) {
 				var a struct {
 					Pattern string `json:"pattern"`
 					Path    string `json:"path"`
@@ -345,7 +346,7 @@ func guideTools(g *styleGuide) []tool {
 					Required:         []string{"path"},
 				},
 			},
-			run: func(args json.RawMessage) (string, error) {
+			Run: func(_ context.Context, args json.RawMessage) (string, error) {
 				var a struct {
 					Path  string `json:"path"`
 					Start int    `json:"start_line"`

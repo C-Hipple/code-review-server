@@ -1071,7 +1071,10 @@ through `req.Model` checks for that and falls back, as review-ease does.
   API (`req.Decider`) rather than a prompt whose answer is parsed. The
   `decisions` package has its own request and answer types and one driver per
   provider (Gemini's first), and imports nothing else from the module, so
-  plugins share it through `pluginkit.DecisionsFromEnv`. The decider is built
+  plugins share it through `pluginkit.DecisionsFromEnv`, which asks the
+  provider the server names in `CRS_DECISIONS_PROVIDER` (the one section
+  ranking asks: `[AI]`'s `DefaultProvider` when it has a decisions API, else
+  Gemini's). The decider is built
   from the feature's provider choice rather than a setting of its own; Gemini's
   decisions model is pinned, and a provider whose decisions models are picked by
   name will need a setting that isn't the generative `Model`.

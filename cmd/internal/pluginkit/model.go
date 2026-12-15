@@ -29,6 +29,9 @@ const (
 // Model is the LLM a plugin sends its prompt to.
 type Model struct {
 	provider string
+	// name is the model asked for: Gemini's (GeminiDefaultModel unless
+	// NewModel named another), or OpenRouter's.
+	name string
 
 	// Gemini
 	geminiEndpoint string
@@ -40,36 +43,91 @@ type Model struct {
 
 // ModelFromEnv builds the model the server asked for in ProviderEnv and
 // ModelEnv, with the provider's API key from the environment: GEMINI_API_KEY,
-// or OPENROUTER_API_KEY. Its error is a sentence to show the user.
+// or OPENROUTER_API_KEY. Gemini stays on GeminiDefaultModel, whatever ModelEnv
+// says: the variable names the OpenRouter model, and a value exported to the
+// server for OpenRouter reaches a plugin set to Gemini too. Its error is a
+// sentence to show the user.
 func ModelFromEnv() (*Model, error) {
 	switch provider := strings.TrimSpace(os.Getenv(ProviderEnv)); provider {
 	case "", ProviderGemini:
-		key := os.Getenv(geminiKeyEnv)
-		if key == "" {
-			return nil, errors.New(geminiKeyEnv + " environment variable not set")
-		}
-		return &Model{provider: ProviderGemini, geminiEndpoint: geminiEndpoint, geminiKey: key}, nil
+		return NewModel(ProviderGemini, "")
 	case ProviderOpenRouter:
-		client, err := openrouter.New(os.Getenv(ModelEnv))
-		switch {
-		case errors.Is(err, openrouter.ErrNoModel):
+		m, err := NewModel(ProviderOpenRouter, os.Getenv(ModelEnv))
+		if errors.Is(err, openrouter.ErrNoModel) {
 			return nil, fmt.Errorf("%s not set: the openrouter provider needs a model, e.g. anthropic/claude-sonnet-4.5", ModelEnv)
-		case errors.Is(err, openrouter.ErrNoAPIKey):
-			return nil, errors.New(openrouter.APIKeyEnv + " environment variable not set")
-		case err != nil:
-			return nil, err
 		}
-		return &Model{provider: ProviderOpenRouter, openrouter: client}, nil
+		return m, err
 	default:
 		return nil, fmt.Errorf("unknown %s %q (expected %q or %q)", ProviderEnv, provider, ProviderGemini, ProviderOpenRouter)
 	}
 }
 
-// String names the model for messages, e.g. "Gemini" or
-// "OpenRouter (anthropic/claude-sonnet-4.5)".
+// NewModel builds a model a plugin picks for itself, rather than the one the
+// server named (ModelFromEnv): a cheap, fast model for a first pass and a
+// stronger one for the hard part, say. provider is ProviderGemini, where an
+// empty model means GeminiDefaultModel and any other Gemini model ID (e.g.
+// "gemini-2.5-pro") may be named, or ProviderOpenRouter, which has no default
+// and takes a model as OpenRouter names it (e.g.
+// "anthropic/claude-sonnet-4.5"). The API key comes from the environment. Its
+// error is a sentence to show the user.
+func NewModel(provider, model string) (*Model, error) {
+	model = strings.TrimSpace(model)
+	switch provider {
+	case ProviderGemini:
+		key := os.Getenv(geminiKeyEnv)
+		if key == "" {
+			return nil, errors.New(geminiKeyEnv + " environment variable not set")
+		}
+		model = strings.TrimPrefix(model, "models/")
+		if model == "" {
+			model = GeminiDefaultModel
+		}
+		if !validGeminiModel(model) {
+			return nil, fmt.Errorf("%q is not a Gemini model ID, e.g. %s", model, GeminiDefaultModel)
+		}
+		return &Model{provider: ProviderGemini, name: model, geminiEndpoint: geminiEndpointFor(model), geminiKey: key}, nil
+	case ProviderOpenRouter:
+		client, err := openrouter.New(model)
+		switch {
+		case errors.Is(err, openrouter.ErrNoModel):
+			return nil, fmt.Errorf("the openrouter provider needs a model, e.g. anthropic/claude-sonnet-4.5: %w", err)
+		case errors.Is(err, openrouter.ErrNoAPIKey):
+			return nil, errors.New(openrouter.APIKeyEnv + " environment variable not set")
+		case err != nil:
+			return nil, err
+		}
+		return &Model{provider: ProviderOpenRouter, name: client.Model, openrouter: client}, nil
+	default:
+		return nil, fmt.Errorf("unknown provider %q (expected %q or %q)", provider, ProviderGemini, ProviderOpenRouter)
+	}
+}
+
+// validGeminiModel reports whether name can go in a Gemini endpoint's path.
+func validGeminiModel(name string) bool {
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '_') {
+			return false
+		}
+	}
+	return name != ""
+}
+
+// Provider is the backend the model is called through: ProviderGemini or
+// ProviderOpenRouter.
+func (m *Model) Provider() string { return m.provider }
+
+// Name is the model asked for, e.g. "gemini-flash-latest" or
+// "anthropic/claude-sonnet-4.5".
+func (m *Model) Name() string { return m.name }
+
+// String names the model for messages, e.g. "Gemini",
+// "Gemini (gemini-2.5-pro)" or "OpenRouter (anthropic/claude-sonnet-4.5)".
 func (m *Model) String() string {
 	if m.provider == ProviderOpenRouter {
 		return "OpenRouter (" + m.openrouter.Model + ")"
+	}
+	if m.name != "" && m.name != GeminiDefaultModel {
+		return "Gemini (" + m.name + ")"
 	}
 	return "Gemini"
 }

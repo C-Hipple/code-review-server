@@ -18,6 +18,10 @@ func TestBackendNamesMatchTheServer(t *testing.T) {
 		t.Errorf("environment variables differ: %s/%s here, %s/%s in config",
 			ProviderEnv, ModelEnv, config.PluginProviderEnv, config.PluginModelEnv)
 	}
+	if DecisionsProviderEnv != config.PluginDecisionsProviderEnv || DecisionsModelEnv != config.PluginDecisionsModelEnv {
+		t.Errorf("decisions environment variables differ: %s/%s here, %s/%s in config",
+			DecisionsProviderEnv, DecisionsModelEnv, config.PluginDecisionsProviderEnv, config.PluginDecisionsModelEnv)
+	}
 	if ProviderGemini != config.PluginProviderGemini || ProviderOpenRouter != config.PluginProviderOpenRouter {
 		t.Error("provider names differ from config's")
 	}
@@ -58,6 +62,56 @@ func TestModelFromEnv(t *testing.T) {
 				t.Errorf("model = %q, want %q", m.String(), tt.wantModel)
 			}
 		})
+	}
+}
+
+func TestNewModelPicksTheModel(t *testing.T) {
+	t.Setenv(geminiKeyEnv, "k")
+	t.Setenv(openrouter.APIKeyEnv, "k")
+	tests := []struct {
+		provider, model    string
+		wantName, wantDesc string
+		wantEndpoint       string
+		wantErr            string
+	}{
+		{"gemini", "", GeminiDefaultModel, "Gemini", geminiEndpoint, ""},
+		{"gemini", "gemini-2.5-pro", "gemini-2.5-pro", "Gemini (gemini-2.5-pro)", geminiModelsURL + "gemini-2.5-pro:generateContent", ""},
+		{"gemini", "models/gemini-2.5-flash", "gemini-2.5-flash", "Gemini (gemini-2.5-flash)", geminiModelsURL + "gemini-2.5-flash:generateContent", ""},
+		{"gemini", "../evil:x", "", "", "", "is not a Gemini model ID"},
+		{"openrouter", " openai/gpt-5 ", "openai/gpt-5", "OpenRouter (openai/gpt-5)", "", ""},
+		{"openrouter", "", "", "", "", "needs a model"},
+		{"command", "x", "", "", "", `unknown provider "command"`},
+	}
+	for _, tt := range tests {
+		m, err := NewModel(tt.provider, tt.model)
+		if tt.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("NewModel(%q, %q) = %v, want %q", tt.provider, tt.model, err, tt.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("NewModel(%q, %q): %v", tt.provider, tt.model, err)
+			continue
+		}
+		if m.Provider() != tt.provider || m.Name() != tt.wantName || m.String() != tt.wantDesc || m.geminiEndpoint != tt.wantEndpoint {
+			t.Errorf("NewModel(%q, %q) = %s %s %q %s", tt.provider, tt.model, m.Provider(), m.Name(), m.String(), m.geminiEndpoint)
+		}
+	}
+	t.Setenv(geminiKeyEnv, "")
+	if _, err := NewModel("gemini", "gemini-2.5-pro"); err == nil || err.Error() != "GEMINI_API_KEY environment variable not set" {
+		t.Errorf("without a key: %v", err)
+	}
+}
+
+func TestModelFromEnvKeepsGeminiOnItsDefault(t *testing.T) {
+	// A model exported for OpenRouter reaches a plugin set to Gemini too.
+	t.Setenv(ProviderEnv, "gemini")
+	t.Setenv(ModelEnv, "google/gemini-2.5-flash")
+	t.Setenv(geminiKeyEnv, "k")
+	m, err := ModelFromEnv()
+	if err != nil || m.Name() != GeminiDefaultModel {
+		t.Errorf("ModelFromEnv = %v, %v", m, err)
 	}
 }
 

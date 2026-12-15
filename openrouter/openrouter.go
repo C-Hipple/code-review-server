@@ -241,9 +241,15 @@ type ChatReply struct {
 	ToolCalls []ToolCall
 }
 
+// NoTool, passed to Chat as require, has the model answer in text this turn,
+// calling none of the tools. It can't be a tool's name: function names are
+// letters, digits, underscores and dashes.
+const NoTool = "<none>"
+
 // Chat sends a conversation with the tools the model may call and returns its
 // next turn: text, tool calls, or both. A non-empty require names the tool the
-// model must call this turn; empty leaves the choice to the model.
+// model must call this turn, or is NoTool to have it call none; empty leaves
+// the choice to the model.
 func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool, require string) (ChatReply, error) {
 	body := chatRequest{Model: c.Model}
 	for _, m := range messages {
@@ -252,7 +258,11 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool, req
 	for _, t := range tools {
 		body.Tools = append(body.Tools, toolSpec{Type: "function", Function: toolFunction(t)})
 	}
-	if require != "" {
+	switch require {
+	case "":
+	case NoTool:
+		body.ToolChoice = "none"
+	default:
 		body.ToolChoice = map[string]any{"type": "function", "function": map[string]string{"name": require}}
 	}
 	reply, raw, finishReason, err := c.send(ctx, body)

@@ -100,9 +100,13 @@ func (c *Chat) AddToolResults(results []ToolResult) {
 	c.geminiContents = append(c.geminiContents, mustJSON(content))
 }
 
+// NoTool, passed to Next as require, has the model answer in text, calling
+// none of the tools: the last turn of a loop that wants a written answer.
+const NoTool = openrouter.NoTool
+
 // Next asks the model for its next turn and appends it to the conversation. A
-// non-empty require names the tool the model must call; empty leaves it free
-// to call any tool, or none.
+// non-empty require names the tool the model must call, or is NoTool to have
+// it call none; empty leaves it free to call any tool, or none.
 func (c *Chat) Next(ctx context.Context, require string) (ChatTurn, error) {
 	if c.model.provider == ProviderOpenRouter {
 		return c.nextOpenRouter(ctx, require)
@@ -213,7 +217,12 @@ func (c *Chat) nextGemini(ctx context.Context, require string) (ChatTurn, error)
 			FunctionDeclarations []geminiFunctionDeclaration `json:"functionDeclarations"`
 		}{decls})
 	}
-	if require != "" {
+	switch require {
+	case "":
+	case NoTool:
+		body.ToolConfig = &geminiToolConfig{}
+		body.ToolConfig.FunctionCallingConfig.Mode = "NONE"
+	default:
 		body.ToolConfig = &geminiToolConfig{}
 		body.ToolConfig.FunctionCallingConfig.Mode = "ANY"
 		body.ToolConfig.FunctionCallingConfig.AllowedFunctionNames = []string{require}

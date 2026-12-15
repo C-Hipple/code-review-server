@@ -1,0 +1,637 @@
+package pluginkit
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Workspace is the checkout an agent's file and git tools read: the PR's
+// worktree, or the repository's local clone. Every path a tool takes is
+// relative to Root and stays inside it — a symlink out of it, as a PR could
+// add, is refused — and the .git directory is never read as files (its config
+// can hold credentials): history goes through the git tools. Nothing here
+// writes.
+type Workspace struct {
+	// Root is the checkout's directory, absolute with symlinks resolved.
+	Root string
+	// AtHead says Root is checked out at the PR's head (its worktree). When
+	// false it is a clone at whatever commit it was left on, and the PR's
+	// own changes are only in its diff.
+	AtHead bool
+
+	git       bool // Root is in a git work tree
+	filesOnce sync.Once
+	files     []string
+	filesErr  error
+}
+
+// Bounds on what the file tools read and return.
+const (
+	maxReadLines      = 400
+	maxListEntries    = 500
+	maxFindResults    = 200
+	defaultGrepHits   = 50
+	maxGrepHits       = 200
+	maxGrepFileBytes  = 2 << 20
+	maxLineChars      = 300
+	maxWorkspaceFiles = 200000
+	binarySniffBytes  = 8000
+)
+
+// NewWorkspace opens the checkout at root. atHead says it holds the PR's head.
+func NewWorkspace(root string, atHead bool) (*Workspace, error) {
+	if strings.TrimSpace(root) == "" {
+		return nil, errors.New("no checkout directory")
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return nil, fmt.Errorf("the checkout %s can't be opened: %w", root, err)
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("the checkout %s is not a directory", root)
+	}
+	w := &Workspace{Root: real, AtHead: atHead}
+	out, err := exec.Command("git", "-C", real, "rev-parse", "--is-inside-work-tree").Output()
+	w.git = err == nil && strings.TrimSpace(string(out)) == "true"
+	return w, nil
+}
+
+// WorkspaceFor opens the checkout the server named in the PR's metadata
+// (--headers): its worktree, at the PR's head, else the repository's local
+// clone. It fails when the metadata names neither, or neither exists — the
+// server only creates worktrees for some workflows, and only knows a clone
+// the config points it at — so a plugin should carry on without the file
+// tools then (the diff tools need only the diff).
+func WorkspaceFor(md PRMetadata) (*Workspace, error) {
+	if md.WorktreePath != "" {
+		if w, err := NewWorkspace(md.WorktreePath, true); err == nil {
+			return w, nil
+		}
+	}
+	if md.RepoPath != "" {
+		return NewWorkspace(md.RepoPath, false)
+	}
+	return nil, errors.New("the PR has no worktree or local clone (pass --headers, and check the repository is cloned locally)")
+}
+
+// Describe says, for a prompt, what the workspace holds.
+func (w *Workspace) Describe() string {
+	if w.AtHead {
+		return "The repository is checked out at the PR's head: the files tools read include the PR's changes."
+	}
+	return "The tools read a local clone of the repository, which may not be at the PR's head: " +
+		"the PR's own changes are in its diff, and the files may predate them."
+}
+
+// cleanRel turns a path the model wrote into a clean slash-separated path
+// relative to Root ("." for Root itself), refusing one that leaves it or
+// names the .git directory. It doesn't touch the disk.
+func (w *Workspace) cleanRel(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" || p == "/" {
+		return ".", nil
+	}
+	native := filepath.FromSlash(p)
+	if filepath.IsAbs(native) {
+		rel, err := filepath.Rel(w.Root, filepath.Clean(native))
+		if err != nil {
+			return "", fmt.Errorf("%s is outside the checkout", p)
+		}
+		native = rel
+	}
+	clean := filepath.Clean(native)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
+		return "", fmt.Errorf("%s is outside the checkout", p)
+	}
+	rel := filepath.ToSlash(clean)
+	for _, part := range strings.Split(rel, "/") {
+		if part == ".git" {
+			return "", errors.New("the .git directory can't be read as files; use the git tools for history")
+		}
+	}
+	return rel, nil
+}
+
+// resolve finds a path on disk, refusing one that is, or goes through, a
+// symlink out of Root.
+func (w *Workspace) resolve(p string) (abs, rel string, err error) {
+	rel, err = w.cleanRel(p)
+	if err != nil {
+		return "", "", err
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(w.Root, filepath.FromSlash(rel)))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", "", fmt.Errorf("%s does not exist", rel)
+		}
+		return "", "", err
+	}
+	if !within(w.Root, real) {
+		return "", "", fmt.Errorf("%s links outside the checkout", rel)
+	}
+	if inner, err := filepath.Rel(w.Root, real); err == nil {
+		for _, part := range strings.Split(filepath.ToSlash(inner), "/") {
+			if part == ".git" {
+				return "", "", errors.New("the .git directory can't be read as files; use the git tools for history")
+			}
+		}
+	}
+	return real, rel, nil
+}
+
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// fileList is every file in the checkout, slash-separated and sorted: the
+// ones git doesn't ignore when Root is a git work tree (so build output and
+// dependencies stay out of a search), else everything but .git. Read once.
+func (w *Workspace) fileList(ctx context.Context) ([]string, error) {
+	w.filesOnce.Do(func() {
+		if w.git {
+			cmd := exec.CommandContext(ctx, "git", "-C", w.Root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+			cmd.Env = gitEnv()
+			if out, err := cmd.Output(); err == nil {
+				seen := map[string]bool{}
+				for _, name := range strings.Split(string(out), "\x00") {
+					if name != "" && !seen[name] {
+						seen[name] = true
+						w.files = append(w.files, name)
+					}
+				}
+				sort.Strings(w.files)
+				if len(w.files) > maxWorkspaceFiles {
+					w.files = w.files[:maxWorkspaceFiles]
+				}
+				return
+			}
+		}
+		w.filesErr = filepath.WalkDir(w.Root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() && d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if len(w.files) >= maxWorkspaceFiles {
+				return filepath.SkipAll
+			}
+			if rel, err := filepath.Rel(w.Root, p); err == nil {
+				w.files = append(w.files, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		sort.Strings(w.files)
+	})
+	return w.files, w.filesErr
+}
+
+// under reports whether a slash path is dir or inside it.
+func under(dir, p string) bool {
+	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// isBinary sniffs content for a NUL byte, as git does.
+func isBinary(content []byte) bool {
+	if len(content) > binarySniffBytes {
+		content = content[:binarySniffBytes]
+	}
+	return bytes.IndexByte(content, 0) >= 0
+}
+
+func clipLine(s string) string {
+	return cutLine(s, maxLineChars)
+}
+
+// numberLines renders lines start..end (1-based, inclusive) of text the way
+// read_file shows them, saying where to read on when it stops early.
+func numberLines(name, text string, start, end int) (string, error) {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if text == "" {
+		return fmt.Sprintf("(%s is empty)", name), nil
+	}
+	if start < 1 {
+		start = 1
+	}
+	if start > len(lines) {
+		return "", fmt.Errorf("%s has %d lines; start_line %d is past its end", name, len(lines), start)
+	}
+	if end < start || end > len(lines) {
+		end = len(lines)
+	}
+	stopped := false
+	if end-start+1 > maxReadLines {
+		end, stopped = start+maxReadLines-1, true
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s, lines %d-%d of %d:\n", name, start, end, len(lines))
+	for i := start; i <= end; i++ {
+		fmt.Fprintf(&b, "%6d| %s\n", i, cutLine(lines[i-1], 2000))
+	}
+	if stopped {
+		fmt.Fprintf(&b, "... (%d more lines; read on with start_line %d)\n", len(lines)-end, end+1)
+	}
+	return b.String(), nil
+}
+
+// decodeArgs reads a tool's arguments object into v.
+func decodeArgs(args json.RawMessage, v any) error {
+	if len(args) == 0 {
+		args = json.RawMessage("{}")
+	}
+	if err := json.Unmarshal(args, v); err != nil {
+		return fmt.Errorf("arguments are not the object expected: %v", err)
+	}
+	return nil
+}
+
+// FileTools are the tools that read the checkout: read_file,
+// list_directory, find_files and search_code.
+func (w *Workspace) FileTools() []Tool {
+	return []Tool{w.readFileTool(), w.listDirectoryTool(), w.findFilesTool(), w.searchCodeTool()}
+}
+
+func (w *Workspace) readFileTool() Tool {
+	return Tool{
+		ChatTool: ChatTool{
+			Name: "read_file",
+			Description: fmt.Sprintf("Read a file of the checkout, with line numbers. Reads at most %d lines a call; "+
+				"give start_line and end_line to read a part, or to read on.", maxReadLines),
+			Parameters: &Schema{
+				Type: "OBJECT",
+				Properties: map[string]*Schema{
+					"path":       {Type: "STRING", Description: "Path relative to the repository root."},
+					"start_line": {Type: "INTEGER", Description: "First line to read (1-based); omit for the start."},
+					"end_line":   {Type: "INTEGER", Description: "Last line to read; omit to read on as far as allowed."},
+				},
+				PropertyOrdering: []string{"path", "start_line", "end_line"},
+				Required:         []string{"path"},
+			},
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+			var in struct {
+				Path  string `json:"path"`
+				Start int    `json:"start_line"`
+				End   int    `json:"end_line"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return "", err
+			}
+			abs, rel, err := w.resolve(in.Path)
+			if err != nil {
+				return "", err
+			}
+			info, err := os.Stat(abs)
+			if err != nil {
+				return "", err
+			}
+			if info.IsDir() {
+				return "", fmt.Errorf("%s is a directory; use list_directory", rel)
+			}
+			if info.Size() > 16<<20 {
+				return "", fmt.Errorf("%s is %d bytes, too large to read", rel, info.Size())
+			}
+			content, err := os.ReadFile(abs)
+			if err != nil {
+				return "", err
+			}
+			if isBinary(content) {
+				return fmt.Sprintf("%s is a binary file (%d bytes).", rel, len(content)), nil
+			}
+			return numberLines(rel, string(content), in.Start, in.End)
+		},
+	}
+}
+
+func (w *Workspace) listDirectoryTool() Tool {
+	return Tool{
+		ChatTool: ChatTool{
+			Name:        "list_directory",
+			Description: "List a directory of the checkout: subdirectories end in /, files show their size.",
+			Parameters: &Schema{
+				Type: "OBJECT",
+				Properties: map[string]*Schema{
+					"path": {Type: "STRING", Description: "Directory relative to the repository root; omit for the root."},
+				},
+			},
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+			var in struct {
+				Path string `json:"path"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return "", err
+			}
+			abs, rel, err := w.resolve(in.Path)
+			if err != nil {
+				return "", err
+			}
+			entries, err := os.ReadDir(abs)
+			if err != nil {
+				return "", err
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "%s:\n", rel)
+			shown := 0
+			for _, e := range entries {
+				if e.Name() == ".git" {
+					continue
+				}
+				if shown == maxListEntries {
+					fmt.Fprintf(&b, "... and more; list a subdirectory, or use find_files\n")
+					break
+				}
+				shown++
+				switch info, err := e.Info(); {
+				case e.IsDir():
+					fmt.Fprintf(&b, "  %s/\n", e.Name())
+				case err == nil && info.Mode()&fs.ModeSymlink != 0:
+					fmt.Fprintf(&b, "  %s (symlink)\n", e.Name())
+				case err == nil:
+					fmt.Fprintf(&b, "  %s (%s)\n", e.Name(), byteSize(info.Size()))
+				default:
+					fmt.Fprintf(&b, "  %s\n", e.Name())
+				}
+			}
+			if shown == 0 {
+				b.WriteString("  (empty)\n")
+			}
+			return b.String(), nil
+		},
+	}
+}
+
+func byteSize(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
+}
+
+// matchGlob matches a slash path against a glob in which ** stands for any
+// number of directories. A pattern without a slash matches a file's name in
+// any directory, as "*.go" is usually meant.
+func matchGlob(pattern, name string) bool {
+	pattern = strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+	if !strings.Contains(pattern, "/") {
+		ok, _ := path.Match(pattern, path.Base(name))
+		return ok
+	}
+	return matchParts(strings.Split(pattern, "/"), strings.Split(name, "/"))
+}
+
+func matchParts(pattern, name []string) bool {
+	for len(pattern) > 0 {
+		if pattern[0] == "**" {
+			for i := 0; i <= len(name); i++ {
+				if matchParts(pattern[1:], name[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(name) == 0 {
+			return false
+		}
+		if ok, _ := path.Match(pattern[0], name[0]); !ok {
+			return false
+		}
+		pattern, name = pattern[1:], name[1:]
+	}
+	return len(name) == 0
+}
+
+func (w *Workspace) findFilesTool() Tool {
+	return Tool{
+		ChatTool: ChatTool{
+			Name: "find_files",
+			Description: "Find files of the checkout whose path matches a glob: * and ? within a name, ** across directories " +
+				"(\"server/**/*_test.go\"). A pattern without a / matches the file name in any directory (\"*.go\"). " +
+				"Files git ignores are left out.",
+			Parameters: &Schema{
+				Type: "OBJECT",
+				Properties: map[string]*Schema{
+					"pattern": {Type: "STRING", Description: "The glob."},
+					"path":    {Type: "STRING", Description: "Directory to search under; omit for the whole checkout."},
+				},
+				PropertyOrdering: []string{"pattern", "path"},
+				Required:         []string{"pattern"},
+			},
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+			var in struct {
+				Pattern string `json:"pattern"`
+				Path    string `json:"path"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(in.Pattern) == "" {
+				return "", errors.New("pattern is empty")
+			}
+			if _, err := path.Match(in.Pattern, ""); err != nil {
+				return "", fmt.Errorf("bad pattern: %v", err)
+			}
+			dir, err := w.cleanRel(in.Path)
+			if err != nil {
+				return "", err
+			}
+			files, err := w.fileList(ctx)
+			if err != nil {
+				return "", err
+			}
+			var matches []string
+			total := 0
+			for _, f := range files {
+				if !under(dir, f) {
+					continue
+				}
+				name := f
+				if dir != "." {
+					name = strings.TrimPrefix(f, dir+"/")
+				}
+				if matchGlob(in.Pattern, name) || matchGlob(in.Pattern, f) {
+					total++
+					if len(matches) < maxFindResults {
+						matches = append(matches, f)
+					}
+				}
+			}
+			if total == 0 {
+				return "No files match.", nil
+			}
+			out := strings.Join(matches, "\n") + "\n"
+			if total > len(matches) {
+				out += fmt.Sprintf("... %d files match; showing the first %d. Narrow the pattern or the path.\n", total, len(matches))
+			}
+			return out, nil
+		},
+	}
+}
+
+func (w *Workspace) searchCodeTool() Tool {
+	return Tool{
+		ChatTool: ChatTool{
+			Name: "search_code",
+			Description: "Search the checkout's files for lines matching a regular expression (RE2 syntax, as Go's regexp " +
+				"takes), like grep. Returns path:line: text for each match, with context lines as path-line- text. " +
+				"Files git ignores, binary files and files over 2 MB are skipped.",
+			Parameters: &Schema{
+				Type: "OBJECT",
+				Properties: map[string]*Schema{
+					"pattern":       {Type: "STRING", Description: "The regular expression, e.g. \"func \\\\w+Handler\" or \"TODO|FIXME\"."},
+					"path":          {Type: "STRING", Description: "File or directory to search; omit for the whole checkout."},
+					"glob":          {Type: "STRING", Description: "Only search files matching this glob, e.g. \"*.go\" or \"web/**/*.tsx\"."},
+					"ignore_case":   {Type: "BOOLEAN", Description: "Match case-insensitively."},
+					"context_lines": {Type: "INTEGER", Description: "Lines of context to show around each match, 0-5."},
+					"max_results":   {Type: "INTEGER", Description: fmt.Sprintf("Most matches to return (default %d, at most %d).", defaultGrepHits, maxGrepHits)},
+				},
+				PropertyOrdering: []string{"pattern", "path", "glob", "ignore_case", "context_lines", "max_results"},
+				Required:         []string{"pattern"},
+			},
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+			var in struct {
+				Pattern    string `json:"pattern"`
+				Path       string `json:"path"`
+				Glob       string `json:"glob"`
+				IgnoreCase bool   `json:"ignore_case"`
+				Context    int    `json:"context_lines"`
+				Max        int    `json:"max_results"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return "", err
+			}
+			if in.Pattern == "" {
+				return "", errors.New("pattern is empty")
+			}
+			expr := in.Pattern
+			if in.IgnoreCase {
+				expr = "(?i)" + expr
+			}
+			re, err := regexp.Compile(expr)
+			if err != nil {
+				return "", fmt.Errorf("bad pattern: %v", err)
+			}
+			in.Context = min(max(in.Context, 0), 5)
+			if in.Max <= 0 {
+				in.Max = defaultGrepHits
+			}
+			in.Max = min(in.Max, maxGrepHits)
+			scope, err := w.cleanRel(in.Path)
+			if err != nil {
+				return "", err
+			}
+			files, err := w.fileList(ctx)
+			if err != nil {
+				return "", err
+			}
+			return w.grep(ctx, re, scope, in.Glob, in.Context, in.Max, files)
+		},
+	}
+}
+
+func (w *Workspace) grep(ctx context.Context, re *regexp.Regexp, scope, glob string, context, limit int, files []string) (string, error) {
+	var b strings.Builder
+	hits, filesHit, more := 0, 0, false
+	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if !under(scope, f) || (glob != "" && !matchGlob(glob, f)) {
+			continue
+		}
+		abs := filepath.Join(w.Root, filepath.FromSlash(f))
+		info, err := os.Lstat(abs)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxGrepFileBytes {
+			continue
+		}
+		content, err := os.ReadFile(abs)
+		if err != nil || isBinary(content) {
+			continue
+		}
+		var lines []string
+		scanner := bufio.NewScanner(bytes.NewReader(content))
+		scanner.Buffer(make([]byte, 64*1024), maxGrepFileBytes)
+		for scanner.Scan() {
+			lines = append(lines, scanner.Text())
+		}
+		lastShown := -1
+		matched := false
+		for i, line := range lines {
+			if !re.MatchString(line) {
+				continue
+			}
+			if hits == limit {
+				more = true
+				break
+			}
+			hits++
+			if !matched {
+				matched = true
+				filesHit++
+			}
+			from := max(i-context, lastShown+1)
+			if context > 0 && lastShown >= 0 && from > lastShown+1 {
+				b.WriteString("--\n")
+			}
+			for j := from; j < i; j++ {
+				fmt.Fprintf(&b, "%s-%d- %s\n", f, j+1, clipLine(lines[j]))
+			}
+			fmt.Fprintf(&b, "%s:%d: %s\n", f, i+1, clipLine(line))
+			lastShown = i
+			for j := i + 1; j <= min(i+context, len(lines)-1); j++ {
+				if re.MatchString(lines[j]) {
+					break
+				}
+				fmt.Fprintf(&b, "%s-%d- %s\n", f, j+1, clipLine(lines[j]))
+				lastShown = j
+			}
+		}
+		if more {
+			break
+		}
+	}
+	if hits == 0 {
+		return "No matches.", nil
+	}
+	if more {
+		fmt.Fprintf(&b, "... stopped at %d matches; narrow the pattern, path or glob to see the rest.\n", hits)
+	} else {
+		matches := "matches"
+		if hits == 1 {
+			matches = "match"
+		}
+		fmt.Fprintf(&b, "(%d %s in %s)\n", hits, matches, plural(filesHit, "file"))
+	}
+	return b.String(), nil
+}

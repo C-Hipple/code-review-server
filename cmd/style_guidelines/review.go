@@ -364,9 +364,14 @@ func acceptVerdicts(candidates int, out *verdictsAnswer) func(json.RawMessage, b
 	}
 }
 
-// newChat starts a conversation for one phase; tests replace it.
-var newChat = func(model *pluginkit.Model, system string, tools []pluginkit.ChatTool) conversation {
-	return model.NewChat(system, tools)
+// agentStats describes a finished phase, for the report's footer.
+type agentStats struct {
+	Turns     int
+	ToolCalls int
+}
+
+func statsOf(res pluginkit.Result) agentStats {
+	return agentStats{Turns: res.Turns, ToolCalls: len(res.Calls)}
 }
 
 // reviewResult is what the two phases found.
@@ -381,32 +386,27 @@ type reviewResult struct {
 	validate      agentStats
 }
 
-// findViolations runs the first phase.
-func findViolations(ctx context.Context, model *pluginkit.Model, in reviewInput) (findingsAnswer, agentStats, error) {
+// findViolations runs the first phase: an agent with the guide tools whose
+// answer is a submit_findings call.
+func findViolations(ctx context.Context, model pluginkit.ChatModel, in reviewInput) (findingsAnswer, agentStats, error) {
 	var answer findingsAnswer
-	task := agentTask{
-		prompt:   in.findPrompt(),
-		tools:    guideTools(in.guide),
-		submit:   findingsTool(),
-		accept:   in.acceptFindings(&answer),
-		maxTurns: findTurns,
-	}
-	stats, err := runAgent(ctx, newChat(model, findSystem, task.chatTools()), task)
-	return answer, stats, err
+	agent := pluginkit.Agent{Model: model, System: findSystem, Tools: guideTools(in.guide), MaxTurns: findTurns}
+	res, err := agent.Run(ctx, pluginkit.Task{
+		Prompt: in.findPrompt(),
+		Submit: &pluginkit.Submit{ChatTool: findingsTool(), Accept: in.acceptFindings(&answer)},
+	})
+	return answer, statsOf(res), err
 }
 
-// validateFindings runs the second phase.
-func validateFindings(ctx context.Context, model *pluginkit.Model, in reviewInput, candidates []finding) (verdictsAnswer, agentStats, error) {
+// validateFindings runs the second phase, in a fresh conversation.
+func validateFindings(ctx context.Context, model pluginkit.ChatModel, in reviewInput, candidates []finding) (verdictsAnswer, agentStats, error) {
 	var answer verdictsAnswer
-	task := agentTask{
-		prompt:   in.validatePrompt(candidates),
-		tools:    guideTools(in.guide),
-		submit:   verdictsTool(),
-		accept:   acceptVerdicts(len(candidates), &answer),
-		maxTurns: validateTurns,
-	}
-	stats, err := runAgent(ctx, newChat(model, validateSystem, task.chatTools()), task)
-	return answer, stats, err
+	agent := pluginkit.Agent{Model: model, System: validateSystem, Tools: guideTools(in.guide), MaxTurns: validateTurns}
+	res, err := agent.Run(ctx, pluginkit.Task{
+		Prompt: in.validatePrompt(candidates),
+		Submit: &pluginkit.Submit{ChatTool: verdictsTool(), Accept: acceptVerdicts(len(candidates), &answer)},
+	})
+	return answer, statsOf(res), err
 }
 
 // confirmed pairs a candidate with the verdict that confirmed it.

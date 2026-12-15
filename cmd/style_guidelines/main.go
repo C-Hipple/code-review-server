@@ -82,9 +82,10 @@ func main() {
 	}
 }
 
-// review runs both phases. The first one failing fails the run; the second
-// one failing leaves the candidates unconfirmed, which the report says.
-func review(ctx context.Context, model *pluginkit.Model, in reviewInput) (reviewResult, error) {
+// review runs both phases on the agent harness (pluginkit.Agent). The first
+// one failing fails the run; the second one failing leaves the candidates
+// unconfirmed, which the report says.
+func review(ctx context.Context, model pluginkit.ChatModel, in reviewInput) (reviewResult, error) {
 	var result reviewResult
 
 	findCtx, cancel := context.WithTimeout(ctx, findTimeout)

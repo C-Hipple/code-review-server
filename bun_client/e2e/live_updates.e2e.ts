@@ -170,4 +170,17 @@ test.describe('live updates', () => {
         // The highlight is a moment's.
         await expect(row).not.toHaveClass(/crs-row-updated/);
     });
+
+    test('the list drops a PR a workflow cycle took off it', async ({ page, backend }) => {
+        await page.goto('/');
+        await expect(page.getByText('Add greeting helper')).toBeVisible();
+        await connected(page);
+
+        await backend.dropPR(PR42);
+
+        await expect(toast(page)).toHaveText('Gone: widgets#42: Add greeting helper');
+        await expect(page.getByText('Add greeting helper')).toHaveCount(0);
+        await expect(page.getByText('Loading reviews…')).toHaveCount(0);
+        expect(await backend.calls('GetAllReviews')).toHaveLength(2);
+    });
 });

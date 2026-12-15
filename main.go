@@ -117,6 +117,9 @@ func main() {
 		// Tell a subscribed client — the web client's bridge — about each PR
 		// a webhook delivery changes, so a page showing it can refresh.
 		workflows.SetPRChangedHook(server.NotifyPRChanged)
+		// Rank as above, then tell a subscribed client when the cycle changed
+		// the review list (Server.ReviewsChanged).
+		workflows.SetCycleEndHook(server.CycleEnded)
 
 		go func() {
 			slog.Info("Starting pprof server", "addr", "localhost:6061")

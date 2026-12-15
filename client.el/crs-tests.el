@@ -5135,12 +5135,97 @@ What was folded by hand stays so as the list is read again."
           (crs-dashboard--on-notification "Server.PRUpdated" '((number . 2)))
           (should (= scheduled 2))
           (should (= cancelled 1))
+          ;; A workflow cycle changing the list does too.
+          (crs-dashboard--on-notification "Server.ReviewsChanged" '((count . 2)))
+          (should (= scheduled 3))
           (let ((crs-dashboard-auto-refresh nil))
             (crs-dashboard--on-notification "Server.PRUpdated" '((number . 3)))
-            (should (= scheduled 2))))
+            (should (= scheduled 3))))
       (setq crs-dashboard--refresh-timer nil)
       (when (get-buffer crs-reviews-buffer-name)
         (kill-buffer crs-reviews-buffer-name)))))
+
+;; The org outline of the list, as `crs-list-style' 'org shows it.
+(defconst crs-test--org-list
+  (concat "* TODO Needs Review [0/2]\n"
+          "** TODO Fix gadget overflow\t\t:gadgets:hard:\n"
+          "   URL: https://github.com/acme/gadgets/pull/7\n"
+          "   Author: carol\n"
+          "** TODO Add greeting helper\t\t:widgets:easy:\n"
+          "   URL: https://github.com/acme/widgets/pull/42\n"
+          "   Author: dave\n"
+          "* TODO Team [0/1]\n"
+          "** TODO Docs\t\t:lib:\n"
+          "   URL: https://github.com/acme/lib/pull/3\n"))
+
+(ert-deftest crs-test-org-list-refreshes-on-list-changes ()
+  "The org outline is read again after Server.ReviewsChanged, quietly."
+  (let ((crs-reviews-buffer-name " *crs-test-reviews*")
+        (crs-dashboard-auto-refresh t)
+        (crs-dashboard-refresh-delay 0)
+        (crs-dashboard--refresh-timer nil)
+        (crs--process 'fake)
+        (scheduled nil)
+        (asked nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'run-at-time)
+                   (lambda (_ _ fn &rest _) (setq scheduled fn) (timer-create)))
+                  ((symbol-function 'process-live-p) (lambda (_) t))
+                  ((symbol-function 'crs--get-reviews-org)
+                   (lambda (&optional quiet) (setq asked (list quiet)))))
+          (with-current-buffer (get-buffer-create crs-reviews-buffer-name)
+            (insert crs-test--org-list)
+            (crs-list-mode))
+          (crs-dashboard--on-notification "Server.ReviewsChanged" '((count . 3)))
+          (should scheduled)
+          (funcall scheduled)
+          (should (equal asked '(t))))
+      (setq crs-dashboard--refresh-timer nil)
+      (when (get-buffer crs-reviews-buffer-name)
+        (kill-buffer crs-reviews-buffer-name)))))
+
+(ert-deftest crs-test-org-list-quiet-refresh-keeps-folds-and-place ()
+  "Reading the outline again keeps unfolded headings and point on its PR.
+The PR's headline changed (a new tag, the section's cookie) and a PR
+above it went, yet point stays on its detail line."
+  (with-temp-buffer
+    (insert crs-test--org-list)
+    (crs-list-mode)
+    (crs-list-collapse-all)
+    ;; Unfold the section and the greeting PR, and put point on its author.
+    (goto-char (point-min))
+    (crs-list-toggle-heading)
+    (search-forward "Add greeting helper")
+    (crs-list-toggle-heading)
+    (search-forward "Author: dave")
+    (crs-list--show-quietly
+     (current-buffer)
+     (concat "* TODO Needs Review [0/1]\n"
+             "** TODO Add greeting helper\t\t:widgets:ci_failing:easy:\n"
+             "   URL: https://github.com/acme/widgets/pull/42\n"
+             "   Author: dave\n"
+             "* TODO Team [0/1]\n"
+             "** TODO Docs\t\t:lib:\n"
+             "   URL: https://github.com/acme/lib/pull/3\n"))
+    (should (looking-at-p "   Author: dave"))
+    (should-not (invisible-p (point)))
+    ;; The Team section stayed folded.
+    (search-forward "Docs")
+    (should (invisible-p (point)))))
+
+(ert-deftest crs-test-reviews-changed-message ()
+  "Names the PRs that came and went, not those that only moved."
+  (let ((row (lambda (repo number &optional section)
+               `((owner . "acme") (repo . ,repo) (number . ,number)
+                 (title . "T") (section . ,(or section "Mine"))))))
+    (should (equal (crs--reviews-changed-message
+                    `((added . [,(funcall row "app" 1) ,(funcall row "app" 1 "Team")
+                                ,(funcall row "app" 2 "Team")])
+                      (removed . [,(funcall row "lib" 3) ,(funcall row "app" 2)])
+                      (changed . [])))
+                   "Review list changed — new: app#1; gone: lib#3"))
+    (should-not (crs--reviews-changed-message
+                 `((added . []) (removed . []) (changed . [,(funcall row "app" 1)]))))))
 
 (ert-deftest crs-test-dashboard-keys-bound ()
   "The dashboard's keys reach its commands."

@@ -158,6 +158,11 @@ func (h *RPCHandler) GetAllReviews(args *GetReviewsArgs, reply *GetReviewsReply)
 		return err
 	}
 	reply.Content = content
+	if !args.IncludeDiff && !args.IncludeComments {
+		// What a client now holds: a later check announces only what differs
+		// from it (review_list_watch.go).
+		reviewList.served(content, items)
+	}
 	if items == nil {
 		reply.Items = []ReviewItem{}
 	} else {
@@ -858,6 +863,10 @@ func (h *RPCHandler) SyncPR(args *SyncPRArgs, reply *SyncPRReply) error {
 	workflows.SyncPRWorktree(config.C().DB, args.Owner, args.Repo, args.Number)
 
 	reply.Updated = syncDetectedChanges(before, readSyncSnapshot(args.Repo, args.Number))
+	if reply.Updated {
+		// A fresh title or CI state reads differently in the list.
+		NoteReviewListMayHaveChanged()
+	}
 
 	reply.populate(details, content, args.Owner, args.Repo, args.Number)
 	return nil

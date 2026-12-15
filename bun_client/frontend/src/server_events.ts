@@ -110,6 +110,108 @@ export function isChangeFor(change: PRRef, pr: PRRef): boolean {
     );
 }
 
+/**
+ * Sent when the review list GetAllReviews serves is no longer the one it last
+ * served: a workflow cycle added or dropped PRs, or a row reads differently
+ * (CI, review ease, ...). A page showing the list reads it again.
+ */
+export const REVIEWS_CHANGED_EVENT = 'Server.ReviewsChanged';
+
+/** One row of the review list: a PR under one section. */
+export interface ReviewListPR extends PRRef {
+    title: string;
+    section: string;
+}
+
+export interface ReviewsChanged {
+    /** Rows the list has now that it didn't. */
+    added: ReviewListPR[];
+    /** Rows it had that are gone. */
+    removed: ReviewListPR[];
+    /** Rows on both that read differently. */
+    changed: ReviewListPR[];
+    /** How many rows the list has now. */
+    count: number;
+}
+
+function parseListRows(value: unknown): ReviewListPR[] {
+    if (!Array.isArray(value)) return [];
+    const rows: ReviewListPR[] = [];
+    for (const entry of value) {
+        const pr = parsePRRef(entry);
+        if (!pr) continue;
+        rows.push({
+            owner: pr.owner,
+            repo: pr.repo,
+            number: pr.number,
+            title: text(pr.title),
+            section: text(pr.section),
+        });
+    }
+    return rows;
+}
+
+export function parseReviewsChanged(data: unknown): ReviewsChanged | null {
+    if (typeof data !== 'object' || data === null) return null;
+    const { added, removed, changed, count } = data as Record<string, unknown>;
+    return {
+        added: parseListRows(added),
+        removed: parseListRows(removed),
+        changed: parseListRows(changed),
+        count: typeof count === 'number' ? count : 0,
+    };
+}
+
+/** The PRs in `rows`, each once however many sections list it. */
+function distinctPRs(rows: ReviewListPR[]): ReviewListPR[] {
+    const seen: ReviewListPR[] = [];
+    for (const row of rows) {
+        if (!seen.some(pr => isChangeFor(pr, row))) seen.push(row);
+    }
+    return seen;
+}
+
+/**
+ * What a toast says about a change to the list: the PRs that joined it and
+ * the ones that left it, by PR rather than row, so a PR moving between
+ * sections is neither. Null when no PR came or went — a row reading
+ * differently only refreshes the page.
+ */
+export function reviewsChangedMessage(change: ReviewsChanged): string | null {
+    const added = distinctPRs(change.added);
+    const removed = distinctPRs(change.removed);
+    const joined = added.filter(pr => !removed.some(r => isChangeFor(r, pr)));
+    const left = removed.filter(pr => !added.some(a => isChangeFor(a, pr)));
+    const lines: string[] = [];
+    const describe = (prs: ReviewListPR[], one: string, many: string) => {
+        if (prs.length === 0) return;
+        if (prs.length > SHOWN_UPDATES) {
+            lines.push(`${prs.length} ${many}`);
+            return;
+        }
+        for (const pr of prs) {
+            lines.push(`${one} ${pr.repo}#${pr.number}${pr.title ? `: ${pr.title}` : ''}`);
+        }
+    };
+    describe(joined, 'New:', 'new PRs in the list');
+    describe(left, 'Gone:', 'PRs left the list');
+    return lines.length > 0 ? lines.join('\n') : null;
+}
+
+/**
+ * Calls `listener` with each review-list change the server announces.
+ * Returns the unsubscribe.
+ */
+export function onReviewsChanged(
+    events: ServerEvents,
+    listener: (change: ReviewsChanged) => void
+): () => void {
+    return events.on(REVIEWS_CHANGED_EVENT, data => {
+        const change = parseReviewsChanged(data);
+        if (change) listener(change);
+    });
+}
+
 /** Heartbeats that can go missing before the server is taken for gone. */
 export const MISSED_HEARTBEATS = 3;
 

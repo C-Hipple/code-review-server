@@ -1,0 +1,138 @@
+package server
+
+import (
+	"testing"
+	"time"
+)
+
+func listItem(section, repo string, number int, title string) ReviewItem {
+	return ReviewItem{Section: section, Owner: "acme", Repo: repo, Number: number, Title: title}
+}
+
+type fakeReviewList struct {
+	content string
+	items   []ReviewItem
+	sent    []ReviewsChanged
+	deliver bool
+}
+
+func (f *fakeReviewList) watch() *reviewListWatch {
+	w := newReviewListWatch()
+	w.render = func() (string, []ReviewItem, error) { return f.content, f.items, nil }
+	w.notify = func(c ReviewsChanged) bool {
+		if !f.deliver {
+			return false
+		}
+		f.sent = append(f.sent, c)
+		return true
+	}
+	w.now = func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) }
+	return w
+}
+
+func TestReviewListWatchUnreadListIsNotAnnounced(t *testing.T) {
+	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	if w.check() {
+		t.Fatal("announced a list no client has read")
+	}
+	if len(f.sent) != 0 {
+		t.Fatalf("sent %d notifications", len(f.sent))
+	}
+}
+
+func TestReviewListWatchAnnouncesAddedRemovedAndChanged(t *testing.T) {
+	f := &fakeReviewList{deliver: true, content: "* Mine", items: []ReviewItem{
+		listItem("Mine", "app", 1, "Fix"),
+		listItem("Mine", "app", 2, "Feature"),
+	}}
+	w := f.watch()
+	w.served(f.content, f.items)
+
+	if w.check() {
+		t.Fatal("announced a list that hadn't changed")
+	}
+
+	f.items = []ReviewItem{
+		listItem("Mine", "app", 1, "Fix the bug"),
+		listItem("Team", "lib", 3, "Docs"),
+	}
+	if !w.check() {
+		t.Fatal("didn't announce a changed list")
+	}
+	got := f.sent[0]
+	if len(got.Added) != 1 || got.Added[0].Repo != "lib" || got.Added[0].Number != 3 || got.Added[0].Section != "Team" {
+		t.Errorf("Added = %+v", got.Added)
+	}
+	if len(got.Removed) != 1 || got.Removed[0].Number != 2 {
+		t.Errorf("Removed = %+v", got.Removed)
+	}
+	if len(got.Changed) != 1 || got.Changed[0].Number != 1 || got.Changed[0].Title != "Fix the bug" {
+		t.Errorf("Changed = %+v", got.Changed)
+	}
+	if got.Count != 2 || got.Time != "2026-12-15T12:00:00Z" {
+		t.Errorf("Count, Time = %d, %q", got.Count, got.Time)
+	}
+
+	// Announced once: the next check compares against what was announced.
+	if w.check() {
+		t.Error("announced the same change twice")
+	}
+}
+
+func TestReviewListWatchOrgTextChangeIsAnnounced(t *testing.T) {
+	f := &fakeReviewList{deliver: true, content: "* Mine\n  CI: pending", items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	w.served(f.content, f.items)
+	f.content = "* Mine\n  CI: success"
+	if !w.check() {
+		t.Fatal("didn't announce a change to the org text's details")
+	}
+	if c := f.sent[0]; len(c.Added)+len(c.Removed)+len(c.Changed) != 0 {
+		t.Errorf("named rows for a details-only change: %+v", c)
+	}
+}
+
+func TestReviewListWatchServedMovesTheBaseline(t *testing.T) {
+	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	w.served(f.content, f.items)
+
+	// A client read the new list itself (after a Server.PRUpdated, say).
+	f.items = append(f.items, listItem("Mine", "app", 2, "New"))
+	w.served(f.content, f.items)
+	if w.check() {
+		t.Error("announced a change the client had already read")
+	}
+}
+
+func TestReviewListWatchUndeliveredChangeIsKept(t *testing.T) {
+	f := &fakeReviewList{items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	w.served(f.content, f.items)
+
+	f.items = nil
+	if w.check() {
+		t.Fatal("reported a change nobody heard as announced")
+	}
+	f.deliver = true
+	if !w.check() {
+		t.Fatal("dropped a change that wasn't delivered")
+	}
+	if len(f.sent[0].Removed) != 1 {
+		t.Errorf("Removed = %+v", f.sent[0].Removed)
+	}
+}
+
+func TestReviewListWatchSameRowInTwoSections(t *testing.T) {
+	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	w.served(f.content, f.items)
+	f.items = append(f.items, listItem("Team", "app", 1, "Fix"))
+	if !w.check() {
+		t.Fatal("didn't announce a PR joining a second section")
+	}
+	if a := f.sent[0].Added; len(a) != 1 || a[0].Section != "Team" {
+		t.Errorf("Added = %+v", a)
+	}
+}

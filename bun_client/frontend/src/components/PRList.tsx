@@ -4,6 +4,7 @@ import { reportFeatures, type AIFeatureInfo } from '../ai_utils';
 import { autoApproveDisplay, type AutoApproveDisplay } from '../auto_approve_utils';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { usePRUpdates } from '../hooks/usePRUpdates';
+import { useReviewsChanged } from '../hooks/useReviewsChanged';
 import {
     Button,
     Input,
@@ -38,7 +39,14 @@ import {
 } from '../pr_list_utils';
 import type { Facet, PRState, ReviewItem } from '../pr_list_utils';
 import { teamChips } from '../team_utils';
-import { CHANGE_SECTIONS, isChangeFor, prUpdateMessage, type PRUpdate } from '../server_events';
+import {
+    CHANGE_SECTIONS,
+    isChangeFor,
+    prUpdateMessage,
+    reviewsChangedMessage,
+    type PRUpdate,
+    type ReviewsChanged,
+} from '../server_events';
 
 interface PRListProps {
     onOpenReview: (owner: string, repo: string, number: number) => void;
@@ -346,10 +354,11 @@ export default function PRList({
     // Bumped per live refresh, so a slow one can't land over a newer one.
     const refreshSeq = useRef(0);
 
-    // A webhook delivery changed a PR, or the sections listing it: fetch the
-    // list again in place — no spinner, filters and collapsed sections kept —
-    // and say what happened to the PRs it shows.
-    const refreshLive = async (updates: PRUpdate[]) => {
+    // A webhook delivery changed a PR, or the sections listing it, or the
+    // server says the list changed (a workflow cycle): fetch the list again in
+    // place — no spinner, filters and collapsed sections kept — and say what
+    // happened to the PRs it shows.
+    const refreshLive = async (updates: PRUpdate[], listChange?: ReviewsChanged) => {
         const seq = ++refreshSeq.current;
         let loaded: ReviewItem[];
         try {
@@ -366,13 +375,22 @@ export default function PRList({
         );
         setItems(loaded);
         setLoadError(false);
-        if (shown.length === 0) return;
+        const message = listChange
+            ? reviewsChangedMessage(listChange)
+            : prUpdateMessage(shown, true);
+        if (message) onToast?.(message, 'info');
 
-        setUpdatedRows(new Set(shown.map(u => prKeyOf(u.owner, u.repo, u.number))));
+        // Rows that came or read differently, highlighted for a moment.
+        const listRows = listChange ? [...listChange.added, ...listChange.changed] : [];
+        if (shown.length === 0 && listRows.length === 0) return;
+        setUpdatedRows(
+            new Set([
+                ...shown.map(u => prKeyOf(u.owner, u.repo, u.number)),
+                ...listRows.map(r => prKeyOf(r.owner, r.repo, r.number)),
+            ])
+        );
         clearTimeout(highlightTimer.current);
         highlightTimer.current = setTimeout(() => setUpdatedRows(new Set()), UPDATED_HIGHLIGHT_MS);
-        const message = prUpdateMessage(shown, true);
-        if (message) onToast?.(message, 'info');
     };
 
     // Only a section change can bring in a PR the list doesn't show yet; any
@@ -383,6 +401,10 @@ export default function PRList({
             items.some(item => isChangeFor(update, item)),
         refreshLive
     );
+
+    // A workflow cycle (or anything else) changed the list as the server
+    // serves it.
+    useReviewsChanged(change => refreshLive([], change));
 
     // The AI features are optional: none are enabled by default, and an older
     // server has no AI RPCs at all. Either way the rows simply show no AI

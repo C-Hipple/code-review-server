@@ -1537,6 +1537,28 @@ const handlers: Record<string, (args: any) => unknown> = {
         });
         return { okay: true };
     },
+
+    // A workflow cycle dropping a PR from the list: take it off, then send
+    // the Server.ReviewsChanged notification the server would.
+    'E2E.DropPR': args => {
+        const pr = findPR(args);
+        state.prs = state.prs.filter(p => p !== pr);
+        const row = {
+            owner: pr.item.owner,
+            repo: pr.item.repo,
+            number: pr.item.number,
+            title: pr.item.title,
+            section: pr.item.section,
+        };
+        notify('Server.ReviewsChanged', {
+            added: [],
+            removed: [row],
+            changed: [],
+            count: state.prs.length,
+            time: new Date().toISOString(),
+        });
+        return { okay: true };
+    },
 };
 
 function respond(id: Request['id'], result: unknown, error: string | null) {

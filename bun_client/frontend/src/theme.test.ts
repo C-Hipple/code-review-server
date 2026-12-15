@@ -128,6 +128,20 @@ describe('theme definitions', () => {
     });
 });
 
+describe('inline code', () => {
+    test('Solarized Dark inline code is legible on its chip', () => {
+        const vars = themeBlock('solarized-dark')!;
+        const get = (name: string) => vars.match(new RegExp(`${name}:\\s*([^;]+);`))![1].trim();
+        const rule = css.match(
+            /\[data-theme='solarized-dark'\] \.markdown-content code,[^{]*\{([^}]*)\}/
+        )![1];
+        const token = (prop: string) =>
+            rule.match(new RegExp(`${prop}:\\s*var\\((--[\\w-]+)\\)`))![1];
+        const ratio = contrastRatio(get(token('color')), get(token('background')));
+        expect(ratio).toBeGreaterThan(4.5);
+    });
+});
+
 describe('resolveTheme', () => {
     test('accepts known themes', () => {
         expect(resolveTheme('tokyo-night')).toBe('tokyo-night');

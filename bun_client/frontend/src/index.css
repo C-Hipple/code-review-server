@@ -368,6 +368,29 @@
     --overlay-bg: rgba(0, 0, 0, 0.7);
 }
 
+/* Inline code and code blocks: --bg-tertiary (base01) is a hover/selected
+   fill elsewhere and leaves text at ~1.7:1 as a chip, so chips sit on
+   --bg-primary here instead. */
+[data-theme='solarized-dark'] .markdown-content code,
+[data-theme='solarized-dark'] .pr-description code,
+[data-theme='solarized-dark'] .plugin-output code {
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+}
+
+[data-theme='solarized-dark'] .markdown-content pre,
+[data-theme='solarized-dark'] .pr-description pre,
+[data-theme='solarized-dark'] .plugin-output pre {
+    background: var(--bg-primary);
+}
+
+[data-theme='solarized-dark'] .markdown-content pre code,
+[data-theme='solarized-dark'] .pr-description pre code,
+[data-theme='solarized-dark'] .plugin-output pre code {
+    background: none;
+    color: var(--text-primary);
+}
+
 /* Solarized Light Theme */
 [data-theme='solarized-light'] {
     --bg-primary: #fdf6e3;

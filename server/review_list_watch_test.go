@@ -186,3 +186,34 @@ func TestReviewListWatchOverlappingChecksNeverGoBackwards(t *testing.T) {
 		t.Fatalf("sent %+v", f.sent)
 	}
 }
+
+func TestReviewListWatchBurstCannotPutTheCheckOffForever(t *testing.T) {
+	f := &fakeReviewList{deliver: true}
+	w := f.watch()
+	w.listening = func() bool { return true }
+	w.served("", nil)
+	clock := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	w.now = func() time.Time { return clock }
+	saved := reviewListCheckDelay
+	reviewListCheckDelay = time.Hour
+	defer func() { reviewListCheckDelay = saved }()
+
+	w.schedule()
+	first := w.timer
+	defer func() { w.mu.Lock(); w.timer.Stop(); w.mu.Unlock() }()
+
+	// Asks within the cap put the check off.
+	clock = clock.Add(5 * time.Second)
+	w.schedule()
+	if w.timer == first {
+		t.Fatal("an ask within the cap didn't put the check off")
+	}
+	putOff := w.timer
+
+	// Past the cap, the pending check is left to fire.
+	clock = clock.Add(6 * time.Second)
+	w.schedule()
+	if w.timer != putOff {
+		t.Error("an ask past the cap put the check off again")
+	}
+}

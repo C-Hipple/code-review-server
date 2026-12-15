@@ -42,6 +42,10 @@ const ReviewsChangedMethod = "Server.ReviewsChanged"
 // once.
 var reviewListCheckDelay = time.Second
 
+// reviewListCheckMaxWait caps how long a burst can put a check off: past it,
+// a new ask leaves the pending check to fire.
+var reviewListCheckMaxWait = 10 * time.Second
+
 // ReviewListPR names a PR in a Server.ReviewsChanged notification: one row of
 // the list, so a PR listed in two sections is two rows.
 type ReviewListPR struct {
@@ -160,6 +164,8 @@ type reviewListWatch struct {
 	mu    sync.Mutex
 	known *reviewListState
 	timer *time.Timer
+	// pendingSince is when the pending check was first asked for.
+	pendingSince time.Time
 	// generation counts the changes announced, so a check can tell another
 	// moved the baseline while it rendered.
 	generation uint64
@@ -227,11 +233,27 @@ func (w *reviewListWatch) schedule() {
 		// Nobody has read the list: there's nothing to update.
 		return
 	}
+	now := w.now()
 	if w.timer != nil {
-		w.timer.Stop()
+		if now.Sub(w.pendingSince) >= reviewListCheckMaxWait {
+			// Put off long enough: let the pending check fire.
+			return
+		}
+		if w.timer.Stop() {
+			w.timer = time.AfterFunc(reviewListCheckDelay, w.fire)
+			return
+		}
 	}
+	w.pendingSince = now
+	w.timer = time.AfterFunc(reviewListCheckDelay, w.fire)
+}
 
-	w.timer = time.AfterFunc(reviewListCheckDelay, func() { w.check() })
+// fire runs a pending check, clearing it so the next ask schedules anew.
+func (w *reviewListWatch) fire() {
+	w.mu.Lock()
+	w.timer = nil
+	w.mu.Unlock()
+	w.check()
 }
 
 // check renders the list and, when it differs from the one last announced

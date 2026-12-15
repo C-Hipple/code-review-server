@@ -132,7 +132,7 @@ func TestAgentRunsToolsUntilTheSubmissionIsAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got.N != 6 || string(res.Submitted) != `{"n": 3}` || res.Turns != 4 || res.Answer != "thinking" {
+	if got.N != 6 || string(res.Submitted) != `{"n": 3}` || res.Turns != 4 || res.Answer != "" {
 		t.Errorf("got %+v, result %+v", got, res)
 	}
 	if len(conv.tools) != 2 || conv.tools[1].Name != "submit" {
@@ -252,6 +252,23 @@ func TestAgentAsksForTheAnswerWhenATurnRunsIntoTheReserve(t *testing.T) {
 	}
 	if string(res.Submitted) != `{"ok":true}` || res.Turns != 1 || strings.Join(conv.requires, ",") != ",submit" {
 		t.Errorf("result = %+v, requires = %q", res, conv.requires)
+	}
+}
+
+// TestAgentAnswerIsTheLastTurnsText: what the model says on the way to its
+// answer isn't the answer.
+func TestAgentAnswerIsTheLastTurnsText(t *testing.T) {
+	thinking := call("echo", `{}`)
+	thinking.Text = "Let me look first."
+	conv := &scripted{turns: []ChatTurn{thinking, call("submit", `{}`)}}
+	submit := &Submit{ChatTool: ChatTool{Name: "submit"}, Accept: func(json.RawMessage, bool) error { return nil }}
+	agent := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, Tools: []Tool{echoTool()}}
+	res, err := agent.Run(context.Background(), Task{Prompt: "go", Submit: submit})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Answer != "" {
+		t.Errorf("Answer = %q, want none beside the submit call", res.Answer)
 	}
 }
 

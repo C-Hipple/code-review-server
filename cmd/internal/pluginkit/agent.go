@@ -203,9 +203,9 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 			return res, fmt.Errorf("turn %d: %w", turn, err)
 		}
 		a.logf("turn %d: %d tool call(s), %d bytes of text", turn, len(reply.ToolCalls), len(reply.Text))
-		if strings.TrimSpace(reply.Text) != "" {
-			res.Answer = strings.TrimSpace(reply.Text)
-		}
+		// The answer is the text of the turn that ends the run, not
+		// what the model said along the way.
+		res.Answer = strings.TrimSpace(reply.Text)
 
 		if len(reply.ToolCalls) == 0 {
 			if task.Submit == nil {

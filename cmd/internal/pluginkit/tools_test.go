@@ -533,7 +533,8 @@ func TestSecretName(t *testing.T) {
 			t.Errorf("%s should be kept from commands", name)
 		}
 	}
-	for _, name := range []string{"PATH", "HOME", "GOPATH", "GOCACHE", "GOFLAGS", "TMPDIR", "LANG", "NODE_OPTIONS"} {
+	for _, name := range []string{"PATH", "HOME", "GOPATH", "GOCACHE", "GOFLAGS", "TMPDIR", "LANG", "NODE_OPTIONS",
+		"GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOAUTH", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"} {
 		if secretName(name) {
 			t.Errorf("%s should reach commands", name)
 		}

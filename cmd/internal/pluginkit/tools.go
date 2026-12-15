@@ -184,10 +184,21 @@ var secretEnv = map[string]bool{
 // passwords, credentials files, an SSH agent's socket.
 var secretWords = []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "AUTH", "COOKIE", "PRIVATE"}
 
+// notSecret are toolchain settings whose names only look secret, which a
+// build or a test needs: Go's private module paths and how to authenticate
+// to them (the commands, not the credentials), and who a commit is by.
+var notSecret = map[string]bool{
+	"GOPRIVATE": true, "GOAUTH": true,
+	"GIT_AUTHOR_NAME": true, "GIT_AUTHOR_EMAIL": true, "GIT_AUTHOR_DATE": true,
+}
+
 // secretName reports whether run_command keeps a variable from its commands.
 func secretName(name string) bool {
 	if secretEnv[name] {
 		return true
+	}
+	if notSecret[name] {
+		return false
 	}
 	upper := strings.ToUpper(name)
 	for _, word := range secretWords {

@@ -57,7 +57,7 @@ DefaultForge: str [optional, default="github"]
 - **Repos**: A list of repositories in the format "owner/repo". Workflows can also define their own `Repos` list which overrides this global list.
 - **GithubUsername**: Your GitHub login. Required by every filter that compares PRs against you (`FilterMyPRs`, `FilterNotMyPRs`, `FilterMyReviewRequested`, `FilterWaitingOnMe`, `FilterWaitingOnAuthor`) and by `ListMyPRsWorkflow`. A workflow may set its own `GithubUsername` to override this; if neither is set, workflows using those filters are skipped at startup with an error in the log rather than running with no identity and matching nothing.
 - **RepoLocation**: The directory where you keep your git repositories. It defaults to "~/" if not defined. This is used for LSP integration or other lookup tools which need to read the code of the repo you're reviewing.
-- **DesktopNotifications**: When `true`, sends a desktop notification each time a PR is newly added to a section. Defaults to `false`. Currently only macOS is supported (via `osascript`); enabling this on other operating systems will log an error.
+- **DesktopNotifications**: When `true`, sends a desktop notification each time a PR is newly added to a section (once, however many workflows writing into the section add it). Defaults to `false`. Currently only macOS is supported (via `osascript`); enabling this on other operating systems will log an error.
 - **DefaultForge**: The forge — the service PRs live on — that workflows naming none talk to. Leave it out for GitHub. See [Forges](#forges).
 
 ## Editing the Config from a Client
@@ -89,7 +89,7 @@ Root level:
 Per workflow:
 
 - `Name`, `WorkflowType`, or `SectionTitle` is missing.
-- Two workflows share a `Name` — names identify which workflow owns an item, so they must be unique.
+- Two workflows share a `Name` — names identify which workflow owns an item, so they must be unique. (Sharing a `SectionTitle` is fine: see [Several Workflows in One Section](#several-workflows-in-one-section).)
 - `WorkflowType` is not one of the types listed below.
 - A filter is not one this server knows, an argument-taking filter (`FilterByLabel`, `FilterByAuthor`, `FilterExcludeAuthor`) is missing its argument, or an argument is given to a filter that takes none.
 - A `Repos` entry is not in `owner/repo` form, or a `Teams` entry is empty.
@@ -150,6 +150,50 @@ The WorkflowType is one of the following strings:
 - `ListMyPRsWorkflow` (deprecated, use `SyncReviewRequestsWorkflow` with `FilterMyPRs` in filters)
 - `ProjectListWorkflow`
 
+### Several Workflows in One Section
+
+Any number of workflows can write into the same section: give them the same `SectionTitle`. They can be of different types, list different repositories and use different filters. The section shows every PR any of them lists, each once.
+
+They don't get in each other's way, because a PR in a section remembers which workflows put it there — like a reference count. Each workflow only ever takes its own name off a PR: when one stops listing a PR (its filters stopped matching, its Jira epic no longer links it), the PR stays in the section as long as another workflow writing into it still lists it, and goes only when none does. That holds everywhere a PR can leave a section — the sync cycle, a [webhook delivery](webhooks.md), the re-check after you submit a review, a PR left untouched for two hours (it expires only for the workflows that stopped listing it), and removing or re-pointing a workflow in the config (which releases only that workflow's claims). A workflow that can't list its PRs in a cycle — a failed fetch, a Jira lookup that only partly got through — keeps what it holds until it can (a Jira lookup that keeps failing lets its PRs go after two hours, again only its own claims).
+
+For example, three Jira epics gathered into one section:
+
+```toml
+JiraDomain = "https://your-company.atlassian.net"
+
+[[Workflows]]
+WorkflowType = "ProjectListWorkflow"
+Name = "Epic - Billing"
+Repos = ["acme/api", "acme/web"]
+SectionTitle = "Q3 Project"
+JiraEpic = "BILL-100"
+
+[[Workflows]]
+WorkflowType = "ProjectListWorkflow"
+Name = "Epic - Search"
+Repos = ["acme/api"]
+SectionTitle = "Q3 Project"
+JiraEpic = "SRCH-200"
+
+[[Workflows]]
+WorkflowType = "ProjectListWorkflow"
+Name = "Epic - Onboarding"
+Repos = ["acme/web", "acme/mobile"]
+SectionTitle = "Q3 Project"
+JiraEpic = "ONB-300"
+```
+
+A PR linked from two of the epics is listed once. When the billing epic drops it, it stays in **Q3 Project** while the search epic still links it.
+
+Every workflow needs its own `Name` (validation rejects two that share one): the name is how a PR records which workflows put it there.
+
+Some settings belong to the section rather than to one workflow, since there is one row per PR in a section:
+
+- **`IncludeDiff`**: when any workflow writing into a section sets it, every PR in the section carries its diff, whichever workflow listed it.
+- **`DesktopNotifications`**: a PR is announced once when it joins the section, even if two workflows add it in the same sync; it is announced if any of them has notifications on.
+- **`RankPrompt`**: give the workflows the same prompt, or leave it out of all but one (see [Ranking a Section](#ranking-a-section)).
+- **`AlwaysRunPlugins`** and **`AutoApprove`**: pooled across the workflows writing into the section (see [Auto-approving a Section](#auto-approving-a-section)).
+
 ### Ranking a Section
 
 Give a workflow a `RankPrompt` and its section lists its PRs in the order to review them, as a decisions model judges it from what you wrote. Leave it out and the section is ordered as usual (`SectionSorting`, or open PRs newest first).
@@ -195,7 +239,7 @@ When several workflows writing into one section turn it on, their plugins and pr
 
 ### IncludeDiff
 
-`IncludeDiff` will add a subsection which includes the entire diff for the pull request.
+`IncludeDiff` will add a subsection which includes the entire diff for the pull request. It applies to the whole section: when several workflows write into one, one setting it is enough (see [Several Workflows in One Section](#several-workflows-in-one-section)).
 > [!WARNING]
 > This will make the file get very long very quickly. I recommend only using this for specific workflows which target your non-main reviews org file.
 
@@ -280,6 +324,8 @@ JiraEpic = "BOARD-123" # the epic key
 ```
 
 Repos are matched on the full `owner/repo` pair, so a project can span repos that share a short name under different owners. PRs linked to the epic from a repo outside the list are ignored.
+
+A workflow follows one epic. To gather several epics into one section, give each its own workflow with the same `SectionTitle`; a PR leaves the section only once none of the epics links it (see [Several Workflows in One Section](#several-workflows-in-one-section)).
 
 The singular `Owner`/`Repo` pair is still accepted for a single-repo project, but `Repos` is preferred:
 

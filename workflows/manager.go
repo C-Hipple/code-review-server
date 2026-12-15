@@ -186,7 +186,8 @@ func deduplicateChanges(changes []SerializedFileChange) []SerializedFileChange {
 	// one canonical change per item per cycle, but different workflows that
 	// touch the same item must each contribute (e.g. one Update from workflow
 	// A and one Delete from workflow B both need to land so ownership is
-	// tracked correctly).
+	// tracked correctly). Two workflows adding the same PR both land too;
+	// notifyOncePerRow keeps that to one notification.
 	changesByIdentifier := make(map[string][]SerializedFileChange)
 	for _, change := range changes {
 		identifier := change.FileChange.Identifier + "\x00" + change.FileChange.WorkflowName
@@ -259,6 +260,11 @@ func ListenChanges(channel chan FileChanges, wg *sync.WaitGroup) {
 				wg.Done()
 			}
 		}
+		fileChanges := make([]*FileChanges, len(deduplicatedChanges))
+		for i, change := range deduplicatedChanges {
+			fileChanges[i] = change.FileChange
+		}
+		notifyOncePerRow(fileChanges)
 		for _, change := range deduplicatedChanges {
 			serialziedChannel <- change
 		}

@@ -17,9 +17,11 @@ func MatchWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDom
 	// built so a repository no workflow lists any more is forgotten.
 	listed := map[string]string{}
 	defer forge.SetListedRepos(listed)
+	diffSections := sectionsIncludingDiff(workflow_maps)
 	for _, raw_workflow := range workflow_maps {
 		// Resolved here, so each builder copies the forge's ID as it is.
 		raw_workflow.Forge = config.C().WorkflowForgeID(raw_workflow)
+		raw_workflow.IncludeDiff = raw_workflow.IncludeDiff || diffSections[raw_workflow.SectionTitle]
 		if _, err := forge.For(raw_workflow.Forge); err != nil {
 			slog.Warn("Skipping workflow whose forge can't be opened", "name", raw_workflow.Name, "forge", raw_workflow.Forge, "error", err)
 			continue
@@ -51,6 +53,23 @@ func MatchWorkflows(workflow_maps []config.RawWorkflow, repos *[]string, jiraDom
 		workflows = append(workflows, wf)
 	}
 	return workflows
+}
+
+// sectionsIncludingDiff is the sections some workflow writing into sets
+// IncludeDiff for. A PR has one row per section, however many workflows list
+// it there, and the diff is part of the row's details: were the workflows
+// sharing a section to disagree, each cycle's row would carry the diff or not
+// depending on which of them wrote last. So IncludeDiff belongs to the
+// section, as RankPrompt does: one workflow setting it sets it for every
+// workflow writing into the section.
+func sectionsIncludingDiff(raws []config.RawWorkflow) map[string]bool {
+	sections := map[string]bool{}
+	for _, raw := range raws {
+		if raw.IncludeDiff {
+			sections[raw.SectionTitle] = true
+		}
+	}
+	return sections
 }
 
 // listRepos adds to listed the forge each repository wf lists is on, so that

@@ -323,17 +323,25 @@ func reevaluateMembership(db *database.DB, key PRKey, pr *github.PullRequest) {
 
 // sectionSync is what syncSections did to a PR's section rows.
 type sectionSync struct {
-	// added and dropped count the sections the PR joined and left.
+	// added and dropped count the sections the PR joined and left. Several
+	// workflows can write into one section, so a workflow claiming a row
+	// another already holds joins nothing, and one releasing a row another
+	// still holds leaves nothing.
 	added, dropped int
-	// changed: any row was written or removed, rewrites included.
+	// changed: any row was written or removed, rewrites and claims included.
 	changed bool
 }
 
 // syncSections checks pr against every workflow and brings its section rows
 // in line: added where it now belongs, rewritten — details included — where it
-// still does, and dropped where it no longer does; a row no workflow claims
+// still does, and released where it no longer does; a row no workflow claims
 // any more is pruned. source says what prompted it ("webhook", "review
 // submitted"), for the logs and the workflow action log.
+//
+// Every workflow is judged before anything is written, as in a cycle, so
+// workflows sharing a section all see it as it was: two that both take a new
+// PR in both claim it, with one notification (notifyOncePerRow), and one
+// dropping a PR another still lists only gives up its own claim.
 //
 // The caller holds membershipMu, so no cycle is writing sections meanwhile,
 // and has put pr's aux data in the current aux store, which the filters and
@@ -350,8 +358,19 @@ func syncSections(db *database.DB, workflows []Workflow, key PRKey, pr *github.P
 	identifier := fmt.Sprintf("%s-%d", fullName, pr.GetNumber())
 	prName := fmt.Sprintf("%s#%d", fullName, pr.GetNumber())
 
+	// The sections these workflows write into, each once, and which of them
+	// hold the PR now.
+	var sectionNames []string
+	for _, wf := range workflows {
+		if _, ok := wf.(sectionMember); ok && !slices.Contains(sectionNames, wf.GetOrgSectionName()) {
+			sectionNames = append(sectionNames, wf.GetOrgSectionName())
+		}
+	}
+	before := sectionsHolding(db, sectionNames, identifier)
+
 	ttl := time.Now().Add(2 * time.Hour).Unix()
 	prForge := key.Forge().ID()
+	var writes, releases []*FileChanges
 	for _, wf := range workflows {
 		member, ok := wf.(sectionMember)
 		if !ok {
@@ -378,7 +397,9 @@ func syncSections(db *database.DB, workflows []Workflow, key PRKey, pr *github.P
 
 		switch {
 		case verdict == memberNo && listed:
-			applyChange(SerializedFileChange{FileChange: &FileChanges{
+			// Only this workflow's claim goes; the row stays while another
+			// workflow writing into the section still claims it.
+			releases = append(releases, &FileChanges{
 				ChangeType:   "Delete",
 				Identifier:   item.Identifier,
 				Status:       item.Status,
@@ -387,10 +408,7 @@ func syncSections(db *database.DB, workflows []Workflow, key PRKey, pr *github.P
 				SectionName:  section.SectionName,
 				WorkflowName: wf.GetName(),
 				HeadSHA:      pr.GetHead().GetSHA(),
-			}}, source+": no longer matches the workflow")
-			result.dropped++
-			result.changed = true
-			slog.Info("Took a PR out of a section", "source", source, "pr", prName, "section", section.SectionName, "workflow", wf.GetName())
+			})
 
 		case verdict == memberYes:
 			if section == nil {
@@ -408,16 +426,49 @@ func syncSections(db *database.DB, workflows []Workflow, key PRKey, pr *github.P
 			}
 			change.TTL = ttl
 			change.NotifyOnAdd = member.ShouldNotify()
-			applyChange(SerializedFileChange{FileChange: &change, Lines: change.GetLines(2)}, source+": matches the workflow")
-			result.changed = true
-			if !listed {
-				result.added++
-				slog.Info("Put a PR into a section", "source", source, "pr", prName, "section", section.SectionName, "workflow", wf.GetName())
-			}
+			writes = append(writes, &change)
+		}
+	}
+
+	notifyOncePerRow(writes)
+	for _, change := range writes {
+		applyChange(SerializedFileChange{FileChange: change, Lines: change.GetLines(2)}, source+": matches the workflow")
+	}
+	for _, change := range releases {
+		applyChange(SerializedFileChange{FileChange: change}, source+": no longer matches the workflow")
+		slog.Debug("A workflow released its claim on a PR", "source", source, "pr", prName, "section", change.SectionName, "workflow", change.WorkflowName)
+	}
+	result.changed = len(writes) > 0 || len(releases) > 0
+
+	after := sectionsHolding(db, sectionNames, identifier)
+	for _, name := range sectionNames {
+		switch {
+		case after[name] && !before[name]:
+			result.added++
+			slog.Info("Put a PR into a section", "source", source, "pr", prName, "section", name)
+		case before[name] && !after[name]:
+			result.dropped++
+			slog.Info("Took a PR out of a section", "source", source, "pr", prName, "section", name)
 		}
 	}
 	if result.dropped > 0 {
 		pruneOrphanedItems()
 	}
 	return result
+}
+
+// sectionsHolding reports which of the named sections hold identifier: have
+// its row with some workflow still claiming it, which is what the prune keeps.
+func sectionsHolding(db *database.DB, sectionNames []string, identifier string) map[string]bool {
+	held := map[string]bool{}
+	for _, name := range sectionNames {
+		section, err := db.GetSection(name)
+		if err != nil || section == nil {
+			continue
+		}
+		if item, err := db.GetItem(section.ID, identifier); err == nil && item != nil && len(item.GetWorkflows()) > 0 {
+			held[name] = true
+		}
+	}
+	return held
 }

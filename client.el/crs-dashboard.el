@@ -1036,7 +1036,8 @@ Names the PRs that joined the list and those that left it, each once
 however many sections list it; a PR that only moved between sections,
 or a row that only reads differently, says nothing."
   (let* ((key (lambda (row)
-                (format "%s#%s" (cdr (assq 'repo row)) (cdr (assq 'number row)))))
+                (format "%s/%s#%s" (cdr (assq 'owner row)) (cdr (assq 'repo row))
+                        (cdr (assq 'number row)))))
          (keys (lambda (rows) (delete-dups (mapcar key (append rows nil)))))
          (added (funcall keys (cdr (assq 'added data))))
          (removed (funcall keys (cdr (assq 'removed data))))

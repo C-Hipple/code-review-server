@@ -360,31 +360,53 @@ the PR does; either with the heading's level."
         (end-of-line)))
     keys))
 
+(defun crs-list--key-occurrence (key)
+  "How many headings above point's line have KEY: 0 for its first copy.
+A PR listed in two sections has the same key under each."
+  (let ((n 0) (here (line-beginning-position)))
+    (save-excursion
+      (goto-char (point-min))
+      (while (and (re-search-forward crs-list--heading-regexp nil t)
+                  (< (line-beginning-position) here))
+        (when (equal (crs-list--heading-key) key)
+          (setq n (1+ n)))
+        (end-of-line)))
+    n))
+
 (defun crs-list--place (pos)
-  "Where POS is: the key of the heading at or above it and the lines below it."
+  "Where POS is: the key of the heading at or above it, the lines below it,
+POS's line number, and which copy of the key the heading is."
   (save-excursion
     (goto-char pos)
     (let ((line (line-number-at-pos)))
       (if (or (crs-list--heading-level)
               (re-search-backward crs-list--heading-regexp nil t))
-          (list (crs-list--heading-key) (- line (line-number-at-pos)) line)
-        (list nil 0 line)))))
+          (let ((key (crs-list--heading-key)))
+            (list key (- line (line-number-at-pos)) line
+                  (crs-list--key-occurrence key)))
+        (list nil 0 line 0)))))
 
-(defun crs-list--find-heading (key)
-  "The start of the heading whose key is KEY, or nil."
+(defun crs-list--find-heading (key &optional nth)
+  "The start of the NTH (from 0) heading whose key is KEY, or of its last
+copy when there are fewer, or nil when none has it."
   (save-excursion
     (goto-char (point-min))
-    (catch 'found
-      (while (re-search-forward crs-list--heading-regexp nil t)
-        (when (equal (crs-list--heading-key) key)
-          (throw 'found (line-beginning-position)))
-        (end-of-line)))))
+    (let ((n (or nth 0)) found)
+      (catch 'done
+        (while (re-search-forward crs-list--heading-regexp nil t)
+          (when (equal (crs-list--heading-key) key)
+            (setq found (line-beginning-position))
+            (when (= n 0) (throw 'done nil))
+            (setq n (1- n)))
+          (end-of-line)))
+      found)))
 
 (defun crs-list--position-of (place)
   "The position PLACE (`crs-list--place') names in the outline as it is now.
 The same heading's line, or failing that the same line number."
   (save-excursion
-    (let ((heading (and (car place) (crs-list--find-heading (car place)))))
+    (let ((heading (and (car place)
+                        (crs-list--find-heading (car place) (nth 3 place)))))
       (if heading
           (progn (goto-char heading)
                  (forward-line (nth 1 place)))

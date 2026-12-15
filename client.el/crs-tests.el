@@ -5213,6 +5213,25 @@ above it went, yet point stays on its detail line."
     (search-forward "Docs")
     (should (invisible-p (point)))))
 
+;; One PR listed in two sections.
+(ert-deftest crs-test-org-list-quiet-refresh-keeps-second-copy ()
+  "Point on a PR's second listing stays on that copy, not its first."
+  (let ((outline (concat "* TODO Mine [0/1]\n"
+                         "** TODO Fix\t\t:app:\n"
+                         "   URL: https://github.com/acme/app/pull/1\n"
+                         "* TODO Team [0/1]\n"
+                         "** TODO Fix\t\t:app:\n"
+                         "   URL: https://github.com/acme/app/pull/1\n")))
+    (with-temp-buffer
+      (insert outline)
+      (crs-list-mode)
+      (goto-char (point-min))
+      (search-forward "Team")
+      (forward-line 1)
+      (crs-list--show-quietly (current-buffer) outline)
+      (should (looking-at-p "\\*\\* TODO Fix"))
+      (should (save-excursion (forward-line -1) (looking-at-p "\\* TODO Team"))))))
+
 (ert-deftest crs-test-reviews-changed-message ()
   "Names the PRs that came and went, not those that only moved."
   (let ((row (lambda (repo number &optional section)
@@ -5223,7 +5242,7 @@ above it went, yet point stays on its detail line."
                                 ,(funcall row "app" 2 "Team")])
                       (removed . [,(funcall row "lib" 3) ,(funcall row "app" 2)])
                       (changed . [])))
-                   "Review list changed — new: app#1; gone: lib#3"))
+                   "Review list changed — new: acme/app#1; gone: acme/lib#3"))
     (should-not (crs--reviews-changed-message
                  `((added . []) (removed . []) (changed . [,(funcall row "app" 1)]))))))
 

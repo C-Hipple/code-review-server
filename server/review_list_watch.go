@@ -154,8 +154,8 @@ type reviewListWatch struct {
 	mu    sync.Mutex
 	known *reviewListState
 	timer *time.Timer
-	// generation counts the lists served, so a check can tell a client read
-	// the list while it was rendering.
+	// generation counts the baselines set — lists served and changes
+	// announced — so a check can tell the baseline moved while it rendered.
 	generation uint64
 
 	// render reads the list as GetAllReviews would serve it; notify sends the
@@ -235,8 +235,8 @@ func (w *reviewListWatch) check() bool {
 
 	w.mu.Lock()
 	if w.generation != generation {
-		// A client read the list while this rendered: that read may be newer
-		// than this render, and announcing the difference could tell it the
+		// A client read the list, or another check announced, while this
+		// rendered: that baseline may be newer than this render, and announcing the difference could tell it the
 		// reverse of what happened. Look again from the new baseline.
 		w.mu.Unlock()
 		w.schedule()
@@ -255,6 +255,9 @@ func (w *reviewListWatch) check() bool {
 		return false
 	}
 	w.known = &next
+	// A check rendering alongside this one compares against what it saw
+	// before; make it look again from here rather than announce backwards.
+	w.generation++
 	slog.Info("Review list changed", "added", len(change.Added), "removed", len(change.Removed),
 		"changed", len(change.Changed), "count", change.Count)
 	return true

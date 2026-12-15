@@ -164,3 +164,27 @@ func TestReviewListWatchReadDuringRenderWins(t *testing.T) {
 		t.Error("announced the list the client had just read")
 	}
 }
+
+func TestReviewListWatchOverlappingChecksNeverGoBackwards(t *testing.T) {
+	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	w.served(f.content, f.items)
+
+	// Check A renders the old list; while it does, check B renders a newer
+	// one and announces it.
+	old := f.items
+	newer := append(append([]ReviewItem{}, f.items...), listItem("Mine", "app", 2, "New"))
+	w.render = func() (string, []ReviewItem, error) {
+		w.render = func() (string, []ReviewItem, error) { return "", newer, nil }
+		if !w.check() {
+			t.Fatal("check B didn't announce the new PR")
+		}
+		return "", old, nil
+	}
+	if w.check() {
+		t.Fatal("check A announced its older render after B")
+	}
+	if len(f.sent) != 1 || len(f.sent[0].Added) != 1 {
+		t.Fatalf("sent %+v", f.sent)
+	}
+}

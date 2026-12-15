@@ -175,10 +175,21 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 	wg.Wait()
 }
 
-// awaitSectionWrites waits for a running cycle to write its sections
-// (workflows.WaitForSectionWrites). A variable so tests can stand in for the
-// cycle.
-var awaitSectionWrites = workflows.WaitForSectionWrites
+// sectionWritesWait bounds how long a plugin run waits for a cycle to write
+// its sections. A cycle usually writes them well within it; one that takes
+// longer, or is stuck, mustn't hold the run - a reviewer may have opened the
+// PR - which goes ahead as though the PR's sections were final, at worst
+// running again for a section the cycle then writes the PR into.
+const sectionWritesWait = 2 * time.Minute
+
+// awaitSectionWrites waits for a running cycle to write its sections, for
+// at most sectionWritesWait (workflows.WaitForSectionWrites). A variable so
+// tests can stand in for the cycle.
+var awaitSectionWrites = func() {
+	if !workflows.WaitForSectionWrites(sectionWritesWait) {
+		slog.Warn("Gave up waiting for the cycle to write its sections; running plugins as the PR's sections stand", "after", sectionWritesWait)
+	}
+}
 
 // awaitsSections returns whether an unforced run of a plugin waits for the
 // sections to be written: it would run automatically although some section

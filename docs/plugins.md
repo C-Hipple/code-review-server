@@ -504,7 +504,9 @@ Plugins run as the cycle fetches a PR, before it writes the PR into its
 sections, so the run of a plugin some section always runs, for a PR not yet in
 such a section, waits for the cycle to write its sections: a PR the cycle puts
 in the section gets the explicit run alone, and one it doesn't gets its
-automatic run then. A PR listed in several sections is one PR to the plugins:
+automatic run then. Only that plugin's run waits, and for two minutes at most;
+a run that waited that long goes ahead automatically, as before. A PR opened
+while a cycle runs may see such a plugin start a little later for it. A PR listed in several sections is one PR to the plugins:
 each plugin runs once per head whichever sections ask for it, and every section
 shows that result. A PR can still have had an automatic run at its head when it
 joins the section later without a push (a filter starting to match it); the

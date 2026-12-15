@@ -11,6 +11,8 @@
 (require 'crs-render)
 (require 'markdown-mode)
 
+(declare-function crs-dashboard-pr-at-point "crs-dashboard")
+
 (declare-function crs--get-comment-context "crs-comments")
 (declare-function crs--filtered-diff-displayed-p "crs-filtered-diff")
 (declare-function crs--full-diff-position "crs-filtered-diff")
@@ -138,20 +140,25 @@ If PREVIOUS is non-nil, navigate to the previous PR; otherwise navigate to the n
   (crs--navigate-pr t))
 
 (defun crs-start-review-at-point ()
-  "Parse a GitHub PR URL from the current line and call crs-get-review.
-The line should contain a URL in the format https://github.com/OWNER/REPO/pull/NUMBER"
+  "Open the review of the PR at point.
+In the reviews dashboard, that is the PR on the current row or detail
+line; anywhere else, the PR whose URL is on the current line, in the
+format https://github.com/OWNER/REPO/pull/NUMBER."
   (interactive)
-  (let ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
-    (if (string-match "github\\.com/\\([^/]+\\)/\\([^/]+\\)/pull/\\([0-9]+\\)" line)
-        (let* ((owner (match-string 1 line))
-               (repo (match-string 2 line))
-               (number (string-to-number (match-string 3 line)))
-               (project-path (expand-file-name (concat "~/" repo))))
-          (if (file-directory-p project-path)
-              (cd project-path)
-            (message "Directory not found: %s" project-path))
-          (crs-get-review owner repo number))
-      (error "Could not find GitHub PR URL on current line"))))
+  (let* ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+         (pr (or (crs-dashboard-pr-at-point)
+                 (and (string-match "github\\.com/\\([^/]+\\)/\\([^/]+\\)/pull/\\([0-9]+\\)" line)
+                      (list (match-string 1 line)
+                            (match-string 2 line)
+                            (string-to-number (match-string 3 line)))))))
+    (unless pr
+      (error "Could not find GitHub PR URL on current line"))
+    (pcase-let* ((`(,owner ,repo ,number) pr)
+                 (project-path (expand-file-name (concat "~/" repo))))
+      (if (file-directory-p project-path)
+          (cd project-path)
+        (message "Directory not found: %s" project-path))
+      (crs-get-review owner repo number))))
 
 (defun crs-visit-file ()
   "Visit the file at point in the code review buffer.

@@ -78,26 +78,75 @@ separately from this repository. See
 
 ```elisp
 (crs-start-server) ;; to start the processing
-(crs-get-reviews)  ;; Load your required reviews into an ephermeral org-mode buffer
+(crs-get-reviews)  ;; Load your required reviews into the reviews buffer
 
 ;; To start a review
-(crs-start-review-at-point)  ;; when your cursor is on a github URL
+(crs-start-review-at-point)  ;; on a PR's row in the reviews buffer, or on a github URL
 
 
 (crs-get-review "C-Hipple" "code-review-server" 1)  ;; Start it directly.
 ```
 
-The reviews buffer lists only the sections that hold a PR: a section whose
-workflow matched nothing is left out rather than shown as a bare `[0/0]` heading.
+#### The reviews buffer
 
-In the reviews buffer, each PR's headline carries its tags: the repository,
-`draft` or `merged`, `conflict` when GitHub reports that the PR's branch conflicts
-with its base (drawn in `crs-list-conflict-face`), `ci_failing` when a check or
-status on an open or draft PR's head commit failed (drawn in
-`crs-list-ci-failing-face`), and the
-[review-ease](ai_features.md#review-ease) rating when that feature is on.
+The reviews buffer lists your PRs one row each, under the section their workflow
+fills. A section that holds no PR is left out.
 
 ![The Emacs client's reviews buffer](img/emacs-list.png)
+
+Each row starts with where the PR stands (`●` open, `○` draft, `◆` merged, `✕`
+closed) and its number and title. After the title comes a `conflict` badge when
+GitHub reports that the branch conflicts with its base, and the
+[auto-approve](ai_features.md#auto-approve) verdict (`auto: yes`, `auto: maybe`,
+`auto: no`) in a section that decides one. The columns the header line names come
+next: the repository, the author, how long ago the PR was opened, its CI (`✓`
+passing, `…` running, `✗` failing), how many comments it has, and its
+[review-ease](ai_features.md#review-ease) rating. A column no PR has anything for
+is left out. Drafts and merged or closed PRs have their titles dimmed. A section
+whose PRs are all merged or closed starts folded (`crs-dashboard-folded-sections`).
+
+`TAB` on a row shows the PR's details under it: its link, branch, when it was
+opened, who approved, asked for changes, commented or is asked to review, each
+team asked to review and where its review stands (`(yours)` marks your teams),
+the failing checks, and the auto-approve verdict.
+
+| Key | Command | |
+|-----|---------|-|
+| `RET` (or a click) | `crs-start-review-at-point` | Open the review of the PR on the row or detail line at point |
+| `TAB` | `crs-dashboard-toggle` | Show or hide the PR's details; on a section heading, fold or unfold the section |
+| `S-TAB` | `crs-dashboard-cycle` | Unfold every section, or fold them all |
+| `n` / `p` | `crs-dashboard-next-pr` / `crs-dashboard-previous-pr` | Step to the next / previous PR |
+| `M-n` / `M-p` | `crs-dashboard-next-section` / `crs-dashboard-previous-section` | Step to the next / previous section |
+| `f` or `/` | `crs-dashboard-filter` | Show only the PRs matching every word given (empty shows them all) |
+| `b` | `crs-dashboard-browse` | Open the PR on GitHub |
+| `w` | `crs-dashboard-copy-url` | Copy the PR's link |
+| `M` | `crs-show-change-diagram` | Draw the PR's [change diagram](ai_features.md#change-diagram) |
+| `g` | `crs-refresh-reviews` | Read the list again |
+| `?` / `h` | `describe-mode` | List every key |
+| `q` | `quit-window` | Close the window |
+
+The filter's words are looked for in each PR's title, repository, author,
+section, number (`#123`), state (`open`, `draft`, `merged`, `closed`), review ease
+and teams, and `conflict`, `failing` and `auto-yes` / `auto-maybe` / `auto-no`
+match the PRs they apply to: `f hooks failing` shows the failing PRs in the
+`hooks-gateway` repository.
+
+With evil, the same keys work in normal and motion state, except that `gj` / `gk`
+step between PRs, `]]` / `[[` between sections, `Y` copies the link and `gr`
+reads the list again.
+
+The buffer reads the list again by itself a couple of seconds after the server
+says a PR changed (`Server.PRUpdated`: sent as [webhook](webhooks.md) deliveries
+change PRs, and when a review you submit moves a PR between sections), keeping your place, what you folded and opened, and the
+filter. `crs-dashboard-auto-refresh` turns that off. It is drawn for its window's
+width, and again when that changes.
+
+Set `crs-list-style` to `org` to show the server's org-mode outline of the list
+instead, as the client did before. Each PR's headline there carries its tags: the
+repository, `draft` or `merged`, `conflict` (drawn in `crs-list-conflict-face`),
+`ci_failing` (in `crs-list-ci-failing-face`) and the review-ease rating; `RET`
+works on a PR's URL line. Only the org outline shows `crs-include-comments-tree`'s
+comments.
 
 Starting a review will then load a new code-review buffer which you can read the review, make comments, and submit your review.
 

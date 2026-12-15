@@ -26,7 +26,11 @@
 (blink-cursor-mode -1)
 (require 'crs-client)
 (setq frame-resize-pixelwise t)
-(set-frame-size (selected-frame) 1600 1000 t)
+;; The frame's text area, less its fringes, so the frame fills the screen
+;; and no wider: a line as wide as the window stays on the screenshot.
+(set-frame-size (selected-frame)
+                (- 1600 (frame-fringe-width) (* 2 (frame-internal-border-width)))
+                1000 t)
 
 ;; Wash the diff through git-delta, as the renderer's `delta-wash' does with
 ;; magit-delta installed.  This stands in for magit-delta's washer (from MELPA) with the
@@ -77,19 +81,15 @@ CROP, an ImageMagick geometry such as \"1600x400+0+0\", keeps only that part."
 
 (defvar crs-shot-steps
   (list
-   ;; The review list, Needs Review and its first PR unfolded.
+   ;; The review list, its first PR's details open.
    (cons 0 (lambda () (crs-get-reviews)))
    (cons 3 (lambda ()
              (switch-to-buffer crs-reviews-buffer-name)
              (delete-other-windows)
              (goto-char (point-min))
-             (re-search-forward "^\\* TODO Needs Review")
-             (crs-list-toggle-heading)
-             (re-search-forward "^\\*\\* TODO Report a merged")
-             (beginning-of-line)
-             (crs-list-toggle-heading)
-             (goto-char (point-min))))
-   (cons 1 (lambda () (crs-shot "emacs-list" "1600x380+0+0")))
+             (crs-dashboard-next-pr)
+             (crs-dashboard-toggle)))
+   (cons 1 (lambda () (crs-shot "emacs-list" "1600x430+0+0")))
    (cons 0 (lambda () (crs-get-review "acme" "code-review-server" 315)))
    ;; The top of the review: the PR's header and description, the
    ;; conversation folded.

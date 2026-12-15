@@ -367,6 +367,8 @@ export default function PRList({
         updates: [],
         listChanges: [],
     });
+    // Whether a list has loaded on this page.
+    const loadedOnce = useRef(false);
     const refreshLive = async (newUpdates: PRUpdate[], newListChange?: ReviewsChanged) => {
         pendingReport.current.updates.push(...newUpdates);
         if (newListChange) pendingReport.current.listChanges.push(newListChange);
@@ -388,7 +390,11 @@ export default function PRList({
         );
         setItems(loaded);
         setLoadError(false);
-        const merged = mergeReviewsChanged(listChanges);
+        // A page that never had a list has nothing to say changed: every row
+        // would read as new.
+        const hadList = loadedOnce.current;
+        loadedOnce.current = true;
+        const merged = hadList ? mergeReviewsChanged(listChanges) : null;
         // Named from this page's own list: the server's may be measured from
         // a list another tab read.
         const listChange = merged && listChangeSeen(items, loaded, merged);
@@ -446,6 +452,7 @@ export default function PRList({
             const loaded = res.items || [];
             setItems(loaded);
             setLoadError(false);
+            loadedOnce.current = true;
 
             // Warm up plugin output for every visible PR so execution is already
             // underway by the time the user opens a PR or its plugin panel.

@@ -449,11 +449,12 @@ point and each window's point and start stay on the heading they were on."
                             t)
           (set-window-point w (crs-list--position-of (nth 1 entry))))))))
 
-(defun crs--get-reviews-org (&optional quiet)
+(defun crs--get-reviews-org (&optional quiet after)
   "Read the review list and show the server's org outline of it.
 QUIET reads it again into the outline already shown, keeping its folds
 and place, without displaying it or saying so; it does nothing if the
-buffer has gone over to something else meanwhile."
+buffer has gone over to something else meanwhile.  AFTER, when given, is
+called with no arguments once a quiet read is drawn."
   (crs--send-request
    "RPCHandler.GetAllReviews"
    ;; Ask the server to leave out the per-PR subtrees this buffer never
@@ -473,7 +474,8 @@ buffer has gone over to something else meanwhile."
            (let ((buffer (get-buffer crs-reviews-buffer-name)))
              (when (and buffer content
                         (eq (buffer-local-value 'major-mode buffer) 'crs-list-mode))
-               (crs-list--show-quietly buffer rendered)))
+               (crs-list--show-quietly buffer rendered)
+               (when after (funcall after))))
          (let ((buffer (get-buffer-create crs-reviews-buffer-name)))
            (with-current-buffer buffer
              (let ((inhibit-read-only t))

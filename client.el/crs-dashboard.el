@@ -31,7 +31,7 @@
 (require 'subr-x)
 
 (declare-function crs-get-reviews "crs-list-mode")
-(declare-function crs--get-reviews-org "crs-list-mode" (&optional quiet))
+(declare-function crs--get-reviews-org "crs-list-mode" (&optional quiet after))
 (declare-function crs-start-review-at-point "crs-review")
 
 ;;; --- Options ---
@@ -218,6 +218,10 @@ A section not in it is folded as `crs-dashboard-folded-sections' says.")
 
 (defvar-local crs-dashboard--width nil
   "The width, in columns, the buffer was last drawn for.")
+
+(defvar crs-dashboard--announce nil
+  "Non-nil when a Server.ReviewsChanged awaits the next quiet read.
+That read says which PRs came and went from what the buffer showed.")
 
 (defvar crs-dashboard--refresh-timer nil
   "The timer that reads the list again after a burst of PR changes.")
@@ -969,8 +973,9 @@ BUFFER keeps what was folded, opened and filtered in it before."
     (crs-dashboard--redraw))
   buffer)
 
-(defun crs-dashboard--fetch (buffer &optional show)
-  "Read the list from the server into BUFFER, displaying it when SHOW."
+(defun crs-dashboard--fetch (buffer &optional show after)
+  "Read the list from the server into BUFFER, displaying it when SHOW.
+AFTER, when given, is called with no arguments once it is drawn."
   (crs--send-request
    "RPCHandler.GetAllReviews"
    ;; The dashboard reads the items; the org text only for the details
@@ -990,6 +995,7 @@ BUFFER keeps what was folded, opened and filtered in it before."
          ;; Displayed first, so it is drawn for its window's width.
          (when show (display-buffer buffer))
          (crs-dashboard-show result buffer)
+         (when after (funcall after))
          (when show
            (message "%d PRs in '%s'" (length (cdr (assq 'items result)))
                     (buffer-name buffer)))))))))
@@ -1022,28 +1028,53 @@ keeping its folds and place (`crs--get-reviews-org')."
   (setq crs-dashboard--refresh-timer nil)
   (let ((buffer (crs--reviews-list-buffer)))
     (when (and buffer crs--process (process-live-p crs--process))
-      (if (eq (buffer-local-value 'major-mode buffer) 'crs-dashboard-mode)
-          (crs-dashboard--fetch buffer)
-        (crs--get-reviews-org t)))))
+      (let ((after
+             (when crs-dashboard--announce
+               (setq crs-dashboard--announce nil)
+               (let ((before (crs--reviews-buffer-pr-keys buffer)))
+                 (lambda ()
+                   (let ((text (crs--reviews-changed-message
+                                before (crs--reviews-buffer-pr-keys buffer))))
+                     (when text (message "%s" text))))))))
+        (if (eq (buffer-local-value 'major-mode buffer) 'crs-dashboard-mode)
+            (crs-dashboard--fetch buffer nil after)
+          (crs--get-reviews-org t after))))))
 
 (defconst crs-dashboard--refresh-methods
   '("Server.PRUpdated" "Server.ReviewsChanged")
   "The notifications after which the reviews buffer reads the list again.")
 
-(defun crs--reviews-changed-message (data)
-  "What to say about a Server.ReviewsChanged notification's DATA, or nil.
-Names the PRs that joined the list and those that left it, each once
-however many sections list it; a PR that only moved between sections,
-or a row that only reads differently, says nothing."
-  (let* ((key (lambda (row)
-                (format "%s/%s#%s" (cdr (assq 'owner row)) (cdr (assq 'repo row))
-                        (cdr (assq 'number row)))))
-         (keys (lambda (rows) (delete-dups (mapcar key (append rows nil)))))
-         (added (funcall keys (cdr (assq 'added data))))
-         (removed (funcall keys (cdr (assq 'removed data))))
-         (joined (seq-difference added removed))
-         (left (seq-difference removed added))
-         (parts nil))
+(defun crs--reviews-buffer-pr-keys (buffer)
+  "The PRs BUFFER lists, as \"owner/repo#number\" strings, each once.
+A dashboard's from its items; the org outline's from the PR URLs in it."
+  (with-current-buffer buffer
+    (delete-dups
+     (if (derived-mode-p 'crs-dashboard-mode)
+         (mapcar (lambda (item)
+                   (format "%s/%s#%s" (cdr (assq 'owner item)) (cdr (assq 'repo item))
+                           (cdr (assq 'number item))))
+                 crs-dashboard--items)
+       (let (keys)
+         (save-excursion
+           (goto-char (point-min))
+           (while (re-search-forward
+                   "https?://[^/ \t\n]+/\\([^/ \t\n]+\\)/\\([^/ \t\n]+\\)/pull/\\([0-9]+\\)"
+                   nil t)
+             (push (format "%s/%s#%s" (match-string-no-properties 1)
+                           (match-string-no-properties 2)
+                           (match-string-no-properties 3))
+                   keys)))
+         (nreverse keys))))))
+
+(defun crs--reviews-changed-message (before after)
+  "What to say about the list going from BEFORE to AFTER, or nil.
+Both are PR keys (`crs--reviews-buffer-pr-keys'): what the buffer showed
+and shows now.  The server's own added and removed rows are measured
+from the list it last announced, so may name a PR this buffer already
+had; this names only what came and went here."
+  (let ((joined (seq-difference after before))
+        (left (seq-difference before after))
+        (parts nil))
     (when joined
       (push (format "new: %s" (string-join joined ", ")) parts))
     (when left
@@ -1051,18 +1082,17 @@ or a row that only reads differently, says nothing."
     (when parts
       (format "Review list changed — %s" (string-join (nreverse parts) "; ")))))
 
-(defun crs-dashboard--on-notification (method data)
+(defun crs-dashboard--on-notification (method _data)
   "Read the reviews buffer's list again after a burst of list changes.
 METHOD is a notification's method: Server.PRUpdated or
-Server.ReviewsChanged (whose DATA says which PRs came and went) start or
-restart the wait; any other is ignored.  Covers the dashboard and the org
+Server.ReviewsChanged start or restart the wait, the latter also saying,
+once read, which PRs came and went; any other is ignored.  Covers the dashboard and the org
 outline alike."
   (when (and crs-dashboard-auto-refresh
              (member method crs-dashboard--refresh-methods)
              (crs--reviews-list-buffer))
     (when (equal method "Server.ReviewsChanged")
-      (let ((text (crs--reviews-changed-message data)))
-        (when text (message "%s" text))))
+      (setq crs-dashboard--announce t))
     (when (timerp crs-dashboard--refresh-timer)
       (cancel-timer crs-dashboard--refresh-timer))
     (setq crs-dashboard--refresh-timer

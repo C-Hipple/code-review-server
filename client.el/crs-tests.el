@@ -5172,7 +5172,7 @@ What was folded by hand stays so as the list is read again."
                    (lambda (_ _ fn &rest _) (setq scheduled fn) (timer-create)))
                   ((symbol-function 'process-live-p) (lambda (_) t))
                   ((symbol-function 'crs--get-reviews-org)
-                   (lambda (&optional quiet) (setq asked (list quiet)))))
+                   (lambda (&optional quiet _after) (setq asked (list quiet)))))
           (with-current-buffer (get-buffer-create crs-reviews-buffer-name)
             (insert crs-test--org-list)
             (crs-list-mode))
@@ -5233,18 +5233,59 @@ above it went, yet point stays on its detail line."
       (should (save-excursion (forward-line -1) (looking-at-p "\\* TODO Team"))))))
 
 (ert-deftest crs-test-reviews-changed-message ()
-  "Names the PRs that came and went, not those that only moved."
-  (let ((row (lambda (repo number &optional section)
-               `((owner . "acme") (repo . ,repo) (number . ,number)
-                 (title . "T") (section . ,(or section "Mine"))))))
-    (should (equal (crs--reviews-changed-message
-                    `((added . [,(funcall row "app" 1) ,(funcall row "app" 1 "Team")
-                                ,(funcall row "app" 2 "Team")])
-                      (removed . [,(funcall row "lib" 3) ,(funcall row "app" 2)])
-                      (changed . [])))
-                   "Review list changed — new: acme/app#1; gone: acme/lib#3"))
-    (should-not (crs--reviews-changed-message
-                 `((added . []) (removed . []) (changed . [,(funcall row "app" 1)]))))))
+  "Names the PRs that came and went from the buffer, not the server's diff."
+  (should (equal (crs--reviews-changed-message
+                  '("acme/app#2" "acme/lib#3") '("acme/app#1" "acme/app#2"))
+                 "Review list changed — new: acme/app#1; gone: acme/lib#3"))
+  (should-not (crs--reviews-changed-message '("acme/app#1") '("acme/app#1"))))
+
+(ert-deftest crs-test-reviews-buffer-pr-keys-org ()
+  "The org outline's PRs come from its URLs, each once."
+  (with-temp-buffer
+    (insert crs-test--org-list
+            "** TODO Fix gadget overflow\t\t:gadgets:\n"
+            "   URL: https://github.com/acme/gadgets/pull/7\n")
+    (crs-list-mode)
+    (should (equal (crs--reviews-buffer-pr-keys (current-buffer))
+                   '("acme/gadgets#7" "acme/widgets#42" "acme/lib#3")))))
+
+(ert-deftest crs-test-reviews-changed-says-what-the-buffer-gained ()
+  "After a Server.ReviewsChanged the quiet read names what this buffer gained."
+  (let ((crs-reviews-buffer-name " *crs-test-reviews*")
+        (crs-dashboard-auto-refresh t)
+        (crs-dashboard--refresh-timer nil)
+        (crs-dashboard--announce nil)
+        (crs--process 'fake)
+        (scheduled nil)
+        (said nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'run-at-time)
+                   (lambda (_ _ fn &rest _) (setq scheduled fn) (timer-create)))
+                  ((symbol-function 'process-live-p) (lambda (_) t))
+                  ((symbol-function 'message)
+                   (lambda (fmt &rest args) (setq said (apply #'format fmt args))))
+                  ((symbol-function 'crs--get-reviews-org)
+                   (lambda (&optional _quiet after)
+                     (with-current-buffer crs-reviews-buffer-name
+                       (let ((inhibit-read-only t))
+                         (goto-char (point-max))
+                         (insert "** TODO New\t\t:app:\n"
+                                 "   URL: https://github.com/acme/app/pull/9\n")))
+                     (funcall after))))
+          (with-current-buffer (get-buffer-create crs-reviews-buffer-name)
+            (insert crs-test--org-list)
+            (crs-list-mode))
+          ;; The server names #42 too, which this buffer already shows.
+          (crs-dashboard--on-notification
+           "Server.ReviewsChanged"
+           '((added . [((owner . "acme") (repo . "widgets") (number . 42))])))
+          (should-not said)
+          (funcall scheduled)
+          (should (equal said "Review list changed — new: acme/app#9"))
+          (should-not crs-dashboard--announce))
+      (setq crs-dashboard--refresh-timer nil)
+      (when (get-buffer crs-reviews-buffer-name)
+        (kill-buffer crs-reviews-buffer-name)))))
 
 (ert-deftest crs-test-dashboard-keys-bound ()
   "The dashboard's keys reach its commands."

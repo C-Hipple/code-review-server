@@ -199,7 +199,7 @@ func TestApplyReprocessedPRLeavesProjectListAdditionsToTheCycle(t *testing.T) {
 		Repos:        []string{owner + "/" + repo},
 		Filters:      []git_tools.PRFilter{matchAllFilter},
 		SectionTitle: "Project",
-		JiraEpic:     "ABC-1",
+		JiraEpics:    []string{"ABC-1"},
 	}
 
 	reprocess(db, []Workflow{project}, reprocessTestPR(owner, repo, number))

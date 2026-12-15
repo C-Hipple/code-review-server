@@ -17,7 +17,8 @@ export interface WorkflowEntry {
     Owner?: string;
     Repo?: string;
     Repos?: string[] | null;
-    JiraEpic?: string;
+    /** ProjectListWorkflow: the epics whose child issues' PRs it lists. */
+    JiraEpics?: string[] | null;
     Filters?: string[] | null;
     SectionTitle: string;
     PRState?: string;
@@ -412,7 +413,7 @@ export function cleanDraft(draft: ConfigDraft): ConfigDraft {
             Name: workflow.Name?.trim() ?? '',
             SectionTitle: workflow.SectionTitle?.trim() ?? '',
             Repo: workflow.Repo?.trim(),
-            JiraEpic: workflow.JiraEpic?.trim(),
+            JiraEpics: cleanList(workflow.JiraEpics),
             RankPrompt: workflow.RankPrompt?.trim(),
             AutoApprovePrompt: workflow.AutoApprovePrompt?.trim(),
             AutoApprovePlugins: cleanList(workflow.AutoApprovePlugins),
@@ -565,9 +566,16 @@ export function validateDraft(
             }
         });
 
-        if (workflow.WorkflowType === 'ProjectListWorkflow' && !workflow.JiraEpic?.trim()) {
+        if (
+            workflow.WorkflowType === 'ProjectListWorkflow' &&
+            cleanList(workflow.JiraEpics).length === 0
+        ) {
             problems.push(
-                workflowError(index, 'JiraEpic', 'is required (the Jira epic key, e.g. BOARD-123)')
+                workflowError(
+                    index,
+                    'JiraEpics',
+                    'is required (one or more Jira epic keys, e.g. BOARD-123)'
+                )
             );
         }
 

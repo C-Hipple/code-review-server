@@ -24,11 +24,17 @@ import (
 // so a round-trip through the config RPCs doesn't litter it with empty
 // strings and false booleans.
 type RawWorkflow struct {
-	WorkflowType   string   `toml:"WorkflowType"`
-	Name           string   `toml:"Name"`
-	Owner          string   `toml:"Owner,omitempty"`
-	Repo           string   `toml:"Repo,omitempty"`
-	Repos          []string `toml:"Repos,omitempty"`
+	WorkflowType string   `toml:"WorkflowType"`
+	Name         string   `toml:"Name"`
+	Owner        string   `toml:"Owner,omitempty"`
+	Repo         string   `toml:"Repo,omitempty"`
+	Repos        []string `toml:"Repos,omitempty"`
+	// JiraEpics are the Jira epics a ProjectListWorkflow lists the PRs of:
+	// those linked from the epics' child issues, in one section.
+	JiraEpics []string `toml:"JiraEpics,omitempty"`
+	// JiraEpic is the single-epic form JiraEpics replaced. parseConfig folds it
+	// into JiraEpics, so nothing past parsing reads it, and a client that saves
+	// the workflow back writes JiraEpics instead.
 	JiraEpic       string   `toml:"JiraEpic,omitempty"`
 	Filters        []string `toml:"Filters,omitempty"`
 	SectionTitle   string   `toml:"SectionTitle"`
@@ -1082,6 +1088,7 @@ func parseConfig(data []byte) (*Config, error) {
 		if intermediate_config.Workflows[i].GithubUsername == "" {
 			intermediate_config.Workflows[i].GithubUsername = intermediate_config.GithubUsername
 		}
+		foldJiraEpic(&intermediate_config.Workflows[i])
 	}
 
 	repoLocation := intermediate_config.RepoLocation
@@ -1126,6 +1133,22 @@ func parseConfig(data []byte) (*Config, error) {
 			Model:        intermediate_config.LegacyModel,
 		},
 	}, nil
+}
+
+// foldJiraEpic moves a workflow's single-epic JiraEpic to the front of its
+// JiraEpics, unless JiraEpics already names it (keys are case-insensitive).
+func foldJiraEpic(wf *RawWorkflow) {
+	epic := strings.TrimSpace(wf.JiraEpic)
+	wf.JiraEpic = ""
+	if epic == "" {
+		return
+	}
+	for _, listed := range wf.JiraEpics {
+		if strings.EqualFold(strings.TrimSpace(listed), epic) {
+			return
+		}
+	}
+	wf.JiraEpics = append([]string{epic}, wf.JiraEpics...)
 }
 
 // Initialize loads the configuration from the config file and initializes the database.

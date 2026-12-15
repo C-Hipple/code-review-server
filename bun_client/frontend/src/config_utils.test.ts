@@ -44,7 +44,7 @@ const workflowTypes: WorkflowTypeInfo[] = [
         name: 'ProjectListWorkflow',
         description: '',
         deprecated: false,
-        required_fields: ['JiraEpic'],
+        required_fields: ['JiraEpics'],
         optional_fields: [],
     },
 ];
@@ -141,6 +141,7 @@ describe('cleanDraft', () => {
             SectionTitle: ' My PRs ',
             Repos: ['owner/other ', ''],
             Teams: [' team-a', ''],
+            JiraEpics: [' BOARD-1', '', 'BOARD-2 '],
             Filters: ['FilterByLabel: needs review '],
         };
 
@@ -151,6 +152,7 @@ describe('cleanDraft', () => {
         expect(cleaned.Workflows[0].SectionTitle).toBe('My PRs');
         expect(cleaned.Workflows[0].Repos).toEqual(['owner/other']);
         expect(cleaned.Workflows[0].Teams).toEqual(['team-a']);
+        expect(cleaned.Workflows[0].JiraEpics).toEqual(['BOARD-1', 'BOARD-2']);
         expect(cleaned.Workflows[0].Filters).toEqual(['FilterByLabel:needs review']);
     });
 
@@ -398,7 +400,13 @@ describe('validateDraft', () => {
     test('requires a Jira epic for project list workflows', () => {
         const draft = baseDraft();
         draft.Workflows[0].WorkflowType = 'ProjectListWorkflow';
-        expect(validate(draft)[0].field).toBe('JiraEpic');
+        expect(validate(draft)[0].field).toBe('JiraEpics');
+
+        draft.Workflows[0].JiraEpics = [' ', ''];
+        expect(validate(draft)[0].field).toBe('JiraEpics');
+
+        draft.Workflows[0].JiraEpics = ['BOARD-1', ' BOARD-2'];
+        expect(validate(draft)).toEqual([]);
     });
 
     test('requires a repo for the single repo workflow', () => {

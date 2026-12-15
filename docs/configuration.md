@@ -95,7 +95,7 @@ Per workflow:
 - A `Repos` entry is not in `owner/repo` form, or a `Teams` entry is empty.
 - `PRState` is set to something other than `open`, `closed`, or `all`.
 - The workflow has no repositories to work with: neither its own `Repos` nor a root-level `Repos` list. (The search-driven types — `WaitingOnMeWorkflow` and `MyReviewRequestsWorkflow` — need no repositories and are exempt.)
-- `ProjectListWorkflow` is missing `JiraEpic`, or `SingleRepoSyncReviewRequestsWorkflow` is missing a valid `Repo`.
+- `ProjectListWorkflow` has no `JiraEpics` (or an empty entry in it), or `SingleRepoSyncReviewRequestsWorkflow` is missing a valid `Repo`.
 - `Forge` names a forge the config doesn't define, or the workflow lists a repository that another workflow lists on a different forge (see [Forges](#forges)).
 
 Plugins and AI features:
@@ -259,9 +259,11 @@ Filters = ["FilterMyPRs"]  # Explicitly add this filter
 
 #### ProjectListWorkflow (JIRA Integration)
 
-The `ProjectListWorkflow` pulls information from Jira to build a realtime list of all PRs which are linked to children cards of the Jira epic given in the config.
+The `ProjectListWorkflow` pulls information from Jira to build a realtime list of all PRs which are linked to children cards of the Jira epics given in the config.
 
-A project often spans more than one repository, so `Repos` takes a list, just like the other workflow types. Every repo in the list is checked against the epic's linked PRs, each repo's PRs are evaluated independently, and they all land in the same section — one workflow covers the whole project. If `Repos` is omitted the workflow falls back to the root-level `Repos` list.
+A project often spans more than one epic, so `JiraEpics` takes a list: the PRs linked from the children of every epic in it land in the one section, each PR once even when issues in several epics link it. However many epics there are, the workflow asks Jira for their children in a single search (`parent in (...)`), then looks up the PR linked from each child issue — Jira has no batch endpoint for those, so it makes one request per issue, at most eight at a time.
+
+A project often spans more than one repository too, so `Repos` takes a list, just like the other workflow types. Every repo in the list is checked against the epics' linked PRs, each repo's PRs are evaluated independently, and they all land in the same section — one workflow covers the whole project. If `Repos` is omitted the workflow falls back to the root-level `Repos` list.
 
 ```bash
 export JIRA_API_TOKEN="Jira API Token"
@@ -276,10 +278,12 @@ WorkflowType = "ProjectListWorkflow"
 Name = "Project - Example"
 Repos = ["C-Hipple/diff-lsp", "C-Hipple/code-review-server"]
 SectionTitle = "Diff LSP Upgrade Project"
-JiraEpic = "BOARD-123" # the epic key
+JiraEpics = ["BOARD-123", "BOARD-456"] # the epic keys
 ```
 
-Repos are matched on the full `owner/repo` pair, so a project can span repos that share a short name under different owners. PRs linked to the epic from a repo outside the list are ignored.
+The singular `JiraEpic = "BOARD-123"` from before `JiraEpics` existed is still read, as a one-epic list; saving the workflow from a client writes it as `JiraEpics`.
+
+Repos are matched on the full `owner/repo` pair, so a project can span repos that share a short name under different owners. PRs linked to the epics from a repo outside the list are ignored.
 
 The singular `Owner`/`Repo` pair is still accepted for a single-repo project, but `Repos` is preferred:
 
@@ -290,7 +294,7 @@ Name = "Project - Single Repo"
 Owner = "C-Hipple"
 Repo = "diff-lsp"
 SectionTitle = "Diff LSP Upgrade Project"
-JiraEpic = "BOARD-123"
+JiraEpics = ["BOARD-123"]
 ```
 
 ## Release Checking

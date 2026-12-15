@@ -253,6 +253,48 @@ Command = "echo 2"
 		})
 	}
 }
+
+// A ProjectListWorkflow written with the single-epic JiraEpic reads as the
+// JiraEpics list, so nothing past parsing has two forms to handle.
+func TestParseConfigFoldsJiraEpicIntoJiraEpics(t *testing.T) {
+	cfg, err := parseConfig([]byte(`
+[[Workflows]]
+WorkflowType = "ProjectListWorkflow"
+Name = "legacy"
+SectionTitle = "Legacy"
+JiraEpic = " BOARD-1 "
+
+[[Workflows]]
+WorkflowType = "ProjectListWorkflow"
+Name = "both"
+SectionTitle = "Both"
+JiraEpic = "BOARD-3"
+JiraEpics = ["BOARD-2", "board-3"]
+
+[[Workflows]]
+WorkflowType = "ProjectListWorkflow"
+Name = "list"
+SectionTitle = "List"
+JiraEpics = ["BOARD-4", "BOARD-5"]
+`))
+	if err != nil {
+		t.Fatalf("parseConfig() error = %v", err)
+	}
+	want := [][]string{
+		{"BOARD-1"},
+		{"BOARD-2", "board-3"}, // already listed, in another case
+		{"BOARD-4", "BOARD-5"},
+	}
+	for i, wf := range cfg.RawWorkflows {
+		if !slices.Equal(wf.JiraEpics, want[i]) {
+			t.Errorf("workflow %q: JiraEpics = %q, want %q", wf.Name, wf.JiraEpics, want[i])
+		}
+		if wf.JiraEpic != "" {
+			t.Errorf("workflow %q: JiraEpic = %q, want it folded into JiraEpics", wf.Name, wf.JiraEpic)
+		}
+	}
+}
+
 func TestParseConfigReadsGitHubAPIRoutes(t *testing.T) {
 	got, err := parseConfig([]byte(`
 [GitHubAPI]

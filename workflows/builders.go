@@ -203,7 +203,7 @@ func BuildProjectListWorkflow(raw *config.RawWorkflow, repos *[]string, jiraDoma
 		Forge:                raw.Forge,
 		Repos:                workflowRepos,
 		JiraDomain:           jiraDomain,
-		JiraEpic:             raw.JiraEpic,
+		JiraEpics:            raw.JiraEpics,
 		Filters:              filters,
 		SectionTitle:         raw.SectionTitle,
 		IncludeDiff:          raw.IncludeDiff,

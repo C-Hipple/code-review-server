@@ -1396,7 +1396,7 @@ Field names match the TOML keys. See [Configuration](configuration.md) for what 
 | `Owner`                | string    | Repository owner, for configs using the singular `Owner`/`Repo` form      |
 | `Filters`              | []string  | Filter names, argument-taking ones written as `FilterByLabel:bug`         |
 | `Teams`                | []string  | Team slugs whose review requests should match                             |
-| `JiraEpic`             | string    | Epic key (`ProjectListWorkflow`)                                          |
+| `JiraEpics`            | []string  | Epic keys (`ProjectListWorkflow`); a file's single-epic `JiraEpic` is read into it, and `JiraEpic` is always empty here |
 | `PRState`              | string    | `open`, `closed`, or `all`; empty means `open`                            |
 | `IncludeDiff`          | bool      | Include the full diff in the section body                                 |
 | `GithubUsername`       | string    | Per-workflow username; inherits the root-level one when empty             |

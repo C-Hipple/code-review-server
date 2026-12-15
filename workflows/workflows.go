@@ -157,8 +157,10 @@ type ProjectListWorkflow struct {
 	Filters      []git_tools.PRFilter
 	SectionTitle string
 	JiraDomain   string
-	JiraEpic     string
-	IncludeDiff  bool
+	// JiraEpics are the epics whose child issues' linked PRs the section
+	// lists, all of them in the one section.
+	JiraEpics   []string
+	IncludeDiff bool
 
 	// DesktopNotifications overrides the global setting for this workflow.
 	// nil means inherit the global config.
@@ -203,9 +205,9 @@ func (w ProjectListWorkflow) Run(prs []*github.PullRequest, c chan FileChanges, 
 	if err != nil {
 		return RunResult{}, errors.New("Section Not Found")
 	}
-	if w.JiraEpic == "" {
+	if len(w.JiraEpics) == 0 {
 		// I used to let just define []int for PR #s in config, could easily bring that back
-		return RunResult{}, errors.New("ProjectList requires Jira Epic")
+		return RunResult{}, errors.New("ProjectList requires at least one Jira epic")
 	}
 	if len(w.Repos) == 0 {
 		return RunResult{}, errors.New("ProjectList requires at least one repo")
@@ -218,13 +220,13 @@ func (w ProjectListWorkflow) Run(prs []*github.PullRequest, c chan FileChanges, 
 		return RunResult{}, errors.New("ProjectList has no valid repos")
 	}
 
-	// A lookup that failed partway leaves PRs out that are still in the epic.
+	// A lookup that failed partway leaves PRs out that are still in an epic.
 	// Pruning on it would drop them now and add them back (and notify) on the
 	// next cycle that gets through, so the PRs already held stay this time.
 	complete := true
-	prsByRepo, err := jira.GetProjectPRKeys(w.JiraDomain, w.JiraEpic, refs)
+	prsByRepo, err := jira.GetProjectPRKeys(w.JiraDomain, w.JiraEpics, refs)
 	if err != nil {
-		slog.Warn("Jira lookup incomplete; keeping the PRs the section holds", "workflow", w.Name, "epic", w.JiraEpic, "error", err)
+		slog.Warn("Jira lookup incomplete; keeping the PRs the section holds", "workflow", w.Name, "epics", w.JiraEpics, "error", err)
 		complete = false
 	}
 

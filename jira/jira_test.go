@@ -8,7 +8,10 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestParsePRURL(t *testing.T) {
@@ -247,7 +250,7 @@ func TestGetProjectPRKeysFollowsSearchPages(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := GetProjectPRKeys(server.URL, "EPIC-1", []RepoRef{ref})
+	got, err := GetProjectPRKeys(server.URL, []string{"EPIC-1"}, []RepoRef{ref})
 	if err != nil {
 		t.Fatalf("GetProjectPRKeys() error = %v", err)
 	}
@@ -263,12 +266,129 @@ func TestGetProjectPRKeysReportsFailedSearch(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := GetProjectPRKeys(server.URL, "EPIC-1", []RepoRef{{Owner: "org-a", Repo: "service"}})
+	got, err := GetProjectPRKeys(server.URL, []string{"EPIC-1"}, []RepoRef{{Owner: "org-a", Repo: "service"}})
 	if err == nil {
 		t.Fatal("GetProjectPRKeys() error = nil, want the failed search reported")
 	}
 	if len(got) != 0 {
 		t.Errorf("GetProjectPRKeys() = %v, want nothing", got)
+	}
+}
+
+// Several epics are one search, not one per epic: the JQL names every epic
+// once, and the PRs of all of them come back together.
+func TestGetProjectPRKeysSearchesAllEpicsAtOnce(t *testing.T) {
+	ref := RepoRef{Owner: "org-a", Repo: "service"}
+	var mu sync.Mutex
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "search/jql") {
+			mu.Lock()
+			queries = append(queries, r.URL.Query().Get("jql"))
+			mu.Unlock()
+			// Issues 1 and 2 are children of the first epic, 3 of the second.
+			json.NewEncoder(w).Encode(JiraSearchResponse{Issues: []Issue{{ID: "1"}, {ID: "2"}, {ID: "3"}}, IsLast: true})
+			return
+		}
+		id := r.URL.Query().Get("issueId")
+		json.NewEncoder(w).Encode(DevStatusResponse{Detail: []DevDetails{{
+			PullRequests: []JiraPullRequestIdentifier{{URL: "https://github.com/org-a/service/pull/" + id}},
+		}}})
+	}))
+	defer server.Close()
+
+	// The repeat, in another case, and the blank entry are dropped.
+	got, err := GetProjectPRKeys(server.URL, []string{"EPIC-1", " EPIC-2 ", "epic-1", ""}, []RepoRef{ref})
+	if err != nil {
+		t.Fatalf("GetProjectPRKeys() error = %v", err)
+	}
+	sort.Ints(got[ref])
+	if want := (map[RepoRef][]int{ref: {1, 2, 3}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("GetProjectPRKeys() = %v, want every epic's PRs %v", got, want)
+	}
+	if want := []string{`parent in ("EPIC-1", "EPIC-2")`}; !reflect.DeepEqual(queries, want) {
+		t.Errorf("searches = %q, want one naming each epic once %q", queries, want)
+	}
+}
+
+func TestGetProjectPRKeysNeedsAnEpic(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s with no epic to search", r.URL)
+	}))
+	defer server.Close()
+
+	got, err := GetProjectPRKeys(server.URL, []string{" "}, []RepoRef{{Owner: "org-a", Repo: "service"}})
+	if err == nil {
+		t.Fatal("GetProjectPRKeys() error = nil, want one for no epic keys")
+	}
+	if len(got) != 0 {
+		t.Errorf("GetProjectPRKeys() = %v, want nothing", got)
+	}
+}
+
+// Two issues (say, stories in different epics) can link the same PR; it is
+// listed once. An issue a shifting search returned twice is looked up once.
+func TestProcessIssuesListsEachPROnce(t *testing.T) {
+	var lookups atomic.Int32
+	inner := devStatusServer(t, map[string]string{
+		"1": "https://github.com/org-a/service/pull/7",
+		"2": "https://github.com/org-a/service/pull/7",
+		"3": "https://github.com/org-a/service/pull/8",
+	})
+	defer inner.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lookups.Add(1)
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	ref := RepoRef{Owner: "org-a", Repo: "service"}
+	got, err := processIssues(server.URL, issues("1", "2", "3", "3"), []RepoRef{ref})
+	if err != nil {
+		t.Fatalf("processIssues() error = %v", err)
+	}
+	sort.Ints(got[ref])
+	if want := (map[RepoRef][]int{ref: {7, 8}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("processIssues() = %v, want each PR once %v", got, want)
+	}
+	if n := lookups.Load(); n != 3 {
+		t.Errorf("dev-status lookups = %d, want 3 (one per distinct issue)", n)
+	}
+}
+
+// Many issues don't mean as many dev-status requests at once.
+func TestProcessIssuesCapsConcurrentLookups(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+		json.NewEncoder(w).Encode(DevStatusResponse{})
+	}))
+	defer server.Close()
+
+	ids := make([]string, 5*devStatusConcurrency)
+	for i := range ids {
+		ids[i] = string(rune('a'+i%26)) + string(rune('0'+i/26))
+	}
+	if _, err := processIssues(server.URL, issues(ids...), []RepoRef{{Owner: "org-a", Repo: "service"}}); err != nil {
+		t.Fatalf("processIssues() error = %v", err)
+	}
+	if p := peak.Load(); p > devStatusConcurrency {
+		t.Errorf("peak concurrent lookups = %d, want at most %d", p, devStatusConcurrency)
+	}
+}
+
+func TestEpicChildrenJQLQuotesKeys(t *testing.T) {
+	got := epicChildrenJQL([]string{"BOARD-1", `odd"key\`})
+	if want := `parent in ("BOARD-1", "odd\"key\\")`; got != want {
+		t.Errorf("epicChildrenJQL() = %s, want %s", got, want)
 	}
 }
 

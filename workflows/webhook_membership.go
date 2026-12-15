@@ -97,7 +97,7 @@ func (w SearchWorkflow) membershipOf(pr *github.PullRequest, _ bool) membership 
 
 func (w SearchWorkflow) includesDiff() bool { return w.IncludeDiff }
 
-// A project list's PRs are the ones its Jira epic links, which a PR can't
+// A project list's PRs are the ones its Jira epics link, which a PR can't
 // say: one it lists is kept while it passes the filters and dropped when it
 // stops, and one it doesn't is left for the next cycle's Jira lookup.
 func (w ProjectListWorkflow) membershipOf(pr *github.PullRequest, listed bool) membership {

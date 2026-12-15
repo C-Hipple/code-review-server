@@ -60,8 +60,8 @@ func TestRegisteredWorkflowTypesAreBuildable(t *testing.T) {
 			switch field {
 			case "Repo":
 				raw.Repo = "owner/repo"
-			case "JiraEpic":
-				raw.JiraEpic = "BOARD-1"
+			case "JiraEpics":
+				raw.JiraEpics = []string{"BOARD-1"}
 			}
 		}
 		built := MatchWorkflows([]config.RawWorkflow{raw}, &repos, "jira.example.com")
@@ -162,8 +162,15 @@ func TestValidateWorkflows(t *testing.T) {
 			name:        "project list without an epic",
 			raw:         config.RawWorkflow{WorkflowType: "ProjectListWorkflow", Name: "w", SectionTitle: "s"},
 			globalRepos: []string{"owner/repo"},
-			wantField:   "JiraEpic",
+			wantField:   "JiraEpics",
 			wantMessage: "required",
+		},
+		{
+			name:        "project list with a blank epic",
+			raw:         config.RawWorkflow{WorkflowType: "ProjectListWorkflow", Name: "w", SectionTitle: "s", JiraEpics: []string{"BOARD-1", " "}},
+			globalRepos: []string{"owner/repo"},
+			wantField:   "JiraEpics",
+			wantMessage: "entry 1 is empty",
 		},
 		{
 			name:        "single repo workflow without a repo",

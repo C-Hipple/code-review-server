@@ -67,7 +67,7 @@ func TestGetPRRequirements(t *testing.T) {
 			name: "ProjectListWorkflow",
 			workflow: ProjectListWorkflow{
 				Repos:      []string{"owner/repo"},
-				JiraEpic:   "EPIC-123",
+				JiraEpics:  []string{"EPIC-123"},
 				JiraDomain: "domain.atlassian.net",
 			},
 			expected: nil,

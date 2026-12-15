@@ -70,8 +70,24 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 
 // runGit runs git in the checkout and returns its stdout.
 func (w *Workspace) runGit(ctx context.Context, args ...string) (string, error) {
+	out, truncated, err := w.gitOutput(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		out += "\n... (git's output was cut short)\n"
+	}
+	if strings.TrimSpace(out) == "" {
+		return "(no output)", nil
+	}
+	return out, nil
+}
+
+// gitOutput runs git in Root and returns its output as it came, without
+// runGit's notes, and whether it was cut at maxGitOutput.
+func (w *Workspace) gitOutput(ctx context.Context, args ...string) (string, bool, error) {
 	if !w.git {
-		return "", errors.New("the checkout is not a git repository")
+		return "", false, errors.New("the checkout is not a git repository")
 	}
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", w.Root, "-c", "core.quotepath=off", "-c", "color.ui=false"}, args...)...)
 	cmd.Env = gitEnv()
@@ -80,22 +96,15 @@ func (w *Workspace) runGit(ctx context.Context, args ...string) (string, error) 
 	cmd.Stdout, cmd.Stderr = stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", false, ctx.Err()
 		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("git %s: %s", args[0], msg)
+		return "", false, fmt.Errorf("git %s: %s", args[0], msg)
 	}
-	out := stdout.String()
-	if stdout.truncated {
-		out += "\n... (git's output was cut short)\n"
-	}
-	if strings.TrimSpace(out) == "" {
-		return "(no output)", nil
-	}
-	return out, nil
+	return stdout.String(), stdout.truncated, nil
 }
 
 // GitTools are the tools that read the checkout's history: git_log,
@@ -206,15 +215,20 @@ func (w *Workspace) gitShowTool() Tool {
 				return "", err
 			}
 			// "./" makes the path relative to Root, which may be below the
-			// repository's top level.
-			content, err := w.runGit(ctx, "show", "--no-textconv", rev+":./"+rel)
+			// repository's top level. The output is the file itself, so it
+			// gets none of runGit's notes.
+			content, truncated, err := w.gitOutput(ctx, "show", "--no-textconv", rev+":./"+rel)
 			if err != nil {
 				return "", err
 			}
 			if isBinary([]byte(content)) {
 				return fmt.Sprintf("%s at %s is a binary file.", rel, rev), nil
 			}
-			return numberLines(rel+" at "+rev, content, in.Start, in.End)
+			out, err := numberLines(rel+" at "+rev, content, in.Start, in.End)
+			if err == nil && truncated {
+				out += fmt.Sprintf("... (only the first %s of the file were read)\n", byteSize(maxGitOutput))
+			}
+			return out, err
 		},
 	}
 }

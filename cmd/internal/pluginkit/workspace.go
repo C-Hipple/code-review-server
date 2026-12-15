@@ -444,12 +444,18 @@ func (w *Workspace) listDirectoryTool() Tool {
 				return "", err
 			}
 			// What git ignores is left out, as find_files leaves it out.
+			// Git is asked about the entries where they are: the path
+			// written may go through a symlink, which git won't follow.
+			base, err := filepath.Rel(w.Root, abs)
+			if err != nil {
+				return "", err
+			}
 			entries := make([]fs.DirEntry, 0, len(all))
 			paths := make([]string, 0, len(all))
 			for _, e := range all {
 				if !isGitName(e.Name()) {
 					entries = append(entries, e)
-					paths = append(paths, path.Join(rel, e.Name()))
+					paths = append(paths, path.Join(filepath.ToSlash(base), e.Name()))
 				}
 			}
 			ignored, err := w.ignored(ctx, paths)

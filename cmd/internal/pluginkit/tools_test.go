@@ -224,6 +224,18 @@ func TestFileToolsRefuseWhatGitIgnores(t *testing.T) {
 	}
 }
 
+// TestListDirectoryThroughASymlink: git won't take a path through a
+// symlink, so the entries are checked where the link leads.
+func TestListDirectoryThroughASymlink(t *testing.T) {
+	ws := testRepo(t)
+	if err := os.Symlink("lib", filepath.Join(ws.Root, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, ws.FileTools(), "list_directory", `{"path": "docs"}`); !strings.HasPrefix(out, "docs:\n") || !strings.Contains(out, "  greet.go (") {
+		t.Errorf("list_directory docs = %q", out)
+	}
+}
+
 // TestFileListDoesNotWalkAGitCheckout: when git can't list a checkout's
 // files, a search fails rather than walk them, ignored ones and all.
 func TestFileListDoesNotWalkAGitCheckout(t *testing.T) {
@@ -352,6 +364,23 @@ func TestWorkspaceFor(t *testing.T) {
 	json.Unmarshal([]byte(`{"repo_path": "/r", "worktree_path": "/w"}`), &md)
 	if md.RepoPath != "/r" || md.WorktreePath != "/w" {
 		t.Errorf("metadata = %+v", md)
+	}
+}
+
+// TestGitShowOfAnEmptyFile: git_show's file is the file itself, without
+// runGit's "(no output)".
+func TestGitShowOfAnEmptyFile(t *testing.T) {
+	ws := testRepo(t)
+	if err := os.WriteFile(filepath.Join(ws.Root, "empty.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "empty.txt"}, {"-c", "user.name=Alice", "-c", "user.email=alice@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Add an empty file"}} {
+		if out, err := exec.Command("git", append([]string{"-C", ws.Root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if out := mustRun(t, ws.GitTools(), "git_show", `{"path": "empty.txt"}`); out != "(empty.txt at HEAD is empty)" {
+		t.Errorf("git_show = %q", out)
 	}
 }
 

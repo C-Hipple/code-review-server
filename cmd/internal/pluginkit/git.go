@@ -310,7 +310,9 @@ func (w *Workspace) gitBlameTool() Tool {
 			if rel == "." {
 				return "", errors.New("path is required")
 			}
-			gitArgs := []string{"blame", "--date=short"}
+			// Unlike log, show and diff, blame runs a textconv driver
+			// unless told not to, and the PR's .gitattributes picks it.
+			gitArgs := []string{"blame", "--no-textconv", "--date=short"}
 			start := max(in.Start, 1)
 			end := in.End
 			if end < start {

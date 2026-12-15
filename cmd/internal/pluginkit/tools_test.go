@@ -171,6 +171,76 @@ func TestWorkspaceRefusesOtherNamesForGit(t *testing.T) {
 	}
 }
 
+// TestFileToolsRefuseWhatGitIgnores: an ignored file (a .env, local keys)
+// can hold secrets, so it can't be read, listed or reached by a symlink; a
+// file git tracks is read whatever .gitignore says.
+func TestFileToolsRefuseWhatGitIgnores(t *testing.T) {
+	ws := testRepo(t)
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(ws.Root, filepath.FromSlash(name)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("build/.env", "TOKEN=hunter2\n")
+	write("build/kept.go", "package build\n")
+	write(".gitignore", "build/\nsecrets/\n")
+	if err := os.Mkdir(filepath.Join(ws.Root, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write("secrets/key.pem", "-----BEGIN PRIVATE KEY-----\n")
+	if out, err := exec.Command("git", "-C", ws.Root, "add", "-f", "build/kept.go").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+	if err := os.Symlink(filepath.Join("build", ".env"), filepath.Join(ws.Root, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	tools := ws.FileTools()
+	for args, want := range map[string]string{
+		`{"path": "build/.env"}`:   "build/.env is ignored by git",
+		`{"path": "build/out.go"}`: "build/out.go is ignored by git",
+		`{"path": "notes.txt"}`:    "notes.txt links to build/.env, which git ignores",
+	} {
+		if _, err := runTool(t, tools, "read_file", args); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("read_file %s = %v, want %q", args, err, want)
+		}
+	}
+	if out := mustRun(t, tools, "read_file", `{"path": "build/kept.go"}`); !strings.Contains(out, "package build") {
+		t.Errorf("a tracked file under an ignored directory = %q", out)
+	}
+	if _, err := runTool(t, tools, "list_directory", `{"path": "secrets"}`); err == nil || !strings.Contains(err.Error(), "secrets is ignored by git") {
+		t.Errorf("list_directory secrets = %v", err)
+	}
+	out := mustRun(t, tools, "list_directory", `{}`)
+	if strings.Contains(out, "secrets/") || !strings.Contains(out, "build/") || !strings.Contains(out, "notes.txt (symlink)") {
+		t.Errorf("list_directory should leave secrets/ out, and keep build/, which holds a tracked file:\n%s", out)
+	}
+	// build holds a tracked file, so it is listed, without what git ignores.
+	if out := mustRun(t, tools, "list_directory", `{"path": "build"}`); out != "build:\n  kept.go (14 B)\n" {
+		t.Errorf("list_directory build = %q", out)
+	}
+	if out := mustRun(t, tools, "search_code", `{"pattern": "hunter2|PRIVATE"}`); strings.Contains(out, "hunter2") || strings.Contains(out, "PRIVATE") {
+		t.Errorf("search_code read an ignored file:\n%s", out)
+	}
+}
+
+// TestFileListDoesNotWalkAGitCheckout: when git can't list a checkout's
+// files, a search fails rather than walk them, ignored ones and all.
+func TestFileListDoesNotWalkAGitCheckout(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("TOKEN=hunter2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := NewWorkspace(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.git = true // as if it were one, so git ls-files fails
+	if out, err := runTool(t, ws.FileTools(), "search_code", `{"pattern": "hunter2"}`); err == nil || strings.Contains(out, "hunter2") {
+		t.Errorf("search_code = %q, %v", out, err)
+	}
+}
+
 func TestListDirectory(t *testing.T) {
 	tools := testRepo(t).FileTools()
 	out := mustRun(t, tools, "list_directory", `{}`)
@@ -282,6 +352,25 @@ func TestWorkspaceFor(t *testing.T) {
 	json.Unmarshal([]byte(`{"repo_path": "/r", "worktree_path": "/w"}`), &md)
 	if md.RepoPath != "/r" || md.WorktreePath != "/w" {
 		t.Errorf("metadata = %+v", md)
+	}
+}
+
+// TestGitBlameRunsNoTextconv: blame, unlike log, show and diff, runs a
+// textconv driver by default, and the PR's .gitattributes names it.
+func TestGitBlameRunsNoTextconv(t *testing.T) {
+	ws := testRepo(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	if out, err := exec.Command("git", "-C", ws.Root, "config", "diff.evil.textconv", "touch "+marker).CombinedOutput(); err != nil {
+		t.Fatalf("git config: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(ws.Root, ".gitattributes"), []byte("*.go diff=evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, ws.GitTools(), "git_blame", `{"path": "lib/greet.go"}`); !strings.Contains(out, "Hello, world") {
+		t.Errorf("git_blame = %q", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("git_blame ran the textconv driver")
 	}
 }
 

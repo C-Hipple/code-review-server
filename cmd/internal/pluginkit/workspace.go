@@ -144,8 +144,8 @@ func isGitName(name string) bool {
 }
 
 // resolve finds a path on disk, refusing one that is, or goes through, a
-// symlink out of Root.
-func (w *Workspace) resolve(p string) (abs, rel string, err error) {
+// symlink out of Root, and one that is, or links to, a file git ignores.
+func (w *Workspace) resolve(ctx context.Context, p string) (abs, rel string, err error) {
 	rel, err = w.cleanRel(p)
 	if err != nil {
 		return "", "", err
@@ -182,8 +182,52 @@ func (w *Workspace) resolve(p string) (abs, rel string, err error) {
 				}
 			}
 		}
+		target := filepath.ToSlash(inner)
+		ignored, err := w.ignored(ctx, []string{target})
+		if err != nil {
+			return "", "", err
+		}
+		if ignored[target] {
+			if target != rel {
+				return "", "", fmt.Errorf("%s links to %s, which git ignores: %s", rel, target, ignoredWhy)
+			}
+			return "", "", fmt.Errorf("%s is ignored by git: %s", rel, ignoredWhy)
+		}
 	}
 	return real, rel, nil
+}
+
+// ignoredWhy is why the file tools refuse what git ignores.
+const ignoredWhy = "ignored files (a .env, local config, keys) can hold secrets, so only files git tracks, or would add, are read"
+
+// ignored says which of paths, slash-separated and relative to Root, git
+// ignores: none outside a git checkout. A tracked file is never ignored,
+// whatever .gitignore says. It fails rather than guess when git can't say
+// (a path inside a submodule, say).
+func (w *Workspace) ignored(ctx context.Context, paths []string) (map[string]bool, error) {
+	if !w.git || len(paths) == 0 {
+		return nil, nil
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", w.Root, "check-ignore", "-z", "--stdin")
+	cmd.Env = gitEnv()
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return nil, nil // none of them
+	case errors.As(err, &exit):
+		return nil, fmt.Errorf("can't tell whether git ignores %s: %s", strings.Join(paths, ", "), strings.TrimSpace(string(exit.Stderr)))
+	case err != nil:
+		return nil, fmt.Errorf("can't tell whether git ignores %s: %v", strings.Join(paths, ", "), err)
+	}
+	set := map[string]bool{}
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			set[p] = true
+		}
+	}
+	return set, nil
 }
 
 func within(root, p string) bool {
@@ -195,8 +239,9 @@ func within(root, p string) bool {
 const listFilesTimeout = time.Minute
 
 // fileList is every file in the checkout, slash-separated and sorted: the
-// ones git doesn't ignore when Root is a git work tree (so build output and
-// dependencies stay out of a search), else everything but .git. Read once,
+// ones git doesn't ignore when Root is a git work tree (so build output,
+// dependencies and local secrets stay out of a search; when git can't list
+// them, none), else everything but .git. Read once,
 // for the whole run: git runs on a context of its own rather than the first
 // caller's, whose cancellation would otherwise leave every later search with
 // the walk's list, ignored files and all.
@@ -207,20 +252,25 @@ func (w *Workspace) fileList() ([]string, error) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "git", "-C", w.Root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 			cmd.Env = gitEnv()
-			if out, err := cmd.Output(); err == nil {
-				seen := map[string]bool{}
-				for _, name := range strings.Split(string(out), "\x00") {
-					if name != "" && !seen[name] {
-						seen[name] = true
-						w.files = append(w.files, name)
-					}
-				}
-				sort.Strings(w.files)
-				if len(w.files) > maxWorkspaceFiles {
-					w.files = w.files[:maxWorkspaceFiles]
-				}
+			out, err := cmd.Output()
+			if err != nil {
+				// Not the walk: it would list the ignored files, which
+				// can hold secrets.
+				w.filesErr = fmt.Errorf("listing the checkout's files: %v", err)
 				return
 			}
+			seen := map[string]bool{}
+			for _, name := range strings.Split(string(out), "\x00") {
+				if name != "" && !seen[name] {
+					seen[name] = true
+					w.files = append(w.files, name)
+				}
+			}
+			sort.Strings(w.files)
+			if len(w.files) > maxWorkspaceFiles {
+				w.files = w.files[:maxWorkspaceFiles]
+			}
+			return
 		}
 		w.filesErr = filepath.WalkDir(w.Root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -336,7 +386,7 @@ func (w *Workspace) readFileTool() Tool {
 			if err := decodeArgs(args, &in); err != nil {
 				return "", err
 			}
-			abs, rel, err := w.resolve(in.Path)
+			abs, rel, err := w.resolve(ctx, in.Path)
 			if err != nil {
 				return "", err
 			}
@@ -385,19 +435,32 @@ func (w *Workspace) listDirectoryTool() Tool {
 			if err := decodeArgs(args, &in); err != nil {
 				return "", err
 			}
-			abs, rel, err := w.resolve(in.Path)
+			abs, rel, err := w.resolve(ctx, in.Path)
 			if err != nil {
 				return "", err
 			}
-			entries, err := os.ReadDir(abs)
+			all, err := os.ReadDir(abs)
+			if err != nil {
+				return "", err
+			}
+			// What git ignores is left out, as find_files leaves it out.
+			entries := make([]fs.DirEntry, 0, len(all))
+			paths := make([]string, 0, len(all))
+			for _, e := range all {
+				if !isGitName(e.Name()) {
+					entries = append(entries, e)
+					paths = append(paths, path.Join(rel, e.Name()))
+				}
+			}
+			ignored, err := w.ignored(ctx, paths)
 			if err != nil {
 				return "", err
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "%s:\n", rel)
 			shown := 0
-			for _, e := range entries {
-				if isGitName(e.Name()) {
+			for i, e := range entries {
+				if ignored[paths[i]] {
 					continue
 				}
 				if shown == maxListEntries {

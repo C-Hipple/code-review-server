@@ -5,6 +5,7 @@ import (
 	"crs/config"
 	"crs/database"
 	"crs/subprocess"
+	"crs/workflows"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -131,6 +132,18 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 	// run with the rest when nobody named which plugins to run, and none of
 	// them runs automatically.
 	sectionRuns := sectionPlugins(owner, repo, number)
+	// A plugin some section always runs would run automatically here only to
+	// run again, explicitly, once the cycle running these hooks writes the PR
+	// into that section: a PR in several sections, or new to one, would pay
+	// for the plugin twice at one head. So such a run waits for the sections
+	// to be written and then takes the call type they give it; the section's
+	// own run and this one are then one run (executePlugin's queue key and
+	// runSettled). Only those runs wait: the rest start at once.
+	waits := awaitsSections(sectionRuns)
+	sectionRunsAfterWrites := sync.OnceValue(func() map[string]bool {
+		awaitSectionWrites()
+		return sectionPlugins(owner, repo, number)
+	})
 
 	for _, plugin := range config.C().Plugins {
 		// If specific plugins requested, skip if not in the list
@@ -151,11 +164,48 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 					slog.Error("Plugin runner panicked", "plugin", p.Name, "panic", r)
 				}
 			}()
-			executePlugin(p, owner, repo, number, sha, diff, commentsJSON, metadataJSON, branch, callTypeFor(p, force, sectionRuns[p.Name]), force)
+			inSection := sectionRuns[p.Name]
+			if !force && waits(p) {
+				inSection = sectionRunsAfterWrites()[p.Name]
+			}
+			executePlugin(p, owner, repo, number, sha, diff, commentsJSON, metadataJSON, branch, callTypeFor(p, force, inSection), force)
 		}(plugin)
 	}
 
 	wg.Wait()
+}
+
+// sectionWritesWait bounds how long a plugin run waits for a cycle to write
+// its sections. A cycle usually writes them well within it; one that takes
+// longer, or is stuck, mustn't hold the run - a reviewer may have opened the
+// PR - which goes ahead as though the PR's sections were final, at worst
+// running again for a section the cycle then writes the PR into.
+const sectionWritesWait = 2 * time.Minute
+
+// awaitSectionWrites waits for a running cycle to write its sections, for
+// at most sectionWritesWait (workflows.WaitForSectionWrites). A variable so
+// tests can stand in for the cycle.
+var awaitSectionWrites = func() {
+	if !workflows.WaitForSectionWrites(sectionWritesWait) {
+		slog.Warn("Gave up waiting for the cycle to write its sections; running plugins as the PR's sections stand", "after", sectionWritesWait)
+	}
+}
+
+// awaitsSections returns whether an unforced run of a plugin waits for the
+// sections to be written: it would run automatically although some section
+// always runs it, the PR not being in such a section (sectionRuns) yet.
+// Deferred plugins never run automatically, so only one that runs on its own
+// waits.
+func awaitsSections(sectionRuns map[string]bool) func(config.Plugin) bool {
+	elsewhere := map[string]bool{}
+	for _, names := range config.C().SectionPlugins() {
+		for _, name := range names {
+			elsewhere[name] = true
+		}
+	}
+	return func(plugin config.Plugin) bool {
+		return !plugin.OnlyOnDemand && !sectionRuns[plugin.Name] && elsewhere[plugin.Name]
+	}
 }
 
 // markPluginDeferred records a "deferred" status so clients know a plugin

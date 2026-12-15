@@ -410,3 +410,34 @@ func TestReevaluationJudgesByTheNewestPRSeen(t *testing.T) {
 		t.Error("an older delivery's PR undid the newer listing")
 	}
 }
+
+func TestWaitForSectionWrites(t *testing.T) {
+	// No cycle writing sections: no wait.
+	if !WaitForSectionWrites(time.Hour) {
+		t.Fatal("waited with no cycle running")
+	}
+
+	// A cycle that outlasts the limit is given up on.
+	membershipMu.Lock()
+	start := time.Now()
+	if WaitForSectionWrites(20 * time.Millisecond) {
+		t.Fatal("returned true while a cycle held the sections")
+	}
+	if waited := time.Since(start); waited < 20*time.Millisecond {
+		t.Errorf("gave up after %v, before the limit", waited)
+	}
+
+	// One that finishes within it is waited for.
+	got := make(chan bool)
+	go func() { got <- WaitForSectionWrites(time.Hour) }()
+	time.Sleep(20 * time.Millisecond)
+	membershipMu.Unlock()
+	select {
+	case ok := <-got:
+		if !ok {
+			t.Error("returned false once the cycle wrote its sections")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting after the cycle wrote its sections")
+	}
+}

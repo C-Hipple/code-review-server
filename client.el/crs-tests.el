@@ -5081,6 +5081,36 @@ What was folded by hand stays so as the list is read again."
       (when (get-buffer crs-reviews-buffer-name)
         (kill-buffer crs-reviews-buffer-name)))))
 
+(ert-deftest crs-test-dashboard-quiet-read-keeps-the-org-outline ()
+  "A background read that lands after a switch to the org outline is dropped."
+  (let ((crs-reviews-buffer-name " *crs-test-reviews*")
+        (crs--process 'fake)
+        pending)
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                  ((symbol-function 'display-buffer) #'ignore)
+                  ((symbol-function 'crs-dashboard--window-width) (lambda () 120))
+                  ((symbol-function 'crs--send-request)
+                   (lambda (_method _params callback)
+                     (push callback pending))))
+          (let ((crs-list-style 'dashboard))
+            (crs-get-reviews)
+            (funcall (pop pending) (crs-test--dashboard-result))
+            ;; A PR changed: the dashboard asks again in the background...
+            (crs-dashboard--refresh-quietly))
+          ;; ...and before the reply lands, the list goes over to the outline.
+          (let ((quiet (pop pending))
+                (crs-list-style 'org))
+            (crs-get-reviews)
+            (funcall (pop pending) (crs-test--dashboard-result))
+            (funcall quiet (crs-test--dashboard-result))
+            (with-current-buffer crs-reviews-buffer-name
+              (should (eq major-mode 'crs-list-mode))
+              (goto-char (point-min))
+              (should (looking-at "\\* TODO Needs Review")))))
+      (when (get-buffer crs-reviews-buffer-name)
+        (kill-buffer crs-reviews-buffer-name)))))
+
 (ert-deftest crs-test-dashboard-refreshes-on-pr-updates ()
   "A burst of Server.PRUpdated notifications reads the list once, after it."
   (let ((crs-reviews-buffer-name " *crs-test-reviews*")

@@ -977,7 +977,11 @@ BUFFER keeps what was folded, opened and filtered in it before."
        (cond
         (err (message "Couldn't read the review list: %s"
                       (if (stringp err) err (cdr (assq 'message err)))))
-        ((buffer-live-p buffer)
+        ((and (buffer-live-p buffer)
+              ;; A quiet read only redraws a dashboard: the buffer may
+              ;; have gone over to the org outline while it was out.
+              (or show (eq (buffer-local-value 'major-mode buffer)
+                           'crs-dashboard-mode)))
          ;; Displayed first, so it is drawn for its window's width.
          (when show (display-buffer buffer))
          (crs-dashboard-show result buffer)

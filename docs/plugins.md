@@ -118,19 +118,22 @@ through its structured outputs. Not every model behind OpenRouter supports
 those, so the prompt also spells out the JSON wanted; a reply that still isn't
 JSON becomes the plugin's body verbatim, without annotations.
 
-Style Guidelines is the exception: it runs an agentic tool loop (the
-[agent harness](#agent-harness)) rather than a single prompt, so the model it
-calls must support **tool calling** (Gemini's
+Style Guidelines is the exception: rather than send one prompt, it gives the
+model tools for searching and reading your style guide and lets it call them
+until it has its answer, so the model must support **tool calling** (Gemini's
 function calling, or OpenRouter's tool calls — most current models do; check
-the model's page on OpenRouter for "tools"). Its answers arrive as tool calls,
-so it asks for no structured output. See
-[Style Guidelines Plugin](#style-guidelines-plugin).
+the model's page on OpenRouter for "tools"). That loop is built into the
+plugin, so you configure it the same way as the others, with a `Provider`,
+`Model` and API key. You don't install or configure an agent: no Claude Code,
+and no `command` provider, which only the [AI features](ai_features.md#providers)
+have. Its answers arrive as tool calls, so it asks for no structured output.
+See [Style Guidelines Plugin](#style-guidelines-plugin).
 
 ## Included Plugins
 
 - **Summarize Diff**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model), to explain what a PR is trying to accomplish and to mark its hotspots. Emits the [response contract](#plugin-response-contract): a markdown body stating the PR's goal and the approach it takes, plus up to four annotations on the lines carrying the key implementation or business logic — the ones that deserve the closest review. Mechanical changes (renames, moved code, formatting) are deliberately left unannotated.
 - **Security Check**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model), to analyze the diff for potential security risks, specifically looking for unprotected sensitive endpoints, hardcoded secrets, or missing security decorators (like `@authenticated`).
-- **Style Guidelines**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model) (it must support tool calling), to check a PR's diff against your style guide — a single Markdown file, or a whole directory of them. It runs two agentic phases: a reviewer that searches and reads the guide to find violations, then a validator that checks each finding against the guide and drops the ones that are wrong or out of scope, such as a frontend rule applied to backend code. Emits the [response contract](#plugin-response-contract): a markdown body holding the report, plus an annotation on each confirmed violation. Requires `GEMINI_API_KEY`, or `OPENROUTER_API_KEY` on OpenRouter. See [Style Guidelines Plugin](#style-guidelines-plugin) below.
+- **Style Guidelines**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model) (it must support tool calling), to check a PR's diff against your style guide — a single Markdown file, or a whole directory of them. It runs two phases, each a tool loop built into the plugin: a reviewer that searches and reads the guide to find violations, then a validator that checks each finding against the guide and drops the ones that are wrong or out of scope, such as a frontend rule applied to backend code. Emits the [response contract](#plugin-response-contract): a markdown body holding the report, plus an annotation on each confirmed violation. It needs only an LLM: `GEMINI_API_KEY`, or on OpenRouter `OPENROUTER_API_KEY` plus a `Model` that supports tool calling. There's no agent to install or configure. See [Style Guidelines Plugin](#style-guidelines-plugin) below.
 - **Agent Example**: The worked example of the [agent harness](#agent-harness): an impact check, run on [the model you choose](#choosing-a-model) (it must support tool calling). It reads the PR's diff, follows what the PR changes into the rest of the checkout with the standard tools — the callers of a changed function, the tests around it, a file's history — and reports where the PR is likely to break something, each finding annotated on the line that causes it. Then it asks the [decisions API](#decisions) how likely the PR is to break something, and puts the probability in the report. Needs `IncludeDiff` and, for the checkout, `IncludeHeaders`; a requested run (`explicit` or `rerun`) gets twice the turns. Source in `cmd/agent_example`.
 - **Claude Review**: Runs `claude -p "review PR #<number> on repo <owner>/<repo>" --model sonnet` via the Claude CLI. Written in Zig. Build with `zig build` inside `cmd/claude_review/` and place the resulting binary on your `$PATH`.
 
@@ -176,7 +179,7 @@ Go plugins living in this repository share `cmd/internal/pluginkit`, which holds
 
 ### Agent Harness
 
-An agentic check — one where the model reads code, searches the repository and looks at history before it answers — needs nothing but an LLM API key: `pluginkit.Agent` is the tool loop, and `pluginkit.StandardTools` the tools an agent reviewing a PR expects. There is no Claude Code or other CLI agent to install, and the model is whichever one the plugin picks: any Gemini model, or any model OpenRouter serves that supports tool calling.
+An agentic check — one where the model reads code, searches the repository and looks at history before it answers — needs nothing but an LLM API key: `pluginkit.Agent` is the tool loop, and `pluginkit.StandardTools` the tools an agent reviewing a PR expects. There is no Claude Code or other CLI agent to install, and the model is whichever one the plugin picks: any Gemini model, or any model OpenRouter serves that supports tool calling. The harness is compiled into the plugin, so a plugin built on it is configured like any other LLM plugin: a `Provider` and `Model` in its `[[Plugins]]` entry (see [Choosing a Model](#choosing-a-model)), and that provider's API key.
 
 ```go
 model, err := pluginkit.ModelFromEnv() // or pluginkit.NewModel("openrouter", "anthropic/claude-sonnet-4.5")
@@ -554,67 +557,79 @@ Reruns are also visible to the plugin itself: a plugin invoked through `RerunPlu
 
 The `style_guidelines` plugin checks PR diffs against your own style rules, written in Markdown. The rules can be a single file or, for a large project, a directory of files — one per language, layer or topic.
 
+All it needs besides the guide is an LLM: a Gemini API key, or an OpenRouter key and model. The plugin drives the model itself, letting it search and read the guide as it works, so there's no Claude Code or other agent to install or configure.
+
 ### Setup
 
 1. **Install the binary:**
-   ```sh
-   go install ./cmd/style_guidelines/...
-   ```
+    ```sh
+    go install ./cmd/style_guidelines/...
+    ```
 
 2. **Write your style guide.** The plugin looks for it in this order, using the first it finds:
 
-   | Where | How |
-   |-------|-----|
-   | `--style-guide-dir <dir>` | A flag, for running the plugin by hand. The server doesn't pass it. |
-   | `CRS_STYLE_GUIDE_DIR` | An environment variable naming a directory. The server passes its own environment to every plugin, so export it where you start the server. `~/` is expanded. |
-   | `~/.config/style_guidelines/` | A directory, used if it exists. |
-   | `~/.config/style_guidelines.md` | A single file — the original location, still the default. |
+    | Where | How |
+    |-------|-----|
+    | `--style-guide-dir <dir>` | A flag, for running the plugin by hand. The server doesn't pass it. |
+    | `CRS_STYLE_GUIDE_DIR` | An environment variable naming a directory. The server passes its own environment to every plugin, so export it where you start the server. `~/` is expanded. |
+    | `~/.config/style_guidelines/` | A directory, used if it exists. |
+    | `~/.config/style_guidelines.md` | A single file — the original location, still the default. |
 
-   A directory named by the flag or the variable must exist; the plugin fails rather than silently falling back. Every `.md`, `.markdown` and `.mdx` file under it is read, recursively, skipping hidden files and directories (such as `.git`), up to 500 files of at most 1 MiB each. Point it at the guide itself, not at a whole repository.
+    A directory named by the flag or the variable must exist; the plugin fails rather than silently falling back. Every `.md`, `.markdown` and `.mdx` file under it is read, recursively, skipping hidden files and directories (such as `.git`), up to 500 files of at most 1 MiB each. Point it at the guide itself, not at a whole repository.
 
-   A single file, in plain Markdown:
-   ```markdown
-   # Style Guidelines
+    A single file, in plain Markdown:
+    ```markdown
+    # Style Guidelines
 
-   - Functions must have docstrings explaining their purpose.
-   - Use snake_case for all variable names.
-   - No magic numbers; use named constants instead.
-   - Error messages must be lowercase and end without punctuation.
-   ```
+    - Functions must have docstrings explaining their purpose.
+    - Use snake_case for all variable names.
+    - No magic numbers; use named constants instead.
+    - Error messages must be lowercase and end without punctuation.
+    ```
 
-   Or a directory, laid out however suits the project:
-   ```
-   style-guide/
-   ├── README.md          # rules for everything
-   ├── backend/
-   │   ├── python.md
-   │   └── api-design.md
-   ├── frontend/
-   │   ├── react.md
-   │   └── css.md
-   └── testing.md
-   ```
+    Or a directory, laid out however suits the project:
+    ```
+    style-guide/
+    ├── README.md          # rules for everything
+    ├── backend/
+    │   ├── python.md
+    │   └── api-design.md
+    ├── frontend/
+    │   ├── react.md
+    │   └── css.md
+    └── testing.md
+    ```
 
-   Say what each rule covers. The validation phase rejects a rule applied outside its scope, and it judges scope from the file's path, its headings and the text around the rule: a file named `frontend/react.md`, or a heading like "## Backend (Python)", does that job.
+    Say what each rule covers. The validation phase rejects a rule applied outside its scope, and it judges scope from the file's path, its headings and the text around the rule: a file named `frontend/react.md`, or a heading like "## Backend (Python)", does that job.
 
-3. **Set your Gemini API key** (or, to run it through OpenRouter, `OPENROUTER_API_KEY` plus `Provider` and `Model` in the entry below — see [Choosing a Model](#choosing-a-model)). The model must support tool calling:
-   ```sh
-   export GEMINI_API_KEY=your_key_here
-   export CRS_STYLE_GUIDE_DIR=~/code/myproject/docs/style-guide   # optional
-   ```
+3. **Choose the LLM.** The plugin's model is set in its own `[[Plugins]]` entry, like the other bundled plugins' (see [Choosing a Model](#choosing-a-model)). The `[AI]` table doesn't apply: it configures the [AI features](ai_features.md#providers), and its `command` provider, which runs a program such as `claude -p`, is not something a plugin uses.
 
-4. **Add to `~/.config/codereviewserver.toml`:**
-   ```toml
-   [[Plugins]]
-   Name = "Style Guidelines"
-   Command = "style_guidelines"
-   IncludeDiff = true
-   IncludeHeaders = true
-   ```
+    | Provider | In the entry | Export | Model |
+    |----------|--------------|--------|-------|
+    | `gemini` (the default) | nothing | `GEMINI_API_KEY` | `gemini-flash-latest`; a `Model` in the entry doesn't change it |
+    | `openrouter` | `Provider = "openrouter"` and a `Model` | `OPENROUTER_API_KEY` | the one `Model` names, as OpenRouter names it (`anthropic/claude-sonnet-4.5`) |
+
+    The model must support tool calling: Gemini Flash does, and so do most models on OpenRouter (look for "tools" on the model's page). Export the key where you start the server, since the server passes its environment to the plugin:
+    ```sh
+    export GEMINI_API_KEY=your_key_here   # or OPENROUTER_API_KEY
+    export CRS_STYLE_GUIDE_DIR=~/code/myproject/docs/style-guide   # optional
+    ```
+
+4. **Add to `~/.config/codereviewserver.toml`**, or add the plugin in the web client's Preferences → Server Configuration, which has the same fields:
+    ```toml
+    [[Plugins]]
+    Name = "Style Guidelines"
+    Command = "style_guidelines"
+    IncludeDiff = true
+    IncludeHeaders = true   # the PR's title and description, for the prompt
+    # To run it on OpenRouter instead of Gemini:
+    # Provider = "openrouter"
+    # Model = "anthropic/claude-sonnet-4.5"
+    ```
 
 ### How It Works
 
-The plugin runs on the [agent harness](#agent-harness), twice. In each phase the model is given the PR's title and description, its diff with head-side line numbers, and the guide, plus two tools for reading the guide:
+The tool loop is the plugin kit's [agent harness](#agent-harness), compiled into the plugin, and the plugin runs it twice on the model its entry names. In each phase the model is given the PR's title and description, its diff with head-side line numbers, and the guide, plus two tools for reading the guide:
 
 - `search_style_guide` — a case-insensitive regular expression search over the guide (or one file of it), returning `file:line: text` for each match.
 - `read_style_guide` — a guide file, or a range of its lines, numbered.

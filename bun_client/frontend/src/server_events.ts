@@ -239,6 +239,37 @@ export function mergeReviewsChanged(changes: ReviewsChanged[]): ReviewsChanged |
 }
 
 /**
+ * What `change` means to a page that showed `before` and now shows `after`.
+ * The server measures from the list it last announced, so it may name a PR
+ * the page already had (its read was newer) or miss one it didn't: the rows
+ * that came and went are the page's own, and only the changed rows still on
+ * it, and not new to it, are kept.
+ */
+export function listChangeSeen(
+    before: ReviewListPR[],
+    after: ReviewListPR[],
+    change: ReviewsChanged
+): ReviewsChanged {
+    const rowKey = (row: ReviewListPR) =>
+        `${row.section}\u0000${row.owner.toLowerCase()}/${row.repo.toLowerCase()}#${row.number}`;
+    const asRow = ({ owner, repo, number, title, section }: ReviewListPR): ReviewListPR => ({
+        owner,
+        repo,
+        number,
+        title,
+        section,
+    });
+    const had = new Set(before.map(rowKey));
+    const has = new Set(after.map(rowKey));
+    return {
+        added: after.filter(row => !had.has(rowKey(row))).map(asRow),
+        removed: before.filter(row => !has.has(rowKey(row))).map(asRow),
+        changed: change.changed.filter(row => had.has(rowKey(row)) && has.has(rowKey(row))),
+        count: after.length,
+    };
+}
+
+/**
  * Calls `listener` with each review-list change the server announces.
  * Returns the unsubscribe.
  */

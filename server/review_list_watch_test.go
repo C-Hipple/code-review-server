@@ -94,16 +94,41 @@ func TestReviewListWatchOrgTextChangeIsAnnounced(t *testing.T) {
 	}
 }
 
-func TestReviewListWatchServedMovesTheBaseline(t *testing.T) {
+func TestReviewListWatchOneClientsReadDoesNotSilenceAnother(t *testing.T) {
 	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
 	w := f.watch()
 	w.served(f.content, f.items)
 
-	// A client read the new list itself (after a Server.PRUpdated, say).
+	// One tab reads the list mid-cycle, with #2 already in it; another still
+	// shows the list without it.
 	f.items = append(f.items, listItem("Mine", "app", 2, "New"))
 	w.served(f.content, f.items)
+	if !w.check() {
+		t.Fatal("a read silenced the change for the client that hadn't read it")
+	}
+	if a := f.sent[0].Added; len(a) != 1 || a[0].Number != 2 {
+		t.Errorf("Added = %+v", a)
+	}
 	if w.check() {
-		t.Error("announced a change the client had already read")
+		t.Error("announced the same change twice")
+	}
+}
+
+func TestReviewListWatchReadOfALaterUndoneChangeIsAnnounced(t *testing.T) {
+	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	w.served(f.content, f.items)
+
+	// A client reads #2 in the list; by the check it has gone again.
+	w.served(f.content, append(append([]ReviewItem{}, f.items...), listItem("Mine", "app", 2, "Brief")))
+	if !w.check() {
+		t.Fatal("left the client showing a PR the list no longer has")
+	}
+	if c := f.sent[0]; len(c.Added)+len(c.Removed)+len(c.Changed) != 0 {
+		t.Errorf("named rows against the unchanged baseline: %+v", c)
+	}
+	if w.check() {
+		t.Error("announced again with nothing read since")
 	}
 }
 
@@ -135,33 +160,6 @@ func TestReviewListWatchSameRowInTwoSections(t *testing.T) {
 	}
 	if a := f.sent[0].Added; len(a) != 1 || a[0].Section != "Team" {
 		t.Errorf("Added = %+v", a)
-	}
-}
-
-func TestReviewListWatchReadDuringRenderWins(t *testing.T) {
-	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
-	w := f.watch()
-	w.served(f.content, f.items)
-
-	// The check renders the list without #2; a client reads it with #2
-	// while that render is under way.
-	stale := f.items
-	newer := append(append([]ReviewItem{}, f.items...), listItem("Mine", "app", 2, "New"))
-	w.render = func() (string, []ReviewItem, error) {
-		w.served("", newer)
-		return "", stale, nil
-	}
-	if w.check() {
-		t.Fatal("announced a render older than the client's read")
-	}
-	if len(f.sent) != 0 {
-		t.Fatalf("sent %+v", f.sent)
-	}
-
-	// The next check measures from the client's read.
-	w.render = func() (string, []ReviewItem, error) { return "", newer, nil }
-	if w.check() {
-		t.Error("announced the list the client had just read")
 	}
 }
 

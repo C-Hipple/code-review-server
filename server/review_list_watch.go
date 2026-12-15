@@ -23,10 +23,16 @@ import (
 // a subscribed client gets a Server.ReviewsChanged naming the PRs that came,
 // went or read differently, and a client showing the list reads it again.
 //
-// A list nobody has read yet is never announced: no client holds one to
-// update. A client that reads the list (GetAllReviews) moves the baseline, so
-// a change it already picked up — after a Server.PRUpdated, say — isn't
-// announced again.
+// The baseline is the list as last announced (or, before the first
+// announcement, as first read), shared by every client of the process —
+// each tab behind the web bridge, say. A client's read doesn't move it,
+// since another client may still show the older list: it only notes that
+// the list was read in a state the baseline doesn't match, so the next
+// check announces even if the list has since come back to the baseline. A
+// client may so be told of a change it already read; it works out what it
+// shows anew from its own list (the web client's toast names only PRs that
+// came or went from what the page showed). A list nobody has read yet is
+// never announced: no client holds one to update.
 
 // ReviewsChangedMethod is the method a review-list-changed notification names.
 const ReviewsChangedMethod = "Server.ReviewsChanged"
@@ -154,9 +160,12 @@ type reviewListWatch struct {
 	mu    sync.Mutex
 	known *reviewListState
 	timer *time.Timer
-	// generation counts the baselines set — lists served and changes
-	// announced — so a check can tell the baseline moved while it rendered.
+	// generation counts the changes announced, so a check can tell another
+	// moved the baseline while it rendered.
 	generation uint64
+	// readOff is set when a client read the list in a state other than the
+	// baseline, and cleared by the next announcement.
+	readOff bool
 
 	// render reads the list as GetAllReviews would serve it; notify sends the
 	// notification and reports whether it went out. Swapped by tests.
@@ -190,13 +199,19 @@ func renderReviewList() (string, []ReviewItem, error) {
 	return NewOrgRenderer(db).RenderAndGetItems(RenderOptions{})
 }
 
-// served records the list a client was just given.
+// served notes the list a client was just given: the baseline, if there is
+// none yet, else whether it differs from it.
 func (w *reviewListWatch) served(content string, items []ReviewItem) {
 	state := reviewListStateOf(content, items)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.known = &state
-	w.generation++
+	if w.known == nil {
+		w.known = &state
+		return
+	}
+	if state.digest != w.known.digest {
+		w.readOff = true
+	}
 }
 
 // schedule asks for a check once things have been quiet for
@@ -219,8 +234,8 @@ func (w *reviewListWatch) schedule() {
 	w.timer = time.AfterFunc(reviewListCheckDelay, func() { w.check() })
 }
 
-// check renders the list and, when it differs from the one last served or
-// announced, tells the client. It reports whether it announced a change.
+// check renders the list and, when it differs from the one last announced
+// (or a client read it as it was in between), tells the clients. It reports whether it announced a change.
 func (w *reviewListWatch) check() bool {
 	w.mu.Lock()
 	generation := w.generation
@@ -235,26 +250,27 @@ func (w *reviewListWatch) check() bool {
 
 	w.mu.Lock()
 	if w.generation != generation {
-		// A client read the list, or another check announced, while this
-		// rendered: that baseline may be newer than this render, and announcing the difference could tell it the
-		// reverse of what happened. Look again from the new baseline.
+		// Another check announced while this rendered: its baseline may be
+		// newer than this render, and announcing the difference could tell
+		// the reverse of what happened. Look again from the new baseline.
 		w.mu.Unlock()
 		w.schedule()
 		return false
 	}
 	defer w.mu.Unlock()
-	if w.known == nil || w.known.digest == next.digest {
+	if w.known == nil || (w.known.digest == next.digest && !w.readOff) {
 		return false
 	}
 	change := diffReviewLists(*w.known, next, w.now())
-	// Held across the send, so no list is served between the notification
-	// and the baseline it is measured from moving.
+	// Held across the send, so a read noted meanwhile is measured against
+	// the baseline this announcement sets.
 	if !w.notify(change) {
 		// Nobody heard it: keep the old baseline, so the client is told once
 		// it subscribes and something else asks for a check.
 		return false
 	}
 	w.known = &next
+	w.readOff = false
 	// A check rendering alongside this one compares against what it saw
 	// before; make it look again from here rather than announce backwards.
 	w.generation++

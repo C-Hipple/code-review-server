@@ -42,6 +42,7 @@ import { teamChips } from '../team_utils';
 import {
     CHANGE_SECTIONS,
     isChangeFor,
+    listChangeSeen,
     mergeReviewsChanged,
     prUpdateMessage,
     reviewsChangedMessage,
@@ -387,7 +388,10 @@ export default function PRList({
         );
         setItems(loaded);
         setLoadError(false);
-        const listChange = mergeReviewsChanged(listChanges);
+        const merged = mergeReviewsChanged(listChanges);
+        // Named from this page's own list: the server's may be measured from
+        // a list another tab read.
+        const listChange = merged && listChangeSeen(items, loaded, merged);
         const message = [
             listChange && reviewsChangedMessage(listChange),
             prUpdateMessage(shown, true),

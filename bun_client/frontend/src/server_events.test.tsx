@@ -8,6 +8,7 @@ import {
     heartbeatReducer,
     INITIAL_HEARTBEAT_STATE,
     isChangeFor,
+    listChangeSeen,
     mergeReviewsChanged,
     onPRUpdates,
     onReconnect,
@@ -550,6 +551,25 @@ describe('review list changes', () => {
             removed: [],
             changed: [row('lib', 3)],
             count: 5,
+        });
+    });
+
+    test("names what came and went from the page's own list", () => {
+        const before = [row('app', 1, 'Fix'), row('app', 2, 'Old')];
+        const after = [row('app', 1, 'Fix'), row('app', 3, 'Mine')];
+        // The server, measuring from an older list, names #2 and #3 as both
+        // new and #1 as changed; this page already had #1 and #2.
+        const change: ReviewsChanged = {
+            added: [row('app', 2, 'Old'), row('app', 3, 'Mine')],
+            removed: [],
+            changed: [row('app', 1, 'Fix')],
+            count: 2,
+        };
+        expect(listChangeSeen(before, after, change)).toEqual({
+            added: [row('app', 3, 'Mine')],
+            removed: [row('app', 2, 'Old')],
+            changed: [row('app', 1, 'Fix')],
+            count: 2,
         });
     });
 });

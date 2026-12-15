@@ -154,12 +154,17 @@ type reviewListWatch struct {
 	mu    sync.Mutex
 	known *reviewListState
 	timer *time.Timer
+	// generation counts the lists served, so a check can tell a client read
+	// the list while it was rendering.
+	generation uint64
 
 	// render reads the list as GetAllReviews would serve it; notify sends the
 	// notification and reports whether it went out. Swapped by tests.
 	render func() (string, []ReviewItem, error)
 	notify func(ReviewsChanged) bool
 	now    func() time.Time
+	// listening says whether anyone could hear a notification.
+	listening func() bool
 }
 
 func newReviewListWatch() *reviewListWatch {
@@ -169,7 +174,8 @@ func newReviewListWatch() *reviewListWatch {
 			n := notifier
 			return n != nil && n.Notify(ReviewsChangedMethod, c)
 		},
-		now: time.Now,
+		now:       time.Now,
+		listening: func() bool { return notifier != nil },
 	}
 }
 
@@ -190,13 +196,14 @@ func (w *reviewListWatch) served(content string, items []ReviewItem) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.known = &state
+	w.generation++
 }
 
 // schedule asks for a check once things have been quiet for
 // reviewListCheckDelay. Without a subscribed client's stdio connection
 // there's nobody to tell, so it does nothing.
 func (w *reviewListWatch) schedule() {
-	if notifier == nil {
+	if !w.listening() {
 		return
 	}
 	w.mu.Lock()
@@ -208,12 +215,17 @@ func (w *reviewListWatch) schedule() {
 	if w.timer != nil {
 		w.timer.Stop()
 	}
+
 	w.timer = time.AfterFunc(reviewListCheckDelay, func() { w.check() })
 }
 
 // check renders the list and, when it differs from the one last served or
 // announced, tells the client. It reports whether it announced a change.
 func (w *reviewListWatch) check() bool {
+	w.mu.Lock()
+	generation := w.generation
+	w.mu.Unlock()
+
 	content, items, err := w.render()
 	if err != nil {
 		slog.Warn("Could not render the review list to look for changes", "error", err)
@@ -222,14 +234,21 @@ func (w *reviewListWatch) check() bool {
 	next := reviewListStateOf(content, items)
 
 	w.mu.Lock()
+	if w.generation != generation {
+		// A client read the list while this rendered: that read may be newer
+		// than this render, and announcing the difference could tell it the
+		// reverse of what happened. Look again from the new baseline.
+		w.mu.Unlock()
+		w.schedule()
+		return false
+	}
 	defer w.mu.Unlock()
-	w.timer = nil
 	if w.known == nil || w.known.digest == next.digest {
 		return false
 	}
 	change := diffReviewLists(*w.known, next, w.now())
-	// Held across the send, so a GetAllReviews served meanwhile can't be
-	// overwritten by this older state.
+	// Held across the send, so no list is served between the notification
+	// and the baseline it is measured from moving.
 	if !w.notify(change) {
 		// Nobody heard it: keep the old baseline, so the client is told once
 		// it subscribes and something else asks for a check.

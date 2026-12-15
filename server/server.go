@@ -101,6 +101,11 @@ func (h *RPCHandler) Hello(args *HelloArgs, reply *HelloReply) error {
 type GetReviewsArgs struct {
 	IncludeDiff     bool `json:"IncludeDiff"`
 	IncludeComments bool `json:"IncludeComments"`
+	// Peek reads the list without counting as a client showing it: the
+	// baseline Server.ReviewsChanged is measured from stays where it was
+	// (review_list_watch.go). For tools that read the list (the bridge's
+	// GET /api/prs) beside a client that shows it.
+	Peek bool `json:"Peek"`
 }
 
 type GetReviewsReply struct {
@@ -158,10 +163,19 @@ func (h *RPCHandler) GetAllReviews(args *GetReviewsArgs, reply *GetReviewsReply)
 		return err
 	}
 	reply.Content = content
-	if !args.IncludeDiff && !args.IncludeComments {
+	if !args.Peek {
 		// What a client now holds: a later check announces only what differs
-		// from it (review_list_watch.go).
-		reviewList.served(content, items)
+		// from it (review_list_watch.go). The baseline is always the list as
+		// served without diffs or comments, whatever this read included.
+		baseline := content
+		if args.IncludeDiff || args.IncludeComments {
+			baseline, _, err = renderReviewList()
+		}
+		if err == nil {
+			reviewList.served(baseline, items)
+		} else {
+			slog.Warn("Could not render the review list's baseline", "error", err)
+		}
 	}
 	if items == nil {
 		reply.Items = []ReviewItem{}

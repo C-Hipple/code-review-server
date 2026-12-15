@@ -8,6 +8,7 @@ import {
     heartbeatReducer,
     INITIAL_HEARTBEAT_STATE,
     isChangeFor,
+    mergeReviewsChanged,
     onPRUpdates,
     onReconnect,
     onReviewsChanged,
@@ -525,5 +526,30 @@ describe('review list changes', () => {
         off();
         opened[0].emit(REVIEWS_CHANGED_EVENT, JSON.stringify({ count: 0 }));
         expect(seen).toEqual([{ added: [row('app', 1)], removed: [], changed: [], count: 1 }]);
+    });
+
+    test('merges changes that piled up, a row that came and went cancelling out', () => {
+        expect(mergeReviewsChanged([])).toBeNull();
+        expect(
+            mergeReviewsChanged([
+                {
+                    added: [row('app', 1), row('app', 2)],
+                    removed: [row('lib', 3)],
+                    changed: [],
+                    count: 5,
+                },
+                {
+                    added: [row('lib', 3)],
+                    removed: [row('app', 2)],
+                    changed: [row('app', 1, 'Renamed')],
+                    count: 5,
+                },
+            ])
+        ).toEqual({
+            added: [row('app', 1, 'Renamed')],
+            removed: [],
+            changed: [row('lib', 3)],
+            count: 5,
+        });
     });
 });

@@ -27,6 +27,7 @@ func (f *fakeReviewList) watch() *reviewListWatch {
 		return true
 	}
 	w.now = func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) }
+	w.listening = func() bool { return false }
 	return w
 }
 
@@ -134,5 +135,32 @@ func TestReviewListWatchSameRowInTwoSections(t *testing.T) {
 	}
 	if a := f.sent[0].Added; len(a) != 1 || a[0].Section != "Team" {
 		t.Errorf("Added = %+v", a)
+	}
+}
+
+func TestReviewListWatchReadDuringRenderWins(t *testing.T) {
+	f := &fakeReviewList{deliver: true, items: []ReviewItem{listItem("Mine", "app", 1, "Fix")}}
+	w := f.watch()
+	w.served(f.content, f.items)
+
+	// The check renders the list without #2; a client reads it with #2
+	// while that render is under way.
+	stale := f.items
+	newer := append(append([]ReviewItem{}, f.items...), listItem("Mine", "app", 2, "New"))
+	w.render = func() (string, []ReviewItem, error) {
+		w.served("", newer)
+		return "", stale, nil
+	}
+	if w.check() {
+		t.Fatal("announced a render older than the client's read")
+	}
+	if len(f.sent) != 0 {
+		t.Fatalf("sent %+v", f.sent)
+	}
+
+	// The next check measures from the client's read.
+	w.render = func() (string, []ReviewItem, error) { return "", newer, nil }
+	if w.check() {
+		t.Error("announced the list the client had just read")
 	}
 }

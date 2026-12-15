@@ -111,7 +111,7 @@ Deliveries come in bursts — a push sets off one per check, then the section ch
 
 ### `Server.ReviewsChanged`
 
-Sent when the review list [`GetAllReviews`](#rpchandlergetallreviews) serves is no longer the one it last served: a workflow cycle added or dropped PRs or rewrote their rows (title, tags, CI, merge conflicts, ranking), or an applied AI feature (review-ease) rated a PR. The server keeps a digest of the list (its items and its org text, as served without diffs or comments) each time a client reads it, and checks again, a second after things quieten, at the end of each workflow cycle, as an AI result lands and after a `SyncPR` that pulled in something new; when the digest differs it sends this and keeps the new list as the baseline. So a change a client already read — after a `Server.PRUpdated`, say — isn't announced again, and nothing is sent before a client has read the list at all. A client showing the list reads it again with `GetAllReviews`.
+Sent when the review list [`GetAllReviews`](#rpchandlergetallreviews) serves is no longer the one it last served: a workflow cycle added or dropped PRs or rewrote their rows (title, tags, CI, merge conflicts, ranking), or an applied AI feature (review-ease) rated a PR. The server keeps a digest of the list (its items and its org text, as served without diffs or comments, whatever the read included) each time a client reads it without `Peek`, and checks again, a second after things quieten, at the end of each workflow cycle, as an AI result lands and after a `SyncPR` that pulled in something new; when the digest differs it sends this and keeps the new list as the baseline. A check that a client's read overtakes while it renders is dropped and made again from that read, so a change is never announced backwards. So a change a client already read — after a `Server.PRUpdated`, say — isn't announced again, and nothing is sent before a client has read the list at all. A client showing the list reads it again with `GetAllReviews`.
 
 ```json
 {"method": "Server.ReviewsChanged", "params": [{"added": [{"owner": "acme", "repo": "widgets", "number": 42, "title": "Add greeting helper", "section": "Needs Review"}], "removed": [], "changed": [{"owner": "acme", "repo": "gadgets", "number": 7, "title": "Fix gadget overflow", "section": "Needs Review"}], "count": 12, "time": "2026-12-15T14:02:11Z"}], "id": null}
@@ -200,6 +200,12 @@ Fetches all review sections from the local database, rendered as org-mode format
 ```json
 {}
 ```
+
+| Field             | Type | Description |
+|-------------------|------|-------------|
+| `IncludeDiff`     | bool | Put each PR's diff in `content` |
+| `IncludeComments` | bool | Put each PR's comments in `content` |
+| `Peek`            | bool | Read the list without counting as a client showing it: the baseline [`Server.ReviewsChanged`](#serverreviewschanged) is measured from stays put. For a tool reading the list beside a client that shows it |
 
 **Reply** (`GetReviewsReply`):
 | Field     | Type         | Description                                       |

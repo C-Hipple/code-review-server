@@ -199,6 +199,46 @@ export function reviewsChangedMessage(change: ReviewsChanged): string | null {
 }
 
 /**
+ * Several list changes as one, oldest first: a row that came and then went
+ * (or went and came back) cancels out, and the count is the newest's. Null
+ * for none.
+ */
+export function mergeReviewsChanged(changes: ReviewsChanged[]): ReviewsChanged | null {
+    if (changes.length === 0) return null;
+    const rowKey = (row: ReviewListPR) =>
+        `${row.section}\u0000${row.owner.toLowerCase()}/${row.repo.toLowerCase()}#${row.number}`;
+    const added = new Map<string, ReviewListPR>();
+    const removed = new Map<string, ReviewListPR>();
+    const changed = new Map<string, ReviewListPR>();
+    for (const change of changes) {
+        for (const row of change.removed) {
+            const key = rowKey(row);
+            changed.delete(key);
+            if (added.has(key)) added.delete(key);
+            else removed.set(key, row);
+        }
+        for (const row of change.added) {
+            const key = rowKey(row);
+            if (removed.has(key)) {
+                removed.delete(key);
+                changed.set(key, row);
+            } else added.set(key, row);
+        }
+        for (const row of change.changed) {
+            const key = rowKey(row);
+            if (added.has(key)) added.set(key, row);
+            else changed.set(key, row);
+        }
+    }
+    return {
+        added: [...added.values()],
+        removed: [...removed.values()],
+        changed: [...changed.values()],
+        count: changes[changes.length - 1].count,
+    };
+}
+
+/**
  * Calls `listener` with each review-list change the server announces.
  * Returns the unsubscribe.
  */

@@ -42,6 +42,7 @@ import { teamChips } from '../team_utils';
 import {
     CHANGE_SECTIONS,
     isChangeFor,
+    mergeReviewsChanged,
     prUpdateMessage,
     reviewsChangedMessage,
     type PRUpdate,
@@ -358,7 +359,16 @@ export default function PRList({
     // server says the list changed (a workflow cycle): fetch the list again in
     // place — no spinner, filters and collapsed sections kept — and say what
     // happened to the PRs it shows.
-    const refreshLive = async (updates: PRUpdate[], listChange?: ReviewsChanged) => {
+    // What the refreshes since the last report were for. A refresh that a
+    // newer one overtakes drops its list, not what it was told: the newest
+    // reports everything accumulated.
+    const pendingReport = useRef<{ updates: PRUpdate[]; listChanges: ReviewsChanged[] }>({
+        updates: [],
+        listChanges: [],
+    });
+    const refreshLive = async (newUpdates: PRUpdate[], newListChange?: ReviewsChanged) => {
+        pendingReport.current.updates.push(...newUpdates);
+        if (newListChange) pendingReport.current.listChanges.push(newListChange);
         const seq = ++refreshSeq.current;
         let loaded: ReviewItem[];
         try {
@@ -369,15 +379,21 @@ export default function PRList({
             return;
         }
         if (seq !== refreshSeq.current) return;
+        const { updates, listChanges } = pendingReport.current;
+        pendingReport.current = { updates: [], listChanges: [] };
         // A PR it showed, or shows now: one that just left a section was in it.
         const shown = updates.filter(update =>
             [...items, ...loaded].some(item => isChangeFor(update, item))
         );
         setItems(loaded);
         setLoadError(false);
-        const message = listChange
-            ? reviewsChangedMessage(listChange)
-            : prUpdateMessage(shown, true);
+        const listChange = mergeReviewsChanged(listChanges);
+        const message = [
+            listChange && reviewsChangedMessage(listChange),
+            prUpdateMessage(shown, true),
+        ]
+            .filter(Boolean)
+            .join('\n');
         if (message) onToast?.(message, 'info');
 
         // Rows that came or read differently, highlighted for a moment.

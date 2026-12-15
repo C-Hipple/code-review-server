@@ -56,11 +56,22 @@ permanent copy in *Messages*.  Logged responses are truncated to
 (defvar crs-plugins-full nil
   "List of full plugin objects from the server, including OnlyOnDemand flag.")
 
+(defcustom crs-list-style 'dashboard
+  "How the reviews buffer (`crs-get-reviews') draws the PR list.
+`dashboard': a row per PR under its section, in aligned columns, with
+its details a TAB away (`crs-dashboard-mode').  `org': the server's
+org-mode outline of the list, as GetAllReviews writes it
+\(`crs-list-mode')."
+  :type '(choice (const :tag "Dashboard" dashboard)
+                 (const :tag "Org outline" org))
+  :group 'crs)
+
 (defcustom crs-include-comments-tree nil
   "When non-nil, include a comments sub-tree for each PR in the GetAllReviews org output.
 This is passed to the server as IncludeComments, so the comments are left
 out of the reply entirely rather than stripped after transfer.  Disabled by
-default because fetching and rendering comments slows down the reviews buffer."
+default because fetching and rendering comments slows down the reviews buffer.
+Only the org outline (`crs-list-style' `org') shows them."
   :type 'boolean
   :group 'crs)
 

@@ -12,6 +12,7 @@
 
 (declare-function crs-start-review-at-point "crs-review")
 (declare-function crs-get-review "crs-review")
+(declare-function crs-dashboard--fetch "crs-dashboard")
 
 ;;; --- crs-list-mode: lightweight major mode for the PR list buffer ---
 
@@ -300,14 +301,21 @@ the next one; anything before the first section is always kept."
 (defun crs-get-reviews ()
   "Call the GetAllReviews RPC method and display the result in `crs-reviews-buffer-name'.
 The buffer is always regenerated from a fresh RPC call: the reply is small
-and quick enough now that reusing a stale list costs more than re-fetching."
+and quick enough now that reusing a stale list costs more than re-fetching.
+`crs-list-style' says how it is drawn: as a dashboard of PRs
+\(`crs-dashboard-mode'), or as the server's org outline (`crs-list-mode')."
   (interactive)
   (unless (and crs--process
                (process-live-p crs--process))
     (crs-start-server)
     ;; Give the server a moment to start
     (sleep-for 0.5))
+  (if (eq crs-list-style 'org)
+      (crs--get-reviews-org)
+    (crs-dashboard--fetch (get-buffer-create crs-reviews-buffer-name) t)))
 
+(defun crs--get-reviews-org ()
+  "Read the review list and show the server's org outline of it."
   (crs--send-request
    "RPCHandler.GetAllReviews"
    ;; Ask the server to leave out the per-PR subtrees this buffer never

@@ -20,6 +20,7 @@
 (require 'crs-rpc)
 (require 'crs-render)
 (require 'crs-list-mode)
+(require 'crs-dashboard)
 (require 'crs-review)
 (require 'crs-comments)
 (require 'crs-review-actions)
@@ -53,6 +54,26 @@
   "<backtab>" #'crs-list-cycle-global
   "RET" #'crs-start-review-at-point
   "<return>" #'crs-start-review-at-point
+  "g" #'crs-refresh-reviews
+  "M" #'crs-show-change-diagram
+  "q" #'quit-window)
+
+;; The dashboard is a special-mode buffer, so `?' / `h' describe it and
+;; SPC / DEL scroll it as usual.
+(define-keymap :keymap crs-dashboard-mode-map
+  "RET" #'crs-start-review-at-point
+  "<return>" #'crs-start-review-at-point
+  "TAB" #'crs-dashboard-toggle
+  "<tab>" #'crs-dashboard-toggle
+  "<backtab>" #'crs-dashboard-cycle
+  "n" #'crs-dashboard-next-pr
+  "p" #'crs-dashboard-previous-pr
+  "M-n" #'crs-dashboard-next-section
+  "M-p" #'crs-dashboard-previous-section
+  "f" #'crs-dashboard-filter
+  "/" #'crs-dashboard-filter
+  "b" #'crs-dashboard-browse
+  "w" #'crs-dashboard-copy-url
   "g" #'crs-refresh-reviews
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
@@ -204,6 +225,26 @@
     (kbd "RET") #'crs-start-review-at-point
     (kbd "<return>") #'crs-start-review-at-point
     "g" #'crs-refresh-reviews
+    "M" #'crs-show-change-diagram
+    "q" #'quit-window)
+  ;; crs-dashboard-mode: a special-mode buffer, which evil may open in
+  ;; motion state rather than normal.  j / k move a line, which is a PR's
+  ;; row unless its details are open; gj / gk step PRs, ]] / [[ sections.
+  (evil-define-key '(normal motion) crs-dashboard-mode-map
+    (kbd "RET") #'crs-start-review-at-point
+    (kbd "<return>") #'crs-start-review-at-point
+    (kbd "TAB") #'crs-dashboard-toggle
+    (kbd "<tab>") #'crs-dashboard-toggle
+    (kbd "<backtab>") #'crs-dashboard-cycle
+    "gj" #'crs-dashboard-next-pr
+    "gk" #'crs-dashboard-previous-pr
+    "]]" #'crs-dashboard-next-section
+    "[[" #'crs-dashboard-previous-section
+    "f" #'crs-dashboard-filter
+    "/" #'crs-dashboard-filter
+    "b" #'crs-dashboard-browse
+    "Y" #'crs-dashboard-copy-url
+    "gr" #'crs-refresh-reviews
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
   ;; my-code-review-mode: normal state

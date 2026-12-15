@@ -52,6 +52,8 @@
 (require 'crs-ai)
 (require 'mermaid-mode)
 
+(declare-function crs-dashboard-pr-at-point "crs-dashboard")
+
 (declare-function crs--get-current-review-info "crs-review")
 (declare-function evil-refresh-cursor "evil-common")
 
@@ -571,12 +573,13 @@ Returns nil when REF is neither."
 
 (defun crs--diagram-read-pr ()
   "The PR to show a change diagram for, as (OWNER REPO NUMBER).
-The PR of the current AI or review buffer, else the PR whose URL is on
-the current line (as in the reviews list), else one read from the
-minibuffer."
+The PR of the current AI or review buffer, else the PR at point in the
+reviews dashboard, else the PR whose URL is on the current line (as in
+the reviews list's org outline), else one read from the minibuffer."
   (or (and crs--ai-owner crs--ai-repo crs--ai-number
            (list crs--ai-owner crs--ai-repo crs--ai-number))
       (ignore-errors (crs--get-current-review-info))
+      (crs-dashboard-pr-at-point)
       (crs--parse-pr-ref (buffer-substring-no-properties
                           (line-beginning-position) (line-end-position)))
       (let ((ref (read-string "PR (URL or owner/repo#number): ")))

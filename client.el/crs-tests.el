@@ -21,7 +21,7 @@
 (ert-deftest crs-test-feature-loaded ()
   "Loading `crs-client' provides the feature and all submodules."
   (should (featurep 'crs-client))
-  (dolist (feat '(crs-vars crs-html crs-rpc crs-render crs-list-mode
+  (dolist (feat '(crs-vars crs-html crs-rpc crs-render crs-list-mode crs-dashboard
                   crs-review crs-comments crs-review-actions crs-plugins
                   crs-ai crs-diagram crs-filtered-diff crs-chat crs-discussion))
     (should (featurep feat))))
@@ -55,7 +55,11 @@
                 crs-show-discussion crs-discussion-visit-thread
                 crs-discussion-next-thread crs-discussion-previous-thread
                 crs-discussion-sync crs-collapse-all-sections crs-expand-all-sections
-                crs-get-rate-limit-status))
+                crs-get-rate-limit-status
+                crs-dashboard-toggle crs-dashboard-cycle crs-dashboard-filter
+                crs-dashboard-next-pr crs-dashboard-previous-pr
+                crs-dashboard-next-section crs-dashboard-previous-section
+                crs-dashboard-browse crs-dashboard-copy-url))
     (should (fboundp fn))
     (should (commandp fn))))
 
@@ -4677,6 +4681,458 @@ proportional font a word to a line, and these tests read whole lines."
                           (line-number-at-pos))
                   bare)))))
     (should-not bare)))
+
+;;; --- PR dashboard (crs-dashboard.el) ---
+
+(defconst crs-test--dashboard-json
+  "[{\"section\":\"Needs Review\",\"status\":\"TODO\",\"tags\":\"widgets\",
+     \"title\":\"Add greeting helper\",\"owner\":\"acme\",\"repo\":\"widgets\",
+     \"number\":42,\"author\":\"alice (Alice Liddell)\",
+     \"url\":\"https://github.com/acme/widgets/pull/42\",
+     \"review_ease\":\"easy\",\"created_at\":\"2026-12-14T09:00:00Z\",
+     \"comment_count\":3,\"merge_conflicts\":false,\"ci_status\":\"success\",
+     \"required_teams\":[{\"name\":\"backend\",\"slug\":\"backend\",\"org\":\"acme\",
+                         \"status\":\"pending\",\"mine\":true,\"personal\":false},
+                        {\"name\":\"platform\",\"slug\":\"platform\",\"org\":\"acme\",
+                         \"status\":\"approved\",\"mine\":false,\"personal\":false}]},
+    {\"section\":\"Needs Review\",\"status\":\"TODO\",\"tags\":\"gadgets\",
+     \"title\":\"Fix gadget overflow\",\"owner\":\"acme\",\"repo\":\"gadgets\",
+     \"number\":1234,\"author\":\"bob\",
+     \"url\":\"https://github.com/acme/gadgets/pull/1234\",
+     \"review_ease\":\"hard\",\"created_at\":\"2026-12-10T09:00:00Z\",
+     \"comment_count\":0,\"merge_conflicts\":true,\"ci_status\":\"failure\",
+     \"ci_failed_checks\":[\"lint\",\"unit tests\"],\"required_teams\":[],
+     \"auto_approve\":{\"verdict\":\"no\",\"label\":\"No — needs a full review\",
+                       \"status\":\"success\",\"stale\":false}},
+    {\"section\":\"Waiting on Author\",\"status\":\"WAITING\",\"tags\":\"widgets,draft\",
+     \"title\":\"Draft: rework the frobnicator\",\"owner\":\"acme\",\"repo\":\"widgets\",
+     \"number\":7,\"author\":\"carol\",
+     \"url\":\"https://github.com/acme/widgets/pull/7\",
+     \"review_ease\":\"\",\"created_at\":\"2026-12-01T09:00:00Z\",
+     \"comment_count\":0,\"merge_conflicts\":false,\"ci_status\":\"\",\"required_teams\":[]},
+    {\"section\":\"Recently Merged\",\"status\":\"DONE\",\"tags\":\"widgets,merged\",
+     \"title\":\"Bump the linter\",\"owner\":\"acme\",\"repo\":\"widgets\",
+     \"number\":5,\"author\":\"renovate\",
+     \"url\":\"https://github.com/acme/widgets/pull/5\",
+     \"review_ease\":\"\",\"created_at\":\"2026-11-30T09:00:00Z\",
+     \"comment_count\":0,\"merge_conflicts\":false,\"ci_status\":\"\",\"required_teams\":[]}]"
+  "GetAllReviews' items for the dashboard tests, as the server sends them.")
+
+(defconst crs-test--dashboard-org
+  (concat "* TODO Needs Review [0/2]\n"
+          "** TODO Add greeting helper\t\t:widgets:easy:\n"
+          "42\n"
+          "Repo: acme/widgets\n"
+          "https://github.com/acme/widgets/pull/42\n"
+          "Title: Add greeting helper\n"
+          "Author: alice (Alice Liddell)\n"
+          "Branch: alice:alice/greeting\n"
+          "Requested Reviewers: dave\n"
+          "Requested Teams: backend\n"
+          "Approved By: erin\n"
+          "Changes Requested By: \n"
+          "Commented By: frank, grace\n"
+          "*** success CI Status\n"
+          "[✓]  build\n"
+          "Not: a field\n"
+          "** TODO Fix gadget overflow\t\t:gadgets:conflict:ci_failing:hard:\n"
+          "1234\n"
+          "https://github.com/acme/gadgets/pull/1234\n"
+          "Branch: bob:overflow\n"
+          "* TODO Recently Merged [1/1]\n"
+          "** DONE Bump the linter\t\t:widgets:merged:\n"
+          "5\n"
+          "https://github.com/acme/widgets/pull/5\n"
+          "Merged at: 2026-12-01 10:00:00 +0000 UTC\n"
+          "Merge Commit SHA: abc123\n")
+  "GetAllReviews' org text for the dashboard tests' items.")
+
+(defun crs-test--dashboard-result (&optional json)
+  "A GetAllReviews reply holding JSON's items (default the tests' own)."
+  (list (cons 'items (crs--parse-json (or json crs-test--dashboard-json)))
+        (cons 'content crs-test--dashboard-org)))
+
+(defmacro crs-test--with-dashboard (&rest body)
+  "Run BODY in a dashboard drawn 120 columns wide from the tests' items."
+  (declare (indent 0))
+  `(let ((buffer (generate-new-buffer " *crs-dashboard-test*"))
+         (crs-dashboard-folded-sections 'done)
+         (crs-dashboard-show-key-hints t))
+     (unwind-protect
+         (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () 120)))
+           (crs-dashboard-show (crs-test--dashboard-result) buffer)
+           (with-current-buffer buffer
+             (goto-char (point-min))
+             ,@body))
+       (kill-buffer buffer))))
+
+(defun crs-test--dashboard-goto-row (number)
+  "Move to the start of PR NUMBER's row; error if it isn't drawn."
+  (goto-char (point-min))
+  (let (found)
+    (while (and (not found) (not (eobp)))
+      (let ((item (get-text-property (point) 'crs-dashboard-item)))
+        (if (and item (get-text-property (point) 'crs-dashboard-row)
+                 (equal (cdr (assq 'number item)) number))
+            (setq found t)
+          (forward-line 1))))
+    (unless found (error "PR #%d has no row" number))))
+
+(defun crs-test--dashboard-row-text (number)
+  "The text of PR NUMBER's row."
+  (save-excursion
+    (crs-test--dashboard-goto-row number)
+    (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
+
+(defun crs-test--aligned-to (text)
+  "The column TEXT is lined up at on the current line.
+That is the `:align-to' of the display space before it."
+  (save-excursion
+    (beginning-of-line)
+    (search-forward text (line-end-position))
+    (let ((spec (get-text-property (1- (match-beginning 0)) 'display)))
+      (and (eq (car-safe spec) 'space)
+           (plist-get (cdr spec) :align-to)))))
+
+(ert-deftest crs-test-dashboard-parses-org-details ()
+  "Each PR's \"Key: value\" lines are read, up to its first sub-heading."
+  (let ((table (crs-dashboard--parse-org-details crs-test--dashboard-org)))
+    (should (equal (gethash "https://github.com/acme/widgets/pull/42" table)
+                   '(("Repo" . "acme/widgets")
+                     ("Title" . "Add greeting helper")
+                     ("Author" . "alice (Alice Liddell)")
+                     ("Branch" . "alice:alice/greeting")
+                     ("Requested Reviewers" . "dave")
+                     ("Requested Teams" . "backend")
+                     ("Approved By" . "erin")
+                     ("Changes Requested By" . "")
+                     ("Commented By" . "frank, grace"))))
+    (should (equal (gethash "https://github.com/acme/gadgets/pull/1234" table)
+                   '(("Branch" . "bob:overflow"))))
+    (should (equal (cdr (assoc "Merged at" (gethash "https://github.com/acme/widgets/pull/5" table)))
+                   "2026-12-01 10:00:00 +0000 UTC"))
+    (should (= (hash-table-count table) 3))))
+
+(ert-deftest crs-test-dashboard-age ()
+  "A PR's age is a few letters; Go's zero time and garbage are none."
+  (let ((now (parse-iso8601-time-string "2026-12-15T12:00:00Z")))
+    (should (equal (crs-dashboard--age "2026-12-15T11:59:40Z" now) "now"))
+    (should (equal (crs-dashboard--age "2026-12-15T11:46:00.123456789Z" now) "14m"))
+    (should (equal (crs-dashboard--age "2026-12-15T07:00:00Z" now) "5h"))
+    (should (equal (crs-dashboard--age "2026-12-12T12:00:00Z" now) "3d"))
+    (should (equal (crs-dashboard--age "2026-11-25T12:00:00Z" now) "2w"))
+    (should (equal (crs-dashboard--age "2026-07-01T12:00:00Z" now) "5mo"))
+    (should (equal (crs-dashboard--age "2024-12-01T12:00:00Z" now) "2y"))
+    (should-not (crs-dashboard--age "0001-01-01T00:00:00Z" now))
+    (should-not (crs-dashboard--age "" now))
+    (should-not (crs-dashboard--age nil now))
+    (should-not (crs-dashboard--age "not a time" now))))
+
+(ert-deftest crs-test-dashboard-state ()
+  "A PR's state is read as the web client reads it."
+  (should (eq (crs-dashboard--state '((status . "TODO") (tags . "widgets"))) 'open))
+  (should (eq (crs-dashboard--state '((status . "WAITING") (tags . "widgets"))) 'draft))
+  (should (eq (crs-dashboard--state '((status . "TODO") (tags . "widgets, Draft"))) 'draft))
+  (should (eq (crs-dashboard--state '((status . "DONE") (tags . "widgets,merged"))) 'merged))
+  (should (eq (crs-dashboard--state '((status . "DONE") (tags . "widgets"))) 'closed))
+  (should (eq (crs-dashboard--state '((status . "CANCELLED"))) 'closed)))
+
+(ert-deftest crs-test-dashboard-draws-aligned-rows ()
+  "Each PR has one row, its columns lined up with the other rows'."
+  (crs-test--with-dashboard
+    (should (string-prefix-p "Pull requests" (buffer-substring-no-properties
+                                              (point-min) (line-end-position))))
+    (should (string-match-p (regexp-quote "2 open · 1 draft · 1 merged")
+                            (buffer-substring-no-properties (point-min) (line-end-position))))
+    ;; The title, the repository and the author start at the same column
+    ;; on every row, whatever the width of the number and mark before them.
+    (let (titles repos authors)
+      (dolist (pr '((42 "Add greeting helper" "widgets" "alice")
+                    (1234 "Fix gadget overflow" "gadgets" "bob")
+                    (7 "Draft: rework" "widgets" "carol")))
+        (crs-test--dashboard-goto-row (nth 0 pr))
+        (push (crs-test--aligned-to (nth 1 pr)) titles)
+        (push (crs-test--aligned-to (concat (nth 2 pr) " ")) repos)
+        (push (crs-test--aligned-to (concat (nth 3 pr) " ")) authors))
+      (should (integerp (car titles)))
+      (should (= 1 (length (delete-dups titles))))
+      (should (= 1 (length (delete-dups repos))))
+      (should (= 1 (length (delete-dups authors))))
+      (should (< (car titles) (car repos) (car authors))))
+    ;; The login, without the name the server adds.
+    (should-not (string-match-p "Liddell" (crs-test--dashboard-row-text 42)))
+    (should (string-match-p "#42 +Add greeting helper +widgets +alice +[0-9]+[a-z]+ +✓ +3 +easy"
+                            (crs-test--dashboard-row-text 42)))
+    (should (string-match-p "#1234 +Fix gadget overflow  conflict   auto: no  +gadgets +bob .* ✗ +hard"
+                            (crs-test--dashboard-row-text 1234)))
+    ;; The header line names the columns.
+    (should (string-match-p "PR +Title +Repo +Author +Age +CI +Cmts +Ease"
+                            (substring-no-properties header-line-format)))))
+
+(ert-deftest crs-test-dashboard-faces ()
+  "Marks, badges, CI and ease are drawn in their faces."
+  (crs-test--with-dashboard
+    (crs-test--dashboard-goto-row 42)
+    (should (eq (crs-test--face-at "●") 'crs-dashboard-open))
+    (should (eq (crs-test--face-at "easy") 'crs-dashboard-ease-easy))
+    (should (eq (crs-test--face-at "✓") 'crs-dashboard-ci-success))
+    (crs-test--dashboard-goto-row 1234)
+    (search-forward "#1234")
+    (should (eq (get-text-property (match-beginning 0) 'face) 'crs-dashboard-number))
+    (search-forward "conflict")
+    (should (eq (get-text-property (match-beginning 0) 'face) 'crs-dashboard-conflict))
+    (search-forward "auto: no")
+    (should (eq (get-text-property (match-beginning 0) 'face) 'crs-dashboard-auto-no))
+    (search-forward "✗")
+    (should (eq (get-text-property (match-beginning 0) 'face) 'crs-dashboard-ci-failure))
+    (crs-test--dashboard-goto-row 7)
+    (should (eq (crs-test--face-at "○") 'crs-dashboard-draft))
+    (should (eq (crs-test--face-at "Draft: rework") 'crs-dashboard-inactive-title))))
+
+(ert-deftest crs-test-dashboard-leaves-out-empty-columns ()
+  "A column no PR has anything for isn't drawn."
+  (let ((buffer (generate-new-buffer " *crs-dashboard-test*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () 120)))
+          (crs-dashboard-show
+           (crs-test--dashboard-result
+            "[{\"section\":\"S\",\"status\":\"TODO\",\"title\":\"T\",\"owner\":\"o\",
+               \"repo\":\"r\",\"number\":1,\"author\":\"a\",\"url\":\"https://github.com/o/r/pull/1\",
+               \"review_ease\":\"\",\"comment_count\":0,\"ci_status\":\"\"}]")
+           buffer)
+          (with-current-buffer buffer
+            (let ((header (substring-no-properties header-line-format)))
+              (should (string-match-p "Repo" header))
+              (should-not (string-match-p "Ease\\|CI\\|Cmts" header)))))
+      (kill-buffer buffer))))
+
+(ert-deftest crs-test-dashboard-folds-sections ()
+  "A section of merged and closed PRs starts folded; TAB folds and unfolds.
+What was folded by hand stays so as the list is read again."
+  (crs-test--with-dashboard
+    (should (search-forward "▸ Recently Merged" nil t))
+    (should-not (save-excursion (goto-char (point-min)) (search-forward "Bump the linter" nil t)))
+    ;; Unfold it.
+    (beginning-of-line)
+    (crs-dashboard-toggle)
+    (should (looking-at "▾ Recently Merged"))
+    (should (save-excursion (search-forward "Bump the linter" nil t)))
+    ;; Fold Needs Review.
+    (goto-char (point-min))
+    (search-forward "▾ Needs Review")
+    (beginning-of-line)
+    (crs-dashboard-toggle)
+    (should (looking-at "▸ Needs Review"))
+    (should-not (save-excursion (goto-char (point-min)) (search-forward "Add greeting" nil t)))
+    ;; Read again: both stay as they were left.
+    (crs-dashboard-show (crs-test--dashboard-result) (current-buffer))
+    (goto-char (point-min))
+    (should (search-forward "▸ Needs Review" nil t))
+    (should (search-forward "▾ Recently Merged" nil t))
+    ;; S-TAB unfolds everything, then folds everything.
+    (crs-dashboard-cycle)
+    (should-not (save-excursion (goto-char (point-min)) (search-forward "▸" nil t)))
+    (crs-dashboard-cycle)
+    (should-not (save-excursion (goto-char (point-min)) (search-forward "▾" nil t)))))
+
+(ert-deftest crs-test-dashboard-details ()
+  "TAB on a PR shows its details under it; TAB again hides them."
+  (crs-test--with-dashboard
+    (crs-test--dashboard-goto-row 42)
+    (crs-dashboard-toggle)
+    (should (get-text-property (point) 'crs-dashboard-row))
+    (let ((details (buffer-substring-no-properties
+                    (line-beginning-position 2)
+                    (save-excursion (crs-dashboard-next-pr) (point)))))
+      (should (string-match-p "Link +https://github.com/acme/widgets/pull/42" details))
+      (should (string-match-p "Branch +alice:alice/greeting" details))
+      (should (string-match-p "Opened +2026-12-14 .* by alice (Alice Liddell)" details))
+      (should (string-match-p
+               "Reviews +approved erin  ·  commented frank, grace  ·  requested dave" details))
+      (should (string-match-p
+               "Teams +backend pending (yours)  ·  platform approved" details))
+      (should (string-match-p "CI +✓ passing" details))
+      ;; Fields the details draw on their own, or empty ones, aren't repeated.
+      (should-not (string-match-p "Requested Teams\\|Changes Requested\\|Title:" details)))
+    ;; A detail line belongs to its PR.
+    (forward-line 2)
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "widgets" 42)))
+    ;; TAB on a detail line hides the details, leaving point on the row.
+    (crs-dashboard-toggle)
+    (should (get-text-property (point) 'crs-dashboard-row))
+    (should-not (save-excursion (goto-char (point-min)) (search-forward "Link " nil t)))
+    ;; A failing PR names its failing checks; a merged one its other fields.
+    (crs-test--dashboard-goto-row 1234)
+    (crs-dashboard-toggle)
+    (should (save-excursion (search-forward "✗ failing: lint, unit tests" nil t)))
+    (should (save-excursion (search-forward "No — needs a full review" nil t)))))
+
+(ert-deftest crs-test-dashboard-shows-other-org-fields ()
+  "Detail fields the dashboard doesn't know are shown as they are."
+  (crs-test--with-dashboard
+    (setq crs-dashboard--folds '(("Recently Merged" . nil)))
+    (setq crs-dashboard--expanded '("acme/widgets#5"))
+    (crs-dashboard--redraw)
+    (should (re-search-forward "Merged at +2026-12-01 10:00:00 \\+0000 UTC" nil t))
+    (should (search-forward "Merge Commit SHA abc123" nil t))))
+
+(ert-deftest crs-test-dashboard-navigates ()
+  "n / p step between PR rows, past details and headings; M-n / M-p between sections."
+  (crs-test--with-dashboard
+    (crs-dashboard-next-pr)
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "widgets" 42)))
+    (crs-dashboard-toggle)
+    (crs-dashboard-next-pr)
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "gadgets" 1234)))
+    (crs-dashboard-next-pr)
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "widgets" 7)))
+    (crs-dashboard-previous-pr 2)
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "widgets" 42)))
+    (crs-dashboard-next-section)
+    (should (equal (get-text-property (point) 'crs-dashboard-section) "Waiting on Author"))
+    (crs-dashboard-previous-section)
+    (should (equal (get-text-property (point) 'crs-dashboard-section) "Needs Review"))))
+
+(ert-deftest crs-test-dashboard-filters ()
+  "Only the PRs with every word of the filter are shown; empty shows them all."
+  (crs-test--with-dashboard
+    (crs-dashboard-filter "widgets")
+    (should (save-excursion (goto-char (point-min)) (search-forward "Filter widgets" nil t)))
+    (should (save-excursion (goto-char (point-min)) (search-forward "#42" nil t)))
+    (should-not (save-excursion (goto-char (point-min)) (search-forward "#1234" nil t)))
+    (should (save-excursion (goto-char (point-min)) (search-forward "1 open · 1 filtered out" nil t)))
+    ;; Point goes to the first PR shown.
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "widgets" 42)))
+    (crs-dashboard-filter "conflict hard")
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "gadgets" 1234)))
+    (should-not (save-excursion (goto-char (point-min)) (search-forward "#42" nil t)))
+    (crs-dashboard-filter "backend")
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "widgets" 42)))
+    (crs-dashboard-filter "#1234")
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "gadgets" 1234)))
+    (crs-dashboard-filter "nothing-matches-this")
+    (should (save-excursion (goto-char (point-min))
+                            (search-forward "No PR matches \"nothing-matches-this\"." nil t)))
+    (crs-dashboard-filter "  ")
+    (should-not crs-dashboard--filter)
+    (should (save-excursion (goto-char (point-min)) (search-forward "#1234" nil t)))))
+
+(ert-deftest crs-test-dashboard-keeps-point-on-its-pr ()
+  "Reading the list again keeps point on its PR, wherever the PR moved to."
+  (crs-test--with-dashboard
+    (crs-test--dashboard-goto-row 1234)
+    (let* ((items (append (crs--parse-json crs-test--dashboard-json) nil))
+           (reordered (vconcat (list (nth 1 items) (nth 0 items)) (nthcdr 2 items))))
+      (crs-dashboard-show (list (cons 'items reordered)
+                                (cons 'content crs-test--dashboard-org))
+                          (current-buffer)))
+    (should (equal (crs-dashboard-pr-at-point) '("acme" "gadgets" 1234)))
+    (should (< (point) (save-excursion (crs-test--dashboard-goto-row 42) (point))))))
+
+(ert-deftest crs-test-dashboard-ret-opens-the-review ()
+  "RET on a PR's row or detail line opens that PR's review."
+  (crs-test--with-dashboard
+    (let (opened)
+      (cl-letf (((symbol-function 'crs-get-review)
+                 (lambda (owner repo number) (setq opened (list owner repo number))))
+                ((symbol-function 'cd) #'ignore))
+        (crs-test--dashboard-goto-row 1234)
+        (end-of-line)
+        (crs-start-review-at-point)
+        (should (equal opened '("acme" "gadgets" 1234)))
+        (crs-test--dashboard-goto-row 42)
+        (crs-dashboard-toggle)
+        (forward-line 3)
+        (crs-start-review-at-point)
+        (should (equal opened '("acme" "widgets" 42)))
+        (goto-char (point-min))
+        (should-error (crs-start-review-at-point))))))
+
+(ert-deftest crs-test-get-reviews-follows-list-style ()
+  "`crs-get-reviews' draws the dashboard, or the org outline, as `crs-list-style' says."
+  (let ((crs-reviews-buffer-name " *crs-test-reviews*")
+        (crs--process 'fake)
+        sent)
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                  ((symbol-function 'display-buffer) #'ignore)
+                  ((symbol-function 'crs--send-request)
+                   (lambda (method params callback)
+                     (setq sent (list method params))
+                     (funcall callback (crs-test--dashboard-result)))))
+          (let ((crs-list-style 'dashboard))
+            (crs-get-reviews)
+            (should (equal (car sent) "RPCHandler.GetAllReviews"))
+            (should (eq (cdr (assq 'IncludeComments (aref (nth 1 sent) 0))) :json-false))
+            (with-current-buffer crs-reviews-buffer-name
+              (should (eq major-mode 'crs-dashboard-mode))
+              (should (= (length crs-dashboard--items) 4))))
+          (let ((crs-list-style 'org))
+            (crs-get-reviews)
+            (with-current-buffer crs-reviews-buffer-name
+              (should (eq major-mode 'crs-list-mode))
+              (goto-char (point-min))
+              (should (looking-at "\\* TODO Needs Review"))))
+          ;; And back: the dashboard starts afresh.
+          (let ((crs-list-style 'dashboard))
+            (crs-get-reviews)
+            (with-current-buffer crs-reviews-buffer-name
+              (should (eq major-mode 'crs-dashboard-mode)))))
+      (when (get-buffer crs-reviews-buffer-name)
+        (kill-buffer crs-reviews-buffer-name)))))
+
+(ert-deftest crs-test-dashboard-refreshes-on-pr-updates ()
+  "A burst of Server.PRUpdated notifications reads the list once, after it."
+  (let ((crs-reviews-buffer-name " *crs-test-reviews*")
+        (crs-dashboard-auto-refresh t)
+        (crs-dashboard--refresh-timer nil)
+        (scheduled 0)
+        (cancelled 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'run-at-time)
+                   (lambda (&rest _) (setq scheduled (1+ scheduled)) (timer-create)))
+                  ((symbol-function 'cancel-timer)
+                   (lambda (_) (setq cancelled (1+ cancelled)))))
+          ;; No dashboard open: nothing to read.
+          (crs-dashboard--on-notification "Server.PRUpdated" '((number . 1)))
+          (should (= scheduled 0))
+          (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () 120)))
+            (crs-dashboard-show (crs-test--dashboard-result)
+                                (get-buffer-create crs-reviews-buffer-name)))
+          (crs-dashboard--on-notification "Server.PluginOutputChanged" '((number . 1)))
+          (should (= scheduled 0))
+          (crs-dashboard--on-notification "Server.PRUpdated" '((number . 1)))
+          (crs-dashboard--on-notification "Server.PRUpdated" '((number . 2)))
+          (should (= scheduled 2))
+          (should (= cancelled 1))
+          (let ((crs-dashboard-auto-refresh nil))
+            (crs-dashboard--on-notification "Server.PRUpdated" '((number . 3)))
+            (should (= scheduled 2))))
+      (setq crs-dashboard--refresh-timer nil)
+      (when (get-buffer crs-reviews-buffer-name)
+        (kill-buffer crs-reviews-buffer-name)))))
+
+(ert-deftest crs-test-dashboard-keys-bound ()
+  "The dashboard's keys reach its commands."
+  (dolist (binding '(("RET" . crs-start-review-at-point)
+                     ("TAB" . crs-dashboard-toggle)
+                     ("<backtab>" . crs-dashboard-cycle)
+                     ("n" . crs-dashboard-next-pr)
+                     ("p" . crs-dashboard-previous-pr)
+                     ("M-n" . crs-dashboard-next-section)
+                     ("M-p" . crs-dashboard-previous-section)
+                     ("f" . crs-dashboard-filter)
+                     ("b" . crs-dashboard-browse)
+                     ("w" . crs-dashboard-copy-url)
+                     ("g" . crs-refresh-reviews)
+                     ("M" . crs-show-change-diagram)))
+    (should (eq (lookup-key crs-dashboard-mode-map (kbd (car binding))) (cdr binding)))))
+
+(ert-deftest crs-test-dashboard-pr-at-point-for-the-diagram ()
+  "The change diagram's command takes the dashboard row's PR."
+  (crs-test--with-dashboard
+    (crs-test--dashboard-goto-row 1234)
+    (should (equal (crs--diagram-read-pr) '("acme" "gadgets" 1234)))))
 
 (provide 'crs-tests)
 ;;; crs-tests.el ends here

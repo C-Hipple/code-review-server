@@ -5,6 +5,7 @@ import (
 	"crs/config"
 	"crs/database"
 	"crs/subprocess"
+	"crs/workflows"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -131,6 +132,17 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 	// run with the rest when nobody named which plugins to run, and none of
 	// them runs automatically.
 	sectionRuns := sectionPlugins(owner, repo, number)
+	// A plugin some section always runs would run automatically here only to
+	// run again, explicitly, once the cycle running these hooks writes the PR
+	// into that section: a PR in several sections, or new to one, would pay
+	// for the plugin twice at one head. So such a run waits for the sections
+	// to be written and then takes the call type they give it; the section's
+	// own run and this one are then one run (executePlugin's queue key and
+	// runSettled).
+	if !force && awaitsSections(pluginMap, sectionRuns) {
+		awaitSectionWrites()
+		sectionRuns = sectionPlugins(owner, repo, number)
+	}
 
 	for _, plugin := range config.C().Plugins {
 		// If specific plugins requested, skip if not in the list
@@ -156,6 +168,35 @@ func RunPluginsForce(owner, repo string, number int, sha string, diff string, co
 	}
 
 	wg.Wait()
+}
+
+// awaitSectionWrites waits for a running cycle to write its sections
+// (workflows.WaitForSectionWrites). A variable so tests can stand in for the
+// cycle.
+var awaitSectionWrites = workflows.WaitForSectionWrites
+
+// awaitsSections reports whether an unforced run of the plugins named in
+// requested (every configured one when it is empty) holds a plugin that would
+// run automatically although some section always runs it, the PR not being in
+// such a section (sectionRuns) yet. Deferred plugins never run automatically,
+// so only one that runs on its own counts.
+func awaitsSections(requested map[string]bool, sectionRuns map[string]bool) bool {
+	cfg := config.C()
+	elsewhere := map[string]bool{}
+	for _, names := range cfg.SectionPlugins() {
+		for _, name := range names {
+			elsewhere[name] = true
+		}
+	}
+	for _, plugin := range cfg.Plugins {
+		if plugin.OnlyOnDemand || sectionRuns[plugin.Name] || !elsewhere[plugin.Name] {
+			continue
+		}
+		if len(requested) == 0 || requested[plugin.Name] {
+			return true
+		}
+	}
+	return false
 }
 
 // markPluginDeferred records a "deferred" status so clients know a plugin

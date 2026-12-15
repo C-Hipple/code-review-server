@@ -34,6 +34,18 @@ import (
 // changes are written and pruned, and by each round of re-evaluation.
 var membershipMu sync.Mutex
 
+// WaitForSectionWrites returns once no cycle is writing sections: at once
+// when none is running, else when the running one has written and pruned
+// them. A PR's post-update hooks run mid-cycle, before the cycle writes the PR
+// into its sections, so the server calls this before deciding how to run a
+// plugin that a section the PR may be joining always runs (see
+// server.RunPluginsForce): it then runs once, as the section's run, rather
+// than automatically and again for the section.
+func WaitForSectionWrites() {
+	membershipMu.Lock()
+	membershipMu.Unlock() //nolint:staticcheck // only waiting for the holder
+}
+
 // membership is a workflow's verdict on whether a PR belongs in its section.
 type membership int
 

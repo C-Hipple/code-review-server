@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -902,5 +904,129 @@ func TestRunSettled(t *testing.T) {
 				t.Errorf("runSettled() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// cycleWritesSections stands in for a cycle that writes its sections once the
+// post-update hooks wait for it: write runs then, and the returned count says
+// how many times anything waited.
+func cycleWritesSections(t *testing.T, write func()) *atomic.Int32 {
+	t.Helper()
+	var waits atomic.Int32
+	var once sync.Once
+	prev := awaitSectionWrites
+	awaitSectionWrites = func() {
+		waits.Add(1)
+		once.Do(write)
+	}
+	t.Cleanup(func() { awaitSectionWrites = prev })
+	return &waits
+}
+
+func TestRunPlugins_APRJoiningASectionMidCycleRunsThePluginOnce(t *testing.T) {
+	t.Setenv("CRS_HOME", t.TempDir())
+	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
+	db := setupTestDB(t)
+	validator, log := runLogScript(t, "validator")
+	config.SetC(sectionNormalPluginConfig(db, validator))
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	// The PR is listed in a section that doesn't run the plugin, and the
+	// cycle running its post-update hooks puts it in one that does too.
+	putInSection(t, db, "Mine", aiOwner, aiRepo, aiNumber)
+	waits := cycleWritesSections(t, func() { putInSection(t, db, "Team", aiOwner, aiRepo, aiNumber) })
+
+	RunPlugins(aiOwner, aiRepo, aiNumber, "sha-1", "", "", "", "alice/greeting")
+	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
+
+	if waits.Load() == 0 {
+		t.Fatal("the post-update hooks didn't wait for the cycle's sections")
+	}
+	if got := runs(t, log); len(got) != 1 || !strings.Contains(got[0], "--call-type explicit") {
+		t.Fatalf("validator ran %q, want one explicit run shared by both sections", got)
+	}
+	results, _ := db.GetPluginResults(aiOwner, aiRepo, aiNumber)
+	if results["validator"].Status != "success" {
+		t.Errorf("validator = %+v, want its one run's result", results["validator"])
+	}
+}
+
+func TestRunPlugins_APRInTwoSectionsThatAlwaysRunAPluginRunsItOnce(t *testing.T) {
+	t.Setenv("CRS_HOME", t.TempDir())
+	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
+	db := setupTestDB(t)
+	validator, log := runLogScript(t, "validator")
+	cfg := sectionNormalPluginConfig(db, validator)
+	cfg.RawWorkflows[1].AlwaysRunPlugins = []string{"validator"}
+	config.SetC(cfg)
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	// New to the dashboard: the cycle writes it into both sections, each
+	// write asking for the sections' plugins, while its hooks run.
+	cycleWritesSections(t, func() {
+		putInSection(t, db, "Team", aiOwner, aiRepo, aiNumber)
+		putInSection(t, db, "Mine", aiOwner, aiRepo, aiNumber)
+	})
+
+	var wg sync.WaitGroup
+	for _, run := range []func(){
+		func() { RunPlugins(aiOwner, aiRepo, aiNumber, "sha-1", "", "", "", "alice/greeting") },
+		func() { RunSectionPlugins(aiOwner, aiRepo, aiNumber) },
+		func() { RunSectionPlugins(aiOwner, aiRepo, aiNumber) },
+	} {
+		wg.Add(1)
+		go func() { defer wg.Done(); run() }()
+	}
+	wg.Wait()
+	// The next cycle rewrites both rows; nothing runs again at this head.
+	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
+	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
+
+	if got := runs(t, log); len(got) != 1 || !strings.Contains(got[0], "--call-type explicit") {
+		t.Fatalf("validator ran %q, want one explicit run for both sections", got)
+	}
+}
+
+func TestRunPlugins_APRLeftOutOfTheSectionStillRunsThePluginOnItsOwn(t *testing.T) {
+	db := setupTestDB(t)
+	validator, log := runLogScript(t, "validator")
+	config.SetC(sectionNormalPluginConfig(db, validator))
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	putInSection(t, db, "Mine", "owner", "repo", 1)
+	waits := cycleWritesSections(t, func() {})
+
+	RunPlugins("owner", "repo", 1, "sha123", "", "", "", "main")
+
+	if waits.Load() != 1 {
+		t.Errorf("waited %d times for the sections, want 1", waits.Load())
+	}
+	if got := runs(t, log); len(got) != 1 || !strings.Contains(got[0], "--call-type automatic") {
+		t.Fatalf("validator ran %q, want its automatic run", got)
+	}
+}
+
+func TestRunPlugins_WaitsForTheSectionsOnlyForAPluginASectionAlwaysRuns(t *testing.T) {
+	db := setupTestDB(t)
+	style, _ := runLogScript(t, "style")
+	costly, _ := runLogScript(t, "costly")
+	plain, _ := runLogScript(t, "plain")
+	validator, _ := runLogScript(t, "validator")
+	cfg := sectionPluginConfig(db, style, costly)
+	cfg.Plugins = append(cfg.Plugins, config.Plugin{Name: "plain", Command: plain}, config.Plugin{Name: "validator", Command: validator})
+	cfg.RawWorkflows[0].AlwaysRunPlugins = append(cfg.RawWorkflows[0].AlwaysRunPlugins, "validator")
+	config.SetC(cfg)
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	putInSection(t, db, "Team", "owner", "repo", 1)
+	putInSection(t, db, "Mine", "owner", "repo", 2)
+	waits := cycleWritesSections(t, func() {})
+
+	// Deferred plugins and those no section runs never wait.
+	RunPluginsForce("owner", "repo", 2, "sha123", "", "", "", "main", false, []string{"style", "costly", "plain"})
+	// Already in the section that always runs it: nothing to wait for.
+	RunPlugins("owner", "repo", 1, "sha123", "", "", "", "main")
+	// Someone asked for it: it runs at once.
+	RunPluginsForce("owner", "repo", 2, "sha123", "", "", "", "main", true, []string{"validator"})
+	if got := waits.Load(); got != 0 {
+		t.Errorf("waited %d times for the sections, want none", got)
 	}
 }

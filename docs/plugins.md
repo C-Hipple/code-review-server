@@ -499,12 +499,17 @@ everywhere else, but in the section its once-per-head run is an explicit one,
 made in place of the automatic run. That suits a plugin that does the cheap
 part of its work on an `automatic` run and the expensive part only when asked:
 one that reports on a background job when it runs automatically and starts the
-job when a run is requested, say, which keeps reporting on every other PR. A PR
-new to the section may have had its automatic run already, since plugins run
-as the cycle fetches a PR, before it writes the PR into its sections; the
-explicit run follows at the same head, and after that the PR gets only explicit
-runs. An automatic run never replaces an explicit run's result for the same
-head.
+job when a run is requested, say, which keeps reporting on every other PR.
+Plugins run as the cycle fetches a PR, before it writes the PR into its
+sections, so the run of a plugin some section always runs, for a PR not yet in
+such a section, waits for the cycle to write its sections: a PR the cycle puts
+in the section gets the explicit run alone, and one it doesn't gets its
+automatic run then. A PR listed in several sections is one PR to the plugins:
+each plugin runs once per head whichever sections ask for it, and every section
+shows that result. A PR can still have had an automatic run at its head when it
+joins the section later without a push (a filter starting to match it); the
+explicit run follows. An automatic run never replaces an explicit run's result
+for the same head.
 
 Each name must be the `Name` of a `[[Plugins]]` entry; a config naming any
 other is logged at startup and rejected by `UpdateConfig`.

@@ -166,6 +166,9 @@ type reviewListWatch struct {
 	timer *time.Timer
 	// pendingSince is when the pending check was first asked for.
 	pendingSince time.Time
+	// timerSeq numbers the timers set, so a timer that fires only clears
+	// w.timer when it is still the one there.
+	timerSeq uint64
 	// generation counts the changes announced, so a check can tell another
 	// moved the baseline while it rendered.
 	generation uint64
@@ -190,7 +193,7 @@ func newReviewListWatch() *reviewListWatch {
 			return n != nil && n.Notify(ReviewsChangedMethod, c)
 		},
 		now:       time.Now,
-		listening: func() bool { return notifier != nil },
+		listening: func() bool { n := notifier; return n != nil && n.Subscribed() },
 	}
 }
 
@@ -240,18 +243,29 @@ func (w *reviewListWatch) schedule() {
 			return
 		}
 		if w.timer.Stop() {
-			w.timer = time.AfterFunc(reviewListCheckDelay, w.fire)
+			w.startTimerLocked()
 			return
 		}
 	}
 	w.pendingSince = now
-	w.timer = time.AfterFunc(reviewListCheckDelay, w.fire)
+	w.startTimerLocked()
 }
 
-// fire runs a pending check, clearing it so the next ask schedules anew.
-func (w *reviewListWatch) fire() {
+// startTimerLocked sets the timer for a check. Called with w.mu held.
+func (w *reviewListWatch) startTimerLocked() {
+	w.timerSeq++
+	seq := w.timerSeq
+	w.timer = time.AfterFunc(reviewListCheckDelay, func() { w.fire(seq) })
+}
+
+// fire runs the check timer seq set, clearing it, if it is still the
+// pending one, so the next ask schedules anew. A timer that fired as a new
+// one was set leaves that one tracked.
+func (w *reviewListWatch) fire(seq uint64) {
 	w.mu.Lock()
-	w.timer = nil
+	if w.timerSeq == seq {
+		w.timer = nil
+	}
 	w.mu.Unlock()
 	w.check()
 }

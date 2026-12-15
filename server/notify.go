@@ -266,6 +266,13 @@ func (n *Notifier) unsubscribeLocked() {
 	}
 }
 
+// Subscribed reports whether a client is subscribed to notifications.
+func (n *Notifier) Subscribed() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.stop != nil
+}
+
 // Notify sends method to the client with payload as its params, if the client
 // is subscribed. It reports whether it was sent.
 func (n *Notifier) Notify(method string, payload any) bool {

@@ -217,3 +217,32 @@ func TestReviewListWatchBurstCannotPutTheCheckOffForever(t *testing.T) {
 		t.Error("an ask past the cap put the check off again")
 	}
 }
+
+func TestReviewListWatchStaleTimerLeavesTheNewOneTracked(t *testing.T) {
+	f := &fakeReviewList{deliver: true}
+	w := f.watch()
+	w.listening = func() bool { return true }
+	w.served("", nil)
+	saved := reviewListCheckDelay
+	reviewListCheckDelay = time.Hour
+	defer func() { reviewListCheckDelay = saved }()
+
+	w.schedule()
+	w.mu.Lock()
+	staleSeq := w.timerSeq
+	w.mu.Unlock()
+	// The first timer has fired (Stop can't cancel it) as a new one is set.
+	w.mu.Lock()
+	w.timer.Stop()
+	w.startTimerLocked()
+	current := w.timer
+	w.mu.Unlock()
+	defer current.Stop()
+
+	w.fire(staleSeq)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timer != current {
+		t.Error("a stale timer firing dropped the pending one")
+	}
+}

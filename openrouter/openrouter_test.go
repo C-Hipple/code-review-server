@@ -250,6 +250,28 @@ func TestChatSendsToolsAndReturnsToolCalls(t *testing.T) {
 	}
 }
 
+func TestChatNoToolAsksForText(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decoding the request: %v", err)
+		}
+		w.Write([]byte(`{"choices": [{"message": {"role": "assistant", "content": "the answer"}, "finish_reason": "stop"}]}`))
+	}))
+	defer srv.Close()
+	tools := []Tool{{Name: "read", Parameters: map[string]any{"type": "object"}}}
+	reply, err := testClient(srv).Chat(context.Background(), []Message{UserMessage("go")}, tools, NoTool)
+	if err != nil || reply.Text != "the answer" {
+		t.Fatalf("Chat = %+v, %v", reply, err)
+	}
+	if body["tool_choice"] != "none" {
+		t.Errorf("tool_choice = %v, want \"none\"", body["tool_choice"])
+	}
+	if tl, _ := body["tools"].([]any); len(tl) != 1 {
+		t.Errorf("the tools should still be declared: %v", body["tools"])
+	}
+}
+
 func TestChatRejectsAnEmptyTurn(t *testing.T) {
 	srv := serve(t, http.StatusOK, `{"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}]}`)
 	if _, err := testClient(srv).Chat(context.Background(), []Message{UserMessage("go")}, nil, ""); !errors.Is(err, ErrEmptyResponse) {

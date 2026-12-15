@@ -4,6 +4,12 @@
 // PR's diff. A plugin that starts a long external job can answer first with an
 // intermediate response (IntermediateResponse). The server then polls the
 // plugin with CallTypePoll until it answers with a final one.
+//
+// It also holds what a plugin needs to call a model: Model (Generate, Chat),
+// the decisions API the server is configured with (DecisionsFromEnv), and an
+// agent harness (Agent, StandardTools) that runs an agentic check — the model
+// reading the checkout, searching it and its history before it answers — on
+// any model with tool calling, with no other agent to install.
 package pluginkit
 
 import (
@@ -135,6 +141,9 @@ func EncodeResponse(w io.Writer, response Response) error {
 }
 
 // PRMetadata is the PR shape passed to a plugin via the --headers flag.
+// RepoPath is the repository's local clone, at whatever commit it is on, and
+// WorktreePath the PR's worktree, at its head; either is empty when the
+// server has none (WorkspaceFor opens the better of them).
 type PRMetadata struct {
 	Number       int      `json:"number"`
 	Title        string   `json:"title"`
@@ -151,6 +160,7 @@ type PRMetadata struct {
 	CIFailures   []string `json:"ci_failures"`
 	Body         string   `json:"body"`
 	URL          string   `json:"url"`
+	RepoPath     string   `json:"repo_path"`
 	WorktreePath string   `json:"worktree_path"`
 }
 

@@ -135,3 +135,25 @@ func TestChatThroughOpenRouter(t *testing.T) {
 		t.Errorf("messages = %v", messages)
 	}
 }
+
+func TestChatNoToolThroughGemini(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decoding the request: %v", err)
+		}
+		w.Write([]byte(`{"candidates": [{"content": {"role": "model", "parts": [{"text": "the answer"}]}}]}`))
+	}))
+	defer srv.Close()
+	m := &Model{provider: ProviderGemini, geminiEndpoint: srv.URL, geminiKey: "k"}
+	chat := m.NewChat("", []ChatTool{readTool})
+	chat.AddUser("go")
+	turn, err := chat.Next(context.Background(), NoTool)
+	if err != nil || turn.Text != "the answer" {
+		t.Fatalf("Next = %+v, %v", turn, err)
+	}
+	config := body["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)
+	if config["mode"] != "NONE" || config["allowedFunctionNames"] != nil {
+		t.Errorf("toolConfig = %v", body["toolConfig"])
+	}
+}

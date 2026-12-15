@@ -73,8 +73,8 @@ Model = "anthropic/claude-sonnet-4.5"    # The OpenRouter model to ask for
 
 ## Choosing a Model
 
-The bundled LLM plugins — Summarize Diff, Security Check and Style Guidelines —
-call one of two backends:
+The bundled LLM plugins — Summarize Diff, Security Check, Style Guidelines and
+Agent Example — call one of two backends:
 
 - **`gemini`** (the default): the latest Gemini Flash model
   (`gemini-flash-latest`), with the key in `GEMINI_API_KEY`.
@@ -100,8 +100,17 @@ model — or picks one its own way — can ignore them: unlike an unknown flag, 
 unknown environment variable breaks nothing. Your own plugins are free to
 honor them too. A config naming any other `Provider`, or `openrouter` without a
 `Model`, is logged at startup and rejected by `UpdateConfig`. Plugins don't
-read the AI features' `[AI]` settings: a `DefaultProvider` or `DefaultModel`
-there doesn't reach them.
+read the AI features' `[AI]` settings for their LLM: a `DefaultProvider` or
+`DefaultModel` there doesn't pick it. The one thing `[AI]` does reach is the
+[decisions API](#decisions) a plugin asks, which is the server's own.
+
+A Go plugin can also pick its models in code, with `pluginkit.NewModel(provider,
+model)`, rather than take the one its entry names: a cheap, fast model for a
+first pass and a stronger one for the part that needs it, say. On `gemini` it
+takes any Gemini model ID (`gemini-2.5-pro`; empty for `gemini-flash-latest`),
+on `openrouter` any model OpenRouter serves. `ModelFromEnv` keeps Gemini on
+`gemini-flash-latest`, since `CRS_LLM_MODEL` names an OpenRouter model and a
+value exported to the server for OpenRouter reaches a plugin set to Gemini too.
 
 The plugins ask Gemini for structured JSON output where they emit
 [annotations](#plugin-response-contract), and OpenRouter for the same schema
@@ -109,8 +118,9 @@ through its structured outputs. Not every model behind OpenRouter supports
 those, so the prompt also spells out the JSON wanted; a reply that still isn't
 JSON becomes the plugin's body verbatim, without annotations.
 
-Style Guidelines is the exception: it runs an agentic tool loop rather than a
-single prompt, so the model it calls must support **tool calling** (Gemini's
+Style Guidelines is the exception: it runs an agentic tool loop (the
+[agent harness](#agent-harness)) rather than a single prompt, so the model it
+calls must support **tool calling** (Gemini's
 function calling, or OpenRouter's tool calls — most current models do; check
 the model's page on OpenRouter for "tools"). Its answers arrive as tool calls,
 so it asks for no structured output. See
@@ -121,6 +131,7 @@ so it asks for no structured output. See
 - **Summarize Diff**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model), to explain what a PR is trying to accomplish and to mark its hotspots. Emits the [response contract](#plugin-response-contract): a markdown body stating the PR's goal and the approach it takes, plus up to four annotations on the lines carrying the key implementation or business logic — the ones that deserve the closest review. Mechanical changes (renames, moved code, formatting) are deliberately left unannotated.
 - **Security Check**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model), to analyze the diff for potential security risks, specifically looking for unprotected sensitive endpoints, hardcoded secrets, or missing security decorators (like `@authenticated`).
 - **Style Guidelines**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model) (it must support tool calling), to check a PR's diff against your style guide — a single Markdown file, or a whole directory of them. It runs two agentic phases: a reviewer that searches and reads the guide to find violations, then a validator that checks each finding against the guide and drops the ones that are wrong or out of scope, such as a frontend rule applied to backend code. Emits the [response contract](#plugin-response-contract): a markdown body holding the report, plus an annotation on each confirmed violation. Requires `GEMINI_API_KEY`, or `OPENROUTER_API_KEY` on OpenRouter. See [Style Guidelines Plugin](#style-guidelines-plugin) below.
+- **Agent Example**: The worked example of the [agent harness](#agent-harness): an impact check, run on [the model you choose](#choosing-a-model) (it must support tool calling). It reads the PR's diff, follows what the PR changes into the rest of the checkout with the standard tools — the callers of a changed function, the tests around it, a file's history — and reports where the PR is likely to break something, each finding annotated on the line that causes it. Then it asks the [decisions API](#decisions) how likely the PR is to break something, and puts the probability in the report. Needs `IncludeDiff` and, for the checkout, `IncludeHeaders`; a requested run (`explicit` or `rerun`) gets twice the turns. Source in `cmd/agent_example`.
 - **Claude Review**: Runs `claude -p "review PR #<number> on repo <owner>/<repo>" --model sonnet` via the Claude CLI. Written in Zig. Build with `zig build` inside `cmd/claude_review/` and place the resulting binary on your `$PATH`.
 
 Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`), plus `--poll-token` if they answer with [intermediate responses](#long-running-plugins).
@@ -159,9 +170,66 @@ You can write a plugin in any language you like. The only requirement is that th
 
 The `example_plugin` included in this repository demonstrates the interface and potential options.
 
-Go plugins living in this repository share `cmd/internal/pluginkit`, which holds the response contract types (and the [intermediate response](#long-running-plugins) a plugin that starts a long job answers with), the diff line numbering that lets a model anchor annotations, and the model call the bundled LLM plugins make: `pluginkit.ModelFromEnv()` builds the backend `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL` name (see [Choosing a Model](#choosing-a-model)), and its `Generate` takes the prompt and an optional response schema. A plugin that wants a multi-turn tool loop instead starts a `Chat` with `Model.NewChat(system, tools)`: `AddUser` and `AddToolResults` extend the conversation, and `Next` asks for the model's next turn — text, tool calls, or both — optionally requiring a named tool. `Chat` speaks each backend's native tool calling and keeps the transcript in the backend's own shape, so what a model hands back with its calls (Gemini's thought signatures, OpenRouter's reasoning) is resent untouched; the loop itself — which tools to run, when to stop — is the plugin's. `style_guidelines` is the worked example.
+When your plugin runs, its standard output (stdout) is captured and stored in the database. Clients can then retrieve and display this output when you are reviewing a PR. For example, in the web client, plugin outputs appear in a dedicated "Plugins" section for each PR.
 
-A plugin whose question has a fixed set of answers — is this PR only a dependency bump? which area of the codebase does it touch? how risky is it to deploy? — can ask a **decisions API** instead of prompting a model and parsing the reply. `pluginkit.DecisionsFromEnv()` builds the client for the plugin's `CRS_LLM_PROVIDER`: Gemini's Decisions API (`gemini-decision-1`, with `GEMINI_API_KEY`) when it names none or `gemini`; a provider with no decisions API yet, such as `openrouter`, is an error. Its `Decide` takes typed questions about one input — yes/no, a choice of options, a score on ordered levels — and returns calibrated probabilities, with no text to parse; the types are the `decisions` package's, shared with the server's [AI features](ai_features.md#decisions):
+Go plugins living in this repository share `cmd/internal/pluginkit`, which holds the response contract types (and the [intermediate response](#long-running-plugins) a plugin that starts a long job answers with), the diff line numbering that lets a model anchor annotations, and the model call the bundled LLM plugins make: `pluginkit.ModelFromEnv()` builds the backend `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL` name (see [Choosing a Model](#choosing-a-model)), or `pluginkit.NewModel(provider, model)` one the plugin picks, and its `Generate` takes the prompt and an optional response schema. A plugin that wants the model to investigate before it answers runs it in the [agent harness](#agent-harness) below. Underneath it is a `Chat`, which a plugin can drive itself: `Model.NewChat(system, tools)` starts one, `AddUser` and `AddToolResults` extend the conversation, and `Next` asks for the model's next turn — text, tool calls, or both — optionally requiring a named tool, or none (`pluginkit.NoTool`). `Chat` speaks each backend's native tool calling and keeps the transcript in the backend's own shape, so what a model hands back with its calls (Gemini's thought signatures, OpenRouter's reasoning) is resent untouched.
+
+### Agent Harness
+
+An agentic check — one where the model reads code, searches the repository and looks at history before it answers — needs nothing but an LLM API key: `pluginkit.Agent` is the tool loop, and `pluginkit.StandardTools` the tools an agent reviewing a PR expects. There is no Claude Code or other CLI agent to install, and the model is whichever one the plugin picks: any Gemini model, or any model OpenRouter serves that supports tool calling.
+
+```go
+model, err := pluginkit.ModelFromEnv() // or pluginkit.NewModel("openrouter", "anthropic/claude-sonnet-4.5")
+workspace, err := pluginkit.WorkspaceFor(metadata) // the PR's worktree, else the local clone (from --headers)
+agent := pluginkit.Agent{
+    Model:  model,
+    System: "You are reviewing a pull request for ...",
+    Tools:  pluginkit.StandardTools(pluginkit.ToolOptions{Workspace: workspace, Diff: *diff}),
+}
+agent.Tools = append(agent.Tools, agent.DelegateTool(0)) // optional: subagents
+
+// A written answer: the model's first turn that calls no tool.
+res, err := agent.Run(ctx, pluginkit.Task{Prompt: prompt})
+fmt.Println(res.Answer, res.Stats())
+
+// Or a structured one: only an accepted call to the submit tool ends the run.
+var out struct{ Findings []Finding }
+res, err = agent.Run(ctx, pluginkit.Task{
+    Prompt: prompt,
+    Submit: pluginkit.SubmitJSON(submitTool, &out, func(v *struct{ Findings []Finding }, last bool) error {
+        return nil // or an error the model sees, to fix its answer and submit again
+    }),
+})
+```
+
+Each `Run` is a fresh conversation, so a plugin with several phases — find, then verify — runs several, on the same model or different ones. The loop asks the model for a turn, runs the tools it calls and hands back their results, until it answers. On its last turn (`MaxTurns`, 20 by default), or once the context's deadline is closer than `FinishReserve` (45 seconds), the model is made to answer: to call the submit tool, or to write its answer without calling any. Tool calls and the turns before the last stop at the deadline less the reserve — a turn the model is still on then is asked again, as the last — so the answer always has that time. A tool's error, a panic in one, an unknown tool name or a call that outlasts `ToolTimeout` (two minutes; a tool that ignores its context is left behind rather than waited for) goes back to the model as the call's result rather than ending the run; each result is cut to `MaxToolOutput` bytes (30,000), since the whole conversation is resent each turn. `Log: os.Stderr` writes a line per turn and tool call. `Result` carries the answer, the turns and every call made.
+
+The standard tools, each on only when `ToolOptions` gives what it needs:
+
+| Tool | Needs | What it does |
+|------|-------|--------------|
+| `read_file` | `Workspace` | A file, numbered, 400 lines a call (`start_line`/`end_line` for a part) |
+| `list_directory` | `Workspace` | A directory's entries, with sizes |
+| `find_files` | `Workspace` | Paths matching a glob (`**` across directories; `*.go` matches anywhere) |
+| `search_code` | `Workspace` | grep over the checkout: an RE2 pattern, a path or glob to narrow it, case-insensitive, context lines |
+| `git_log` | a git checkout | Commits, for a range or a path, optionally with their diffs |
+| `git_show` | a git checkout | A commit with its diff, or a file as it was at a revision |
+| `git_diff` | a git checkout | The diff between revisions (`main...HEAD`), or the files changed |
+| `git_blame` | a git checkout | Who last changed each line of a range |
+| `list_pr_files` | `Diff` | The PR's files, with lines added and removed |
+| `read_pr_diff` | `Diff` | The PR's diff, or one file's part, numbered as annotations anchor |
+| `run_command` | `Workspace` and `Commands` | A command line starting with one of `Commands` (`"go test"`, `"go vet"`), run without a shell, its output and exit status back |
+| `delegate` | `Agent.DelegateTool` | A self-contained question for a subagent with the same model and tools; only its answer comes back |
+
+The file and git tools read the checkout and write nothing. A path is relative to the checkout and stays inside it: `..`, an absolute path elsewhere and a symlink out of it (which a PR could add) are refused, and so is the `.git` directory, whose config can hold credentials, in any case (`.GIT` is the same directory on macOS and Windows) and by any other name for it the filesystem has — history goes through the git tools, which take only revisions and paths, never options, and run no external diff or textconv program. In a git checkout, what git ignores is out of reach too, since a local clone's ignored files (a `.env`, local config, keys) can hold secrets: `read_file` refuses such a file, or a symlink to one, `list_directory` leaves them out and `find_files` and `search_code` never see them; a file git tracks is read whatever `.gitignore` says. A path git can't answer for (inside a submodule) is refused, and a search fails rather than walk the directory when git can't list the files. `WorkspaceFor` opens the PR's worktree when the server has one, at the PR's head, and otherwise the repository's local clone, which may be on another commit; `Workspace.Describe()` says which for the prompt. With neither, a plugin can still give the agent the diff tools.
+
+`run_command` is off unless the plugin lists the commands it allows: a test or a build runs the PR's code, so offer it only on repositories whose PRs you trust. It runs in the checkout with a timeout (`CommandTimeout`, two minutes by default) that stops the command's whole process group. A plugin inherits the server's whole environment, so every variable whose name looks secret — containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `AUTH` and the like (`GEMINI_API_KEY`, `CRS_GITHUB_TOKEN`, `JIRA_API_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `SSH_AUTH_SOCK`, ...) — is kept out of the command's environment, except a few toolchain settings that only look secret (Go's `GOPRIVATE` and `GOAUTH`, git's `GIT_AUTHOR_*`); a secret in a variable named otherwise, such as a database URL with a password in it, is not.
+
+A plugin can add tools of its own beside these — `style_guidelines` gives its agent tools that search and read the style guide — as `pluginkit.Tool`s: a `ChatTool` (name, description, parameters `Schema`) and a `Run` function. `agent_example` is a complete agentic plugin on the harness, decisions included.
+
+### Decisions
+
+A plugin whose question has a fixed set of answers — is this PR only a dependency bump? which area of the codebase does it touch? how risky is it to deploy? — can ask a **decisions API** instead of prompting a model and parsing the reply. `pluginkit.DecisionsFromEnv()` builds the client for the decisions API the server is configured to ask: the server sets `CRS_DECISIONS_PROVIDER` for every plugin to the provider it asks itself — the same one that ranks sections — which is the `[AI]` table's `DefaultProvider` when that provider has a decisions API and Gemini's otherwise (`gemini-decision-1`, with `GEMINI_API_KEY`), whatever LLM the plugin's own `Provider` picks. `CRS_DECISIONS_MODEL`, which the server leaves to its environment, names a decisions model other than the provider's default. Run by hand without `CRS_DECISIONS_PROVIDER`, the plugin asks its own `CRS_LLM_PROVIDER`'s decisions API instead, Gemini's when that names none, and a provider with no decisions API yet, such as `openrouter`, is an error. `pluginkit.NewDecisions(provider, model)` builds a client the plugin picks itself. `Decide` takes typed questions about one input — yes/no, a choice of options, a score on ordered levels — and returns calibrated probabilities, with no text to parse; the types are the `decisions` package's, shared with the server's [AI features](ai_features.md#decisions):
 
 ```go
 client, err := pluginkit.DecisionsFromEnv()
@@ -182,7 +250,7 @@ risk, err := resp.Answer("risk", decisions.Score)            // risk.Level() is 
 
 `Answer` fails closed — a question missing from the response, refused, or answered as another type is an error, never a default answer — so a plugin that gates on a decision doesn't treat silence as "no". What the plugin prints is its own: a markdown body saying what was decided, say, with the confidence beside it.
 
-When your plugin runs, its standard output (stdout) is captured and stored in the database. Clients can then retrieve and display this output when you are reviewing a PR. For example, in the web client, plugin outputs appear in a dedicated "Plugins" section for each PR.
+Decisions and the agent harness go together: the agent investigates and writes up what it found, and the decisions API, given that report as its input, answers the question the plugin gates on with a calibrated probability rather than prose. `agent_example` does that.
 
 ## Plugin Response Contract
 
@@ -546,7 +614,7 @@ The `style_guidelines` plugin checks PR diffs against your own style rules, writ
 
 ### How It Works
 
-The plugin runs its own small agentic loop, twice. In each phase the model is given the PR's title and description, its diff with head-side line numbers, and the guide, plus two tools for reading the guide:
+The plugin runs on the [agent harness](#agent-harness), twice. In each phase the model is given the PR's title and description, its diff with head-side line numbers, and the guide, plus two tools for reading the guide:
 
 - `search_style_guide` — a case-insensitive regular expression search over the guide (or one file of it), returning `file:line: text` for each match.
 - `read_style_guide` — a guide file, or a range of its lines, numbered.

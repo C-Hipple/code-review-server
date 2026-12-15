@@ -187,88 +187,6 @@ func call(name, args string) pluginkit.ChatTurn {
 	return pluginkit.ChatTurn{ToolCalls: []pluginkit.ToolCall{{ID: name, Name: name, Args: json.RawMessage(args)}}}
 }
 
-func TestRunAgentRunsToolsUntilTheAnswerIsAccepted(t *testing.T) {
-	conv := &scripted{turns: []pluginkit.ChatTurn{
-		call("echo", `{"s": "hi"}`),
-		{Text: "I think I'm done."},
-		call("nope", `{}`),
-		call("submit", `{"ok": false}`),
-		call("submit", `{"ok": true}`),
-	}}
-	var accepted bool
-	task := agentTask{
-		prompt: "the task",
-		tools: []tool{{ChatTool: pluginkit.ChatTool{Name: "echo"}, run: func(args json.RawMessage) (string, error) {
-			return "echo " + string(args), nil
-		}}},
-		submit: pluginkit.ChatTool{Name: "submit"},
-		accept: func(args json.RawMessage, last bool) error {
-			var a struct{ OK bool }
-			json.Unmarshal(args, &a)
-			if !a.OK {
-				return errors.New("not ok")
-			}
-			accepted = true
-			return nil
-		},
-		maxTurns: 6,
-	}
-
-	stats, err := runAgent(context.Background(), conv, task)
-	if err != nil || !accepted {
-		t.Fatalf("runAgent = %v, accepted %v", err, accepted)
-	}
-	if stats.Turns != 5 || stats.ToolCalls != 4 {
-		t.Errorf("stats = %+v", stats)
-	}
-	if conv.users[0] != "the task" || len(conv.users) != 2 || !strings.Contains(conv.users[1], "Only a call to submit") {
-		t.Errorf("user messages = %q", conv.users)
-	}
-	if got := conv.results[0][0].Content; got != `echo {"s": "hi"}` {
-		t.Errorf("tool result = %q", got)
-	}
-	if got := conv.results[1][0].Content; !strings.Contains(got, `no tool named "nope"`) {
-		t.Errorf("unknown tool result = %q", got)
-	}
-	if got := conv.results[2][0].Content; !strings.Contains(got, "not accepted: not ok") {
-		t.Errorf("rejected answer result = %q", got)
-	}
-	for _, r := range conv.requires {
-		if r != "" {
-			t.Errorf("no turn before the last should force a tool: %q", conv.requires)
-		}
-	}
-}
-
-func TestRunAgentForcesTheAnswerOnTheLastTurn(t *testing.T) {
-	conv := &scripted{turns: []pluginkit.ChatTurn{
-		call("echo", `{}`),
-		call("submit", `{}`),
-	}}
-	var sawLast bool
-	task := agentTask{
-		tools:  []tool{{ChatTool: pluginkit.ChatTool{Name: "echo"}, run: func(json.RawMessage) (string, error) { return "", nil }}},
-		submit: pluginkit.ChatTool{Name: "submit"},
-		accept: func(_ json.RawMessage, last bool) error {
-			sawLast = last
-			return nil
-		},
-		maxTurns: 2,
-	}
-	if _, err := runAgent(context.Background(), conv, task); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(conv.requires, []string{"", "submit"}) || !sawLast {
-		t.Errorf("requires = %q, last = %v", conv.requires, sawLast)
-	}
-
-	// A model that still won't answer fails the run.
-	conv = &scripted{turns: []pluginkit.ChatTurn{call("echo", `{}`), {Text: "no"}}}
-	if _, err := runAgent(context.Background(), conv, task); err == nil || !strings.Contains(err.Error(), "did not submit") {
-		t.Errorf("runAgent = %v", err)
-	}
-}
-
 func TestAcceptFindingsChecksTheirLocation(t *testing.T) {
 	in := newReviewInput(sampleDiff, pluginkit.PRMetadata{}, singleFileGuide())
 	var out findingsAnswer
@@ -363,19 +281,23 @@ func TestPromptWithoutHunks(t *testing.T) {
 	}
 }
 
-// scriptPhases makes newChat hand out one scripted conversation per phase.
-func scriptPhases(t *testing.T, phases ...*scripted) {
-	t.Helper()
-	saved := newChat
-	t.Cleanup(func() { newChat = saved })
-	var systems []string
-	newChat = func(_ *pluginkit.Model, system string, _ []pluginkit.ChatTool) conversation {
-		systems = append(systems, system)
-		if len(systems) > len(phases) {
-			t.Fatalf("unexpected phase %d", len(systems))
-		}
-		return phases[len(systems)-1]
+// phaseModel is a model that hands out one scripted conversation per phase.
+type phaseModel struct {
+	t      *testing.T
+	phases []*scripted
+	tools  [][]pluginkit.ChatTool
+}
+
+func (m *phaseModel) StartChat(_ string, tools []pluginkit.ChatTool) pluginkit.Conversation {
+	m.tools = append(m.tools, tools)
+	if len(m.tools) > len(m.phases) {
+		m.t.Fatalf("unexpected phase %d", len(m.tools))
 	}
+	return m.phases[len(m.tools)-1]
+}
+
+func scriptPhases(t *testing.T, phases ...*scripted) *phaseModel {
+	return &phaseModel{t: t, phases: phases}
 }
 
 const twoFindings = `{"notes": "n", "findings": [
@@ -395,15 +317,29 @@ func TestReviewAnnotatesOnlyConfirmedFindings(t *testing.T) {
 			{"id": 2, "verdict": "rejected", "reason": "a frontend rule, and this is backend code", "severity": "info", "content": ""}
 		]}`),
 	}}
-	scriptPhases(t, find, validate)
+	model := scriptPhases(t, find, validate)
 
 	guide := singleFileGuide()
-	result, err := review(context.Background(), nil, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
+	result, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(find.results[0][0].Content, "style_guidelines.md:3:") {
 		t.Errorf("the guide tools should search the guide: %q", find.results[0][0].Content)
+	}
+	// Each phase offers the guide tools and its own submit tool, and only
+	// the last turn of a phase forces it.
+	for i, submit := range []string{submitFindingsTool, submitVerdictsTool} {
+		var names []string
+		for _, tl := range model.tools[i] {
+			names = append(names, tl.Name)
+		}
+		if want := "search_style_guide read_style_guide " + submit; strings.Join(names, " ") != want {
+			t.Errorf("phase %d tools = %v, want %s", i+1, names, want)
+		}
+	}
+	if !reflect.DeepEqual(find.requires, []string{"", ""}) {
+		t.Errorf("requires = %q", find.requires)
 	}
 
 	response := result.response("Gemini", guide)
@@ -428,9 +364,9 @@ func TestReviewAnnotatesOnlyConfirmedFindings(t *testing.T) {
 }
 
 func TestReviewSkipsValidationWithoutFindings(t *testing.T) {
-	scriptPhases(t, &scripted{turns: []pluginkit.ChatTurn{call(submitFindingsTool, `{"notes": "Names follow the guide.", "findings": []}`)}})
+	model := scriptPhases(t, &scripted{turns: []pluginkit.ChatTurn{call(submitFindingsTool, `{"notes": "Names follow the guide.", "findings": []}`)}})
 	guide := singleFileGuide()
-	result, err := review(context.Background(), nil, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
+	result, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,12 +378,12 @@ func TestReviewSkipsValidationWithoutFindings(t *testing.T) {
 }
 
 func TestReviewWithFailedValidationAnnotatesNothing(t *testing.T) {
-	scriptPhases(t,
+	model := scriptPhases(t,
 		&scripted{turns: []pluginkit.ChatTurn{call(submitFindingsTool, twoFindings)}},
 		&scripted{}, // the model errors on its first turn
 	)
 	guide := singleFileGuide()
-	result, err := review(context.Background(), nil, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
+	result, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +391,7 @@ func TestReviewWithFailedValidationAnnotatesNothing(t *testing.T) {
 	if len(response.Annotations) != 0 {
 		t.Errorf("unvalidated findings were annotated: %+v", response.Annotations)
 	}
-	for _, want := range []string{"could not be validated (script exhausted)", "### Unconfirmed findings (2)", "42 is a magic number."} {
+	for _, want := range []string{"could not be validated (turn 1: script exhausted)", "### Unconfirmed findings (2)", "42 is a magic number."} {
 		if !strings.Contains(response.Body.BodyContent, want) {
 			t.Errorf("report missing %q:\n%s", want, response.Body.BodyContent)
 		}
@@ -463,8 +399,8 @@ func TestReviewWithFailedValidationAnnotatesNothing(t *testing.T) {
 }
 
 func TestReviewFailsWhenTheFirstPhaseDoes(t *testing.T) {
-	scriptPhases(t, &scripted{})
-	if _, err := review(context.Background(), nil, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, singleFileGuide())); err == nil {
+	model := scriptPhases(t, &scripted{})
+	if _, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, singleFileGuide())); err == nil {
 		t.Error("review should fail when the first phase does")
 	}
 }

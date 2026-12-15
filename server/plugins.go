@@ -294,13 +294,21 @@ func pluginArgs(plugin config.Plugin, owner, repo string, number int, callType P
 	return args
 }
 
+// pluginEnv is what a plugin's environment adds to the server's: the LLM
+// backend its entry names (config.Plugin.Env), and the decisions API the
+// server is configured to ask (decisionsProvider), for a plugin that asks one
+// (pluginkit.DecisionsFromEnv).
+func pluginEnv(cfg config.Config, plugin config.Plugin) []string {
+	return append(plugin.Env(), config.PluginDecisionsProviderEnv+"="+decisionsProvider(cfg))
+}
+
 // runPluginProcess runs a plugin with args, bounded by pluginTimeout, logging
 // whatever it wrote to stderr.
 func runPluginProcess(plugin config.Plugin, args []string) (subprocess.Output, error) {
 	out, err := subprocess.Run(context.Background(), subprocess.Command{
 		Name:    plugin.Command,
 		Args:    args,
-		Env:     plugin.Env(),
+		Env:     pluginEnv(config.C(), plugin),
 		Timeout: pluginTimeout,
 	})
 	if out.Stderr != "" {

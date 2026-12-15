@@ -233,6 +233,17 @@ const (
 	PluginModelEnv    = "CRS_LLM_MODEL"
 )
 
+// Environment variables naming the decisions API a plugin asks. The server
+// sets PluginDecisionsProviderEnv for every plugin to the provider it asks
+// itself — the [AI] table's when that has a decisions API, else Gemini's — so
+// a plugin's decisions go where the server's do, whatever LLM its own
+// Provider picks. PluginDecisionsModelEnv names a decisions model; the server
+// leaves it to its own environment, since it asks each provider's default.
+const (
+	PluginDecisionsProviderEnv = "CRS_DECISIONS_PROVIDER"
+	PluginDecisionsModelEnv    = "CRS_DECISIONS_MODEL"
+)
+
 // Env is what the server adds to the plugin's environment: its Provider and
 // Model, each only when set.
 func (p Plugin) Env() []string {

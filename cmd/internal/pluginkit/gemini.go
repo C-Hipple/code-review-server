@@ -10,7 +10,19 @@ import (
 	"strconv"
 )
 
-const geminiEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+// GeminiDefaultModel is the Gemini model a plugin calls unless it names
+// another (NewModel).
+const GeminiDefaultModel = "gemini-flash-latest"
+
+const geminiModelsURL = "https://generativelanguage.googleapis.com/v1beta/models/"
+
+// geminiEndpoint is the generateContent endpoint of GeminiDefaultModel.
+var geminiEndpoint = geminiEndpointFor(GeminiDefaultModel)
+
+// geminiEndpointFor is model's generateContent endpoint.
+func geminiEndpointFor(model string) string {
+	return geminiModelsURL + model + ":generateContent"
+}
 
 // geminiRequestTo builds a POST of body to a Gemini endpoint, carrying the key
 // in a header rather than the URL: a failed request's error quotes its URL,
@@ -97,8 +109,7 @@ func AnnotationsSchema(max int) *Schema {
 	}
 }
 
-// generateGemini sends a prompt to the latest Gemini Flash model at endpoint
-// and returns the text of the first candidate. A non-nil schema asks for a
+// generateGemini sends a prompt to the Gemini model at endpoint and returns the text of the first candidate. A non-nil schema asks for a
 // JSON reply matching it.
 func generateGemini(endpoint, apiKey, prompt string, schema *Schema) (string, error) {
 	reqBody := geminiRequest{

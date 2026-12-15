@@ -186,6 +186,47 @@ func TestRunPlugins_PassesAutomaticCallType(t *testing.T) {
 	}
 }
 
+func TestRunPlugins_PassesTheConfiguredDecisionsAPI(t *testing.T) {
+	db := setupTestDB(t)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "decisions.env")
+	script := filepath.Join(dir, "decisions.sh")
+	body := "#!/bin/sh\nprintf '%s' \"$" + config.PluginDecisionsProviderEnv + "\" > " + out + "\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Whatever the server's environment said, and whatever LLM the plugin
+	// calls, it is told the decisions API the server asks.
+	t.Setenv(config.PluginDecisionsProviderEnv, "elsewhere")
+	config.SetC(config.Config{
+		DB:      db,
+		AI:      config.AISettings{DefaultProvider: "openrouter", DefaultModel: "openai/gpt-5"},
+		Plugins: []config.Plugin{{Name: "decider", Command: script, Provider: "openrouter", Model: "openai/gpt-5"}},
+	})
+
+	RunPlugins("owner", "repo", 1, "sha123", "", "", "", "main")
+
+	if got := recordedArgs(t, out); got != "gemini" {
+		t.Errorf("plugin saw %s=%q, want gemini: openrouter has no decisions API", config.PluginDecisionsProviderEnv, got)
+	}
+}
+
+func TestDecisionsProvider(t *testing.T) {
+	for _, tt := range []struct {
+		ai   config.AISettings
+		want string
+	}{
+		{config.AISettings{}, "gemini"},
+		{config.AISettings{DefaultProvider: "gemini"}, "gemini"},
+		{config.AISettings{DefaultProvider: "openrouter", DefaultModel: "openai/gpt-5"}, "gemini"},
+		{config.AISettings{DefaultCommand: "claude -p"}, "gemini"},
+	} {
+		if got := decisionsProvider(config.Config{AI: tt.ai}); got != tt.want {
+			t.Errorf("decisionsProvider(%+v) = %q, want %q", tt.ai, got, tt.want)
+		}
+	}
+}
+
 func TestRunPlugins_PassesTheLLMBackendInTheEnvironment(t *testing.T) {
 	db := setupTestDB(t)
 	dir := t.TempDir()

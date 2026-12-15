@@ -326,7 +326,9 @@
 [data-theme='solarized-dark'] {
     --bg-primary: #002b36;
     --bg-secondary: #073642;
-    --bg-tertiary: #586e75;
+    /* Was base01 (#586e75), which left body text at 1.7:1 on inline code
+       chips and other tertiary surfaces. */
+    --bg-tertiary: #0a3d4b;
     --text-primary: #839496;
     --text-secondary: #93a1a1;
     --text-tertiary: #657b83;
@@ -366,6 +368,19 @@
     --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
     --shadow-glow: 0 0 0 1px rgba(38, 139, 210, 0.2);
     --overlay-bg: rgba(0, 0, 0, 0.7);
+}
+
+/* Inline code: text-primary/accent are too dim on the tertiary chip here. */
+[data-theme='solarized-dark'] .markdown-content code,
+[data-theme='solarized-dark'] .pr-description code,
+[data-theme='solarized-dark'] .plugin-output code {
+    color: var(--text-secondary);
+}
+
+[data-theme='solarized-dark'] .markdown-content pre code,
+[data-theme='solarized-dark'] .pr-description pre code,
+[data-theme='solarized-dark'] .plugin-output pre code {
+    color: var(--text-primary);
 }
 
 /* Solarized Light Theme */

@@ -26,7 +26,10 @@ type ToolOptions struct {
 	// "go test ./server/" and not "go testx" or "go vet". It needs a
 	// Workspace, whose Root it runs in. It runs the PR's code — tests,
 	// builds, linters — so offer it only for repositories whose PRs you
-	// trust as much as yourself.
+	// trust as much as yourself. Variables whose names look secret
+	// (secretName: ...KEY, ...TOKEN, ...SECRET, ...PASSWORD, ...CREDENTIALS,
+	// ...AUTH...) are kept out of its environment; a secret in a variable
+	// named otherwise, such as a database URL with a password in it, is not.
 	Commands []string
 	// CommandTimeout bounds one run_command; zero means
 	// DefaultCommandTimeout.
@@ -167,19 +170,41 @@ func DiffTools(diff string) []Tool {
 	return []Tool{list, read}
 }
 
-// secretEnv are the variables run_command keeps from the commands it runs:
-// they would run the PR's code, which has no business with the plugin's keys.
+// secretEnv are variables run_command keeps from the commands it runs, beside
+// any whose name looks secret (secretName): they would run the PR's code,
+// which has no business with the server's keys. A plugin inherits the
+// server's whole environment.
 var secretEnv = map[string]bool{
 	geminiKeyEnv: true, "OPENROUTER_API_KEY": true, "CRS_GITHUB_TOKEN": true, "GITHUB_TOKEN": true, "GH_TOKEN": true,
-	"CRS_WEBHOOK_SECRET": true, "ANTHROPIC_API_KEY": true, "OPENAI_API_KEY": true, "GOOGLE_APPLICATION_CREDENTIALS": true,
+	"CRS_WEBHOOK_SECRET": true, "JIRA_API_TOKEN": true, "JIRA_API_EMAIL": true, "ANTHROPIC_API_KEY": true,
+	"OPENAI_API_KEY": true, "GOOGLE_APPLICATION_CREDENTIALS": true,
 }
 
-// commandEnv is the plugin's environment without secretEnv.
+// secretWords mark a variable's name as holding a secret: API keys, tokens,
+// passwords, credentials files, an SSH agent's socket.
+var secretWords = []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "AUTH", "COOKIE", "PRIVATE"}
+
+// secretName reports whether run_command keeps a variable from its commands.
+func secretName(name string) bool {
+	if secretEnv[name] {
+		return true
+	}
+	upper := strings.ToUpper(name)
+	for _, word := range secretWords {
+		if strings.Contains(upper, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// commandEnv is the plugin's environment without the variables secretName
+// keeps out.
 func commandEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if !secretEnv[name] {
+		if !secretName(name) {
 			env = append(env, kv)
 		}
 	}

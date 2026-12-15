@@ -274,13 +274,33 @@ func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCal
 		return "Error: " + record.Err + ".", record
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, orDefault(a.ToolTimeout, DefaultToolTimeout))
+	timeout := orDefault(a.ToolTimeout, DefaultToolTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
-	out, err := runSafely(callCtx, tl, call.Args)
+	// The tool runs on a goroutine of its own, so one that ignores its
+	// context — blocked on a read, say — can't hold the run past its
+	// timeout: it is left behind, and its answer, if one comes, dropped.
+	type outcome struct {
+		out string
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		out, err := runSafely(callCtx, tl, call.Args)
+		done <- outcome{out, err}
+	}()
+	var out string
+	var err error
+	select {
+	case o := <-done:
+		out, err = o.out, o.err
+	case <-callCtx.Done():
+		err = callCtx.Err()
+	}
 	record.Duration = time.Since(start)
-	if err == nil && callCtx.Err() != nil {
-		err = fmt.Errorf("the call took longer than %s", orDefault(a.ToolTimeout, DefaultToolTimeout))
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = fmt.Errorf("the call took longer than %s and was stopped", timeout)
 	}
 	if err != nil {
 		record.Err = err.Error()

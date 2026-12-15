@@ -235,13 +235,29 @@ func TestAgentTimesOutASlowTool(t *testing.T) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	}}
-	conv := &scripted{turns: []ChatTurn{call("slow", `{}`), {Text: "done"}}}
-	agent := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, Tools: []Tool{slow}, ToolTimeout: 20 * time.Millisecond}
+	// One that ignores its context is left behind rather than waited for.
+	stuck := make(chan struct{})
+	defer close(stuck)
+	deaf := Tool{ChatTool: ChatTool{Name: "deaf"}, Run: func(context.Context, json.RawMessage) (string, error) {
+		<-stuck
+		return "too late", nil
+	}}
+	conv := &scripted{turns: []ChatTurn{
+		{ToolCalls: []ToolCall{{Name: "slow"}, {Name: "deaf"}}},
+		{Text: "done"},
+	}}
+	agent := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, Tools: []Tool{slow, deaf}, ToolTimeout: 20 * time.Millisecond}
+	start := time.Now()
 	if _, err := agent.Run(context.Background(), Task{Prompt: "go"}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !strings.Contains(conv.results[0][0].Content, "deadline exceeded") {
-		t.Errorf("result = %q", conv.results[0][0].Content)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("the run waited %s for a tool that ignores its context", elapsed)
+	}
+	for i, r := range conv.results[0] {
+		if r.Content != "Error: the call took longer than 20ms and was stopped" {
+			t.Errorf("result %d = %q", i, r.Content)
+		}
 	}
 }
 

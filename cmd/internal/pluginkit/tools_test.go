@@ -344,12 +344,14 @@ func TestRunCommand(t *testing.T) {
 	}
 	ws := testRepo(t)
 	t.Setenv("GEMINI_API_KEY", "secret-key")
+	t.Setenv("JIRA_API_TOKEN", "secret-token")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
 	t.Setenv("CRS_TEST_VISIBLE", "visible")
 	tool := CommandTool(ws, []string{"sh -c", "git status"}, 300*time.Millisecond)
 	tools := []Tool{tool}
 
-	out := mustRun(t, tools, "run_command", `{"command": "sh -c 'pwd; echo key=$GEMINI_API_KEY $CRS_TEST_VISIBLE; exit 3'"}`)
-	if !strings.HasPrefix(out, "exit status 3\n"+ws.Root+"\nkey= visible\n") {
+	out := mustRun(t, tools, "run_command", `{"command": "sh -c 'pwd; echo keys=$GEMINI_API_KEY$JIRA_API_TOKEN$AWS_SECRET_ACCESS_KEY $CRS_TEST_VISIBLE; exit 3'"}`)
+	if !strings.HasPrefix(out, "exit status 3\n"+ws.Root+"\nkeys= visible\n") {
 		t.Errorf("run_command = %q", out)
 	}
 	if out := mustRun(t, tools, "run_command", `{"command": "sh -c 'sleep 5'"}`); !strings.HasPrefix(out, "stopped after 300ms") {
@@ -362,5 +364,47 @@ func TestRunCommand(t *testing.T) {
 	}
 	if !strings.Contains(tool.Description, "sh -c; git status") {
 		t.Errorf("description = %q", tool.Description)
+	}
+}
+
+func TestSecretName(t *testing.T) {
+	for _, name := range []string{"GEMINI_API_KEY", "JIRA_API_TOKEN", "JIRA_API_EMAIL", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+		"GOOGLE_APPLICATION_CREDENTIALS", "DB_PASSWORD", "SSH_AUTH_SOCK", "npm_config__authToken", "GPG_PRIVATE"} {
+		if !secretName(name) {
+			t.Errorf("%s should be kept from commands", name)
+		}
+	}
+	for _, name := range []string{"PATH", "HOME", "GOPATH", "GOCACHE", "GOFLAGS", "TMPDIR", "LANG", "NODE_OPTIONS"} {
+		if secretName(name) {
+			t.Errorf("%s should reach commands", name)
+		}
+	}
+}
+
+func TestReadFileRefusesAFIFO(t *testing.T) {
+	ws := testRepo(t)
+	if err := exec.Command("mkfifo", filepath.Join(ws.Root, "pipe")).Run(); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	if _, err := runTool(t, ws.FileTools(), "read_file", `{"path": "pipe"}`); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("read_file on a FIFO = %v", err)
+	}
+}
+
+func TestFileListOutlivesACancelledCall(t *testing.T) {
+	ws := testRepo(t)
+	tools := ws.FileTools()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tl := range tools {
+		if tl.Name == "search_code" {
+			if _, err := tl.Run(ctx, json.RawMessage(`{"pattern": "greet"}`)); err == nil {
+				t.Error("a cancelled search should fail")
+			}
+		}
+	}
+	// The list the cancelled call read is still git's, ignored files left out.
+	if out := mustRun(t, tools, "find_files", `{"pattern": "*.go"}`); out != "lib/greet.go\nlib/greet_test.go\nmain.go\n" {
+		t.Errorf("find_files after a cancelled call = %q", out)
 	}
 }

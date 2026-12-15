@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Workspace is the checkout an agent's file and git tools read: the PR's
@@ -165,12 +166,20 @@ func within(root, p string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+// listFilesTimeout bounds the git ls-files that lists the checkout's files.
+const listFilesTimeout = time.Minute
+
 // fileList is every file in the checkout, slash-separated and sorted: the
 // ones git doesn't ignore when Root is a git work tree (so build output and
-// dependencies stay out of a search), else everything but .git. Read once.
-func (w *Workspace) fileList(ctx context.Context) ([]string, error) {
+// dependencies stay out of a search), else everything but .git. Read once,
+// for the whole run: git runs on a context of its own rather than the first
+// caller's, whose cancellation would otherwise leave every later search with
+// the walk's list, ignored files and all.
+func (w *Workspace) fileList() ([]string, error) {
 	w.filesOnce.Do(func() {
 		if w.git {
+			ctx, cancel := context.WithTimeout(context.Background(), listFilesTimeout)
+			defer cancel()
 			cmd := exec.CommandContext(ctx, "git", "-C", w.Root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 			cmd.Env = gitEnv()
 			if out, err := cmd.Output(); err == nil {
@@ -312,6 +321,10 @@ func (w *Workspace) readFileTool() Tool {
 			}
 			if info.IsDir() {
 				return "", fmt.Errorf("%s is a directory; use list_directory", rel)
+			}
+			if !info.Mode().IsRegular() {
+				// A FIFO or a device would block the read, or never end.
+				return "", fmt.Errorf("%s is not a regular file", rel)
 			}
 			if info.Size() > 16<<20 {
 				return "", fmt.Errorf("%s is %d bytes, too large to read", rel, info.Size())
@@ -465,7 +478,7 @@ func (w *Workspace) findFilesTool() Tool {
 			if err != nil {
 				return "", err
 			}
-			files, err := w.fileList(ctx)
+			files, err := w.fileList()
 			if err != nil {
 				return "", err
 			}
@@ -551,7 +564,7 @@ func (w *Workspace) searchCodeTool() Tool {
 			if err != nil {
 				return "", err
 			}
-			files, err := w.fileList(ctx)
+			files, err := w.fileList()
 			if err != nil {
 				return "", err
 			}

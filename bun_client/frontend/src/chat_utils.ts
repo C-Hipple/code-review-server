@@ -1,7 +1,11 @@
-// The review chat: a conversation with a local agent about the PR under
-// review, held by the server. The server config defines the agents and names
-// the default ([Chat] Agent), which a new session starts with; the reviewer
-// can pick another, or carry a session over to one by forking it. A message
+// The review chat: a conversation with an agent about the PR under review,
+// held by the server. The preferred agent is the server's built-in one, which
+// also reads the PR's plugins and AI features and adds pending comments; the
+// agents installed on the machine (Claude Code, Antigravity, any ACP agent)
+// are fallbacks. The server config defines the agents and names the default
+// ([Chat] Agent, else the first available, built-in first), which a new
+// session starts with; the reviewer can pick another, or carry a session over
+// to one by forking it. A message
 // can attach images — pasted, dropped or picked — which the agent sees with
 // it. See docs/protocol.md#review-chat for the RPCs these types mirror.
 
@@ -30,6 +34,13 @@ export interface ChatBackendInfo {
     /** The backend's own default first. */
     models: ChatModel[];
     default_model: string;
+    /**
+     * True for the server's built-in agent, the preferred one; the others are
+     * fallbacks. Absent from a server older than it.
+     */
+    builtin?: boolean;
+    /** True when the server's config turned it off: the reviewer chose not to use it. */
+    disabled?: boolean;
 }
 
 export type ChatStatus = 'idle' | 'running';
@@ -171,25 +182,62 @@ export function findAgent(
 /** An agent as a picker offers it. */
 export interface AgentOption {
     id: string;
-    /** Its name, marked "(default)" for the default and "(unavailable)" for one that can't run. */
+    /**
+     * Its name, marked "(recommended)" for the built-in agent, "(default)" for
+     * the default and "(unavailable)" for one that can't run.
+     */
     label: string;
     available: boolean;
+    /** True for the built-in agent; the others are fallbacks. */
+    builtin: boolean;
 }
 
 /**
- * The agents to pick from for a new session, in the server's order: every
- * one it lists, the ones that can't run marked (picking one says why).
+ * The agents to pick from for a new session, in the server's order (the
+ * built-in agent first): every one it lists, the ones that can't run marked
+ * (picking one says why).
  */
 export function agentOptions(agents: ChatAgents): AgentOption[] {
     const defaultId = agentBackend(agents)?.id;
+    const many = agents.backends.length > 1;
     return agents.backends.map(b => ({
         id: b.id,
         label:
             b.name +
-            (b.id === defaultId && agents.backends.length > 1 ? ' (default)' : '') +
+            (b.builtin && many ? ' (recommended)' : '') +
+            (b.id === defaultId && many ? ' (default)' : '') +
             (b.available ? '' : ' (unavailable)'),
         available: b.available,
+        builtin: b.builtin === true,
     }));
+}
+
+/** The server's built-in agent among `backends`, if it lists one. */
+export function builtinAgent(backends: ChatBackendInfo[] | null): ChatBackendInfo | null {
+    return backends?.find(b => b.builtin) ?? null;
+}
+
+/**
+ * What the panel says when a new session would talk to a fallback agent
+ * while the server has a built-in one: that the built-in one is recommended,
+ * and why it can't run when it can't. Null otherwise, and when the reviewer
+ * chose the fallback in the server's config: the built-in agent turned off
+ * there, or the fallback named as the default (`defaultAgent`) although the
+ * built-in one could run.
+ */
+export function fallbackNote(
+    backends: ChatBackendInfo[] | null,
+    selected: ChatBackendInfo | null,
+    defaultAgent = ''
+): string | null {
+    const builtin = builtinAgent(backends);
+    if (!builtin || !selected || selected.builtin || builtin.disabled) return null;
+    if (builtin.available && selected.id === defaultAgent) return null;
+    if (!builtin.available) {
+        const reason = (builtin.reason ?? '').trim().replace(/\.$/, '');
+        return `${selected.name} is a fallback: the built-in agent, which is recommended, isn't available${reason ? `: ${reason}` : ''}.`;
+    }
+    return `${selected.name} is a fallback: the built-in agent is recommended. It can also read the PR's plugins and AI features, and add pending comments.`;
 }
 
 /** The agents a session talking to `current` can be carried over to: the others that can run. */

@@ -154,7 +154,7 @@ Every invocation carries a `--call-type` flag naming why the plugin is being run
 
 Both `explicit` and `rerun` mean the run was asked for — by a person, or by a section configured to always run the plugin — which is the signal worth acting on: skip a cached result, spend a larger model budget, or re-fetch external state that an `automatic` run would have reused. The distinction between the two says whether the configuration makes the run a requested one (`explicit`: a deferred plugin, or a section that always runs it) or the plugin was rerun on top of work it does routinely (`rerun`).
 
-Go plugins in this repository can use `cmd/internal/pluginkit` rather than parsing the value by hand:
+Go plugins in this repository can use `internal/pluginkit` rather than parsing the value by hand:
 
 ```go
 callType := pluginkit.RegisterCallTypeFlag() // declares --call-type
@@ -175,7 +175,7 @@ The `example_plugin` included in this repository demonstrates the interface and 
 
 When your plugin runs, its standard output (stdout) is captured and stored in the database. Clients can then retrieve and display this output when you are reviewing a PR. For example, in the web client, plugin outputs appear in a dedicated "Plugins" section for each PR.
 
-Go plugins living in this repository share `cmd/internal/pluginkit`, which holds the response contract types (and the [intermediate response](#long-running-plugins) a plugin that starts a long job answers with), the diff line numbering that lets a model anchor annotations, and the model call the bundled LLM plugins make: `pluginkit.ModelFromEnv()` builds the backend `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL` name (see [Choosing a Model](#choosing-a-model)), or `pluginkit.NewModel(provider, model)` one the plugin picks, and its `Generate` takes the prompt and an optional response schema. A plugin that wants the model to investigate before it answers runs it in the [agent harness](#agent-harness) below. Underneath it is a `Chat`, which a plugin can drive itself: `Model.NewChat(system, tools)` starts one, `AddUser` and `AddToolResults` extend the conversation, and `Next` asks for the model's next turn — text, tool calls, or both — optionally requiring a named tool, or none (`pluginkit.NoTool`). `Chat` speaks each backend's native tool calling and keeps the transcript in the backend's own shape, so what a model hands back with its calls (Gemini's thought signatures, OpenRouter's reasoning) is resent untouched.
+Go plugins living in this repository share `internal/pluginkit`, which holds the response contract types (and the [intermediate response](#long-running-plugins) a plugin that starts a long job answers with), the diff line numbering that lets a model anchor annotations, and the model call the bundled LLM plugins make: `pluginkit.ModelFromEnv()` builds the backend `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL` name (see [Choosing a Model](#choosing-a-model)), or `pluginkit.NewModel(provider, model)` one the plugin picks, and its `Generate` takes the prompt and an optional response schema. A plugin that wants the model to investigate before it answers runs it in the [agent harness](#agent-harness) below. Underneath it is a `Chat`, which a plugin can drive itself: `Model.NewChat(system, tools)` starts one, `AddUser` and `AddToolResults` extend the conversation, and `Next` asks for the model's next turn — text, tool calls, or both — optionally requiring a named tool, or none (`pluginkit.NoTool`). `Chat` speaks each backend's native tool calling and keeps the transcript in the backend's own shape, so what a model hands back with its calls (Gemini's thought signatures, OpenRouter's reasoning) is resent untouched.
 
 ### Agent Harness
 
@@ -229,6 +229,8 @@ The file and git tools read the checkout and write nothing. A path is relative t
 `run_command` is off unless the plugin lists the commands it allows: a test or a build runs the PR's code, so offer it only on repositories whose PRs you trust. It runs in the checkout with a timeout (`CommandTimeout`, two minutes by default) that stops the command's whole process group. A plugin inherits the server's whole environment, so every variable whose name looks secret — containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `AUTH` and the like (`GEMINI_API_KEY`, `CRS_GITHUB_TOKEN`, `JIRA_API_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `SSH_AUTH_SOCK`, ...) — is kept out of the command's environment, except a few toolchain settings that only look secret (Go's `GOPRIVATE` and `GOAUTH`, git's `GIT_AUTHOR_*`); a secret in a variable named otherwise, such as a database URL with a password in it, is not.
 
 A plugin can add tools of its own beside these — `style_guidelines` gives its agent tools that search and read the style guide — as `pluginkit.Tool`s: a `ChatTool` (name, description, parameters `Schema`) and a `Run` function. `agent_example` is a complete agentic plugin on the harness, decisions included.
+
+The harness also holds a conversation over several runs, which is how the review chat's [built-in agent](configuration.md#the-built-in-agent-preferred) runs on it: `agent.Start()` opens one and `agent.Converse(ctx, conv, task)` runs a turn of it, the model seeing everything said before; `Task.Images` attach images to the turn's prompt, `Agent.OnStep` reports each text, tool call and result as the turn goes, and `Chat.Transcript()` saves a conversation that `Model.ResumeChat` carries on later.
 
 ### Decisions
 
@@ -410,7 +412,7 @@ Until one of those happens, the result stays pending. The plugin isn't run afres
 
 A plugin that gives intermediate responses has to accept `--call-type poll` and `--poll-token`, and print the JSON above. A plugin that never gives one is never polled, so it needs no change, not even to accept `--poll-token`.
 
-Go plugins in this repository can use `cmd/internal/pluginkit`:
+Go plugins in this repository can use `internal/pluginkit`:
 
 ```go
 callType := pluginkit.RegisterCallTypeFlag()   // --call-type

@@ -414,7 +414,7 @@ func TestACPInfo(t *testing.T) {
 			}
 			return "/bin/x", nil
 		}
-		if info := b.Info(); info.Available || !strings.Contains(info.Reason, tt.want) {
+		if info := b.Info(); info.Available || info.Disabled != tt.settings.Disabled || !strings.Contains(info.Reason, tt.want) {
 			t.Errorf("%+v: info = %+v, want a reason with %q", tt.settings, info, tt.want)
 		}
 	}

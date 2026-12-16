@@ -13,7 +13,7 @@
 //
 // Like the openrouter package, it imports nothing else from the module, so the
 // server's AI features (through ai.Decider) and plugin binaries (through
-// cmd/internal/pluginkit) share it without a plugin linking the server's config
+// internal/pluginkit) share it without a plugin linking the server's config
 // and database.
 package decisions
 

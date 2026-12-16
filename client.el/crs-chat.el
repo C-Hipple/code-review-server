@@ -97,6 +97,39 @@ below the line under it.
   "Non-nil when the server can run BACKEND."
   (eq (cdr (assq 'available backend)) t))
 
+(defun crs--chat-builtin-p (backend)
+  "Non-nil when BACKEND is the server's built-in agent.
+It is the preferred one: it runs in the server, so beside the repository
+it reads the PR's plugins and AI features and adds pending comments.  The
+agents installed on the machine are fallbacks."
+  (eq (cdr (assq 'builtin backend)) t))
+
+(defun crs--chat-builtin-backend ()
+  "The server's built-in agent, when it lists one."
+  (seq-find #'crs--chat-builtin-p (crs--chat-backends)))
+
+(defun crs--chat-fallback-note (backend)
+  "What the buffer says when BACKEND is a fallback, or nil.
+A fallback is any agent but the built-in one, when the server lists that:
+the note says the built-in agent is recommended, and why it can't run
+when it can't.  None when the reviewer chose the fallback in the server's
+config: the built-in agent turned off there (its `disabled'), or BACKEND
+named the default agent although the built-in one can run."
+  (let ((builtin (crs--chat-builtin-backend)))
+    (when (and builtin backend (not (crs--chat-builtin-p backend))
+               (not (eq (cdr (assq 'disabled builtin)) t))
+               (not (and (crs--chat-available-p builtin)
+                         (equal (cdr (assq 'id backend)) (crs--chat-default-agent-id)))))
+      (let ((name (cdr (assq 'name backend)))
+            (reason (replace-regexp-in-string
+                    "\\.\\'" "" (string-trim (or (cdr (assq 'reason builtin)) "")))))
+        (if (crs--chat-available-p builtin)
+            (format (concat "%s is a fallback: the built-in agent is recommended.  It can also "
+                            "read the PR's plugins and AI features, and add pending comments.")
+                    name)
+          (format "%s is a fallback: the built-in agent, which is recommended, isn't available%s."
+                  name (if (string-empty-p reason) "" (concat ": " reason))))))))
+
 (defun crs--chat-find-backend (id)
   "The agent whose ID is ID, or nil."
   (seq-find (lambda (b) (equal (cdr (assq 'id b)) id)) (crs--chat-backends)))
@@ -220,13 +253,23 @@ For a command that asks the user something with them."
             crs-chat-agent (cdr (assq 'agent result)))))
   (crs--chat-ensure-choice))
 
+(defun crs--chat-backends-list ()
+  "The server's chat agents, as a list."
+  (append (crs--chat-backends) nil))
+
 (defun crs--chat-read-agent (prompt current)
   "Read one of the server's chat agents with PROMPT, CURRENT's ID the default.
 Returns the agent, which the server can run: one it can't is offered
-too, marked, and picking it says why not."
+too, marked, and picking it says why not.  When the server lists its
+built-in agent, that one is marked recommended and the others fallbacks."
   (let* ((default (crs--chat-default-agent-id))
+         (builtin (crs--chat-builtin-backend))
+         (many (cdr (crs--chat-backends-list)))
          (choices (mapcar (lambda (b)
                             (cons (concat (cdr (assq 'name b))
+                                          (cond ((not (and builtin many)) "")
+                                                ((crs--chat-builtin-p b) " (recommended)")
+                                                (t " (fallback)"))
                                           (if (equal (cdr (assq 'id b)) default) " (default)" "")
                                           (if (crs--chat-available-p b) "" " (unavailable)"))
                                   b))
@@ -373,8 +416,13 @@ as code."
                 "")))
      (t
       (format (concat "Ask %s about %s/%s #%s.  Your first message goes with the PR's "
-                      "description and diff, and %s can read the repository, but not "
-                      "change anything.\n\n"
+                      (if (crs--chat-builtin-p backend)
+                          (concat "description and diff.  %s can read the repository, the PR's "
+                                  "plugins and AI features, run a plugin, and add pending comments "
+                                  "for you to submit, but not change the code or post to GitHub.\n\n")
+                        "description and diff, and %s can read the repository, but not change anything.\n\n")
+                      (let ((note (crs--chat-fallback-note backend)))
+                        (if note (concat (replace-regexp-in-string "%" "%%" note t t) "\n\n") ""))
                       "*%s sends · %s attaches an image, %s pastes one · "
                       "%s%s picks the model · %s lists the PR's sessions · %s closes*\n\n")
               name crs--chat-owner crs--chat-repo crs--chat-number name

@@ -11,6 +11,7 @@ import {
     chatIsStale,
     elapsedLabel,
     encodeImages,
+    fallbackNote,
     findAgent,
     formatCost,
     imageLabel,
@@ -63,6 +64,14 @@ const hermes: ChatBackendInfo = {
     available: true,
     models: [{ id: '', name: 'Default' }],
     default_model: '',
+};
+const builtin: ChatBackendInfo = {
+    id: 'builtin',
+    name: 'Built-in agent',
+    available: true,
+    models: [{ id: '', name: 'Default (gemini-flash-latest)' }],
+    default_model: '',
+    builtin: true,
 };
 
 describe('parseChatChanged', () => {
@@ -122,9 +131,9 @@ describe('agentBackend and pickModel', () => {
 
     test('offer every agent, the default and the unavailable marked', () => {
         expect(agentOptions({ backends: [claude, codex, hermes], agent: 'claude' })).toEqual([
-            { id: 'claude', label: 'Claude Code (default)', available: true },
-            { id: 'codex', label: 'Codex (unavailable)', available: false },
-            { id: 'hermes', label: 'Hermes', available: true },
+            { id: 'claude', label: 'Claude Code (default)', available: true, builtin: false },
+            { id: 'codex', label: 'Codex (unavailable)', available: false, builtin: false },
+            { id: 'hermes', label: 'Hermes', available: true, builtin: false },
         ]);
         // A lone agent needs no marking as the default.
         expect(agentOptions({ backends: [claude], agent: 'claude' })[0].label).toBe('Claude Code');
@@ -132,6 +141,57 @@ describe('agentBackend and pickModel', () => {
         expect(agentOptions({ backends: [codex, hermes], agent: '' })[1].label).toBe(
             'Hermes (default)'
         );
+    });
+
+    test('recommend the built-in agent, available or not', () => {
+        expect(
+            agentOptions({ backends: [builtin, claude], agent: 'builtin' }).map(o => o.label)
+        ).toEqual(['Built-in agent (recommended) (default)', 'Claude Code']);
+        const down = { ...builtin, available: false, reason: "GEMINI_API_KEY isn't set" };
+        expect(agentOptions({ backends: [down, claude], agent: 'claude' })).toEqual([
+            {
+                id: 'builtin',
+                label: 'Built-in agent (recommended) (unavailable)',
+                available: false,
+                builtin: true,
+            },
+            { id: 'claude', label: 'Claude Code (default)', available: true, builtin: false },
+        ]);
+        // Alone, it needs no recommending.
+        expect(agentOptions({ backends: [builtin], agent: 'builtin' })[0].label).toBe(
+            'Built-in agent'
+        );
+    });
+
+    test('say a fallback agent is one, and why the built-in agent is not used', () => {
+        expect(fallbackNote([builtin, claude], claude)).toBe(
+            "Claude Code is a fallback: the built-in agent is recommended. It can also read the PR's plugins and AI features, and add pending comments."
+        );
+        const down = { ...builtin, available: false, reason: "GEMINI_API_KEY isn't set." };
+        expect(fallbackNote([down, claude], claude)).toBe(
+            "Claude Code is a fallback: the built-in agent, which is recommended, isn't available: GEMINI_API_KEY isn't set."
+        );
+        expect(fallbackNote([{ ...down, reason: undefined }, claude], claude)).toBe(
+            "Claude Code is a fallback: the built-in agent, which is recommended, isn't available."
+        );
+        expect(fallbackNote([builtin, claude], builtin)).toBeNull();
+        // An older server lists no built-in agent: nothing to recommend.
+        expect(fallbackNote([claude, hermes], claude)).toBeNull();
+        expect(fallbackNote(null, claude)).toBeNull();
+        expect(fallbackNote([builtin, claude], null)).toBeNull();
+        // Nor when the reviewer chose the fallback in the config: the built-in
+        // agent turned off, or the fallback named the default while the
+        // built-in one could run.
+        const off = { ...down, reason: 'it is disabled in the config', disabled: true };
+        expect(fallbackNote([off, claude], claude, 'claude')).toBeNull();
+        expect(fallbackNote([off, claude], claude)).toBeNull();
+        expect(fallbackNote([builtin, claude], claude, 'claude')).toBeNull();
+        // Picking a fallback that isn't the default still gets the note, as
+        // does the default when the built-in agent can't run.
+        expect(fallbackNote([builtin, claude, hermes], hermes, 'claude')).toContain(
+            'Hermes is a fallback: the built-in agent is recommended.'
+        );
+        expect(fallbackNote([down, claude], claude, 'claude')).toContain("isn't available");
     });
 
     test('carry a session over only to another agent that can run', () => {

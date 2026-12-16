@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"crs/cmd/internal/pluginkit"
 	"crs/decisions"
+	"crs/internal/pluginkit"
 	"crs/server"
 	"encoding/json"
 	"errors"

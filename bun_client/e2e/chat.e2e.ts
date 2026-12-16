@@ -271,6 +271,34 @@ test.describe('Review chat', () => {
         await expect(agent.locator('option:checked')).toHaveText('Claude Code (default)');
     });
 
+    test('recommends the built-in agent and calls the others fallbacks', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setChatAgents(['builtin', 'claude', 'hermes']);
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        const agent = dialog.getByRole('combobox', { name: 'Agent', exact: true });
+
+        await expect(agent.locator('option:checked')).toHaveText(
+            'Built-in agent (recommended) (default)'
+        );
+        await expect(agent.locator('optgroup[label="Recommended"] option')).toHaveText([
+            'Built-in agent (recommended) (default)',
+        ]);
+        await expect(
+            agent.locator('optgroup[label="Fallbacks: agents on this machine"] option')
+        ).toHaveText(['Claude Code', 'Hermes']);
+        await expect(dialog).toContainText('add pending comments for you to submit');
+        await expect(dialog).not.toContainText('is a fallback');
+
+        await agent.selectOption({ label: 'Hermes' });
+        await expect(dialog).toContainText(
+            'Hermes is a fallback: the built-in agent is recommended.'
+        );
+    });
+
     test('stops the agent', async ({ page, backend }) => {
         await openReview(page);
         await hoverOpen(page);

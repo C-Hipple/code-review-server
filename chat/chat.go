@@ -6,10 +6,15 @@
 // chat's own.
 //
 // A new chat talks to the agent its client names, else to the config's
-// default ([Chat] Agent); each chat keeps the agent it started with. Each
-// agent is run over a Protocol (agents.go): Claude Code's own CLI
-// (claude.go), or the Agent Client Protocol that many agents speak (acp.go).
-// A Source lists the agents; ConfigSource reads them from config.
+// default ([Chat] Agent), else to the first agent that can run; each chat
+// keeps the agent it started with. Each agent is run over a Protocol
+// (agents.go). The preferred one is the server's own agent (builtin.go): the
+// plugin kit's tool loop on an LLM API, in the server, whose tools reach the
+// server's plugins, AI features and local comments as well as the PR's code.
+// The fallbacks run a coding agent installed on this machine: Claude Code's
+// own CLI (claude.go), or any agent that speaks the Agent Client Protocol
+// (acp.go, antigravity.go). A Source lists the agents, the built-in one
+// first; ConfigSource reads them from config.
 //
 // The first message of a conversation tells the agent we're reviewing the PR,
 // carries what the reviewer asked, then the PR's description and diff, so the
@@ -69,10 +74,19 @@ type BackendInfo struct {
 	// installed, or config disables it — and Reason says why.
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// Disabled is true when the config turned the agent off (its table's
+	// Disabled): the reviewer chose not to use it, so clients needn't keep
+	// suggesting it.
+	Disabled bool `json:"disabled,omitempty"`
 	// Models are the models to offer, the backend's own default first (its ID
 	// empty). DefaultModel is the one to pick when a chat names none.
 	Models       []Model `json:"models"`
 	DefaultModel string  `json:"default_model"`
+	// Builtin is true for the server's own agent (BuiltinBackend), the
+	// preferred one, whose tools reach the server's plugins, AI features
+	// and local comments. Every other agent is a fallback: one installed on
+	// this machine, which the server runs as it is.
+	Builtin bool `json:"builtin"`
 }
 
 // Model is one model a backend can run.
@@ -105,6 +119,10 @@ type Turn struct {
 	// agent that names its own reports that one with EventSession).
 	SessionID string
 	Resume    bool
+	// PR is the chat's PR as the server has it now — its current diff, its
+	// checkout — for a backend whose own tools read it (BuiltinBackend); nil
+	// when the server can't read PRs.
+	PR *PRContext
 }
 
 // TurnImage is an image a turn's prompt attaches.
@@ -270,7 +288,8 @@ func (m *Manager) Backends() []BackendInfo {
 }
 
 // Agent is the ID of the agent new chats talk to when they name none: the
-// source's default, else the first available agent, else the first; empty
+// source's default, else the first available agent — in the order the source
+// lists them, the built-in agent before the fallbacks — else the first; empty
 // when there are none.
 func (m *Manager) Agent() string {
 	if m.source != nil {
@@ -756,6 +775,7 @@ func (m *Manager) turn(ctx context.Context, store Store, session database.ChatSe
 		Resume:    true,
 	}
 	if promptPR != nil {
+		t.PR = promptPR
 		t.SystemPrompt = systemPrompt(*promptPR)
 		if promptPR.Checkout != "" {
 			t.ReadDirs = []string{promptPR.Checkout}

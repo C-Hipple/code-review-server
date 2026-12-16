@@ -53,9 +53,10 @@ Mode = "plan"
 	}
 	// Without the table it is there all the same, at its defaults.
 	if got := (Config{}).ChatBackend(ChatBackendAntigravity); got.Protocol != ChatProtocolAntigravity || got.Command != "" {
-		t.Errorf("the built-in Antigravity agent = %+v", got)
+		t.Errorf("the preset Antigravity agent = %+v", got)
 	}
-	if ids := (Config{}).ChatAgentIDs(); !slices.Equal(ids, []string{ChatBackendClaude, ChatBackendAntigravity}) {
+	// The built-in agent first, then the fallbacks.
+	if ids := (Config{}).ChatAgentIDs(); !slices.Equal(ids, []string{ChatBackendBuiltin, ChatBackendClaude, ChatBackendAntigravity}) {
 		t.Errorf("ChatAgentIDs() = %v", ids)
 	}
 }
@@ -110,7 +111,7 @@ Command = "my-claude"
 	if cfg.ChatAgent() != "gemini" {
 		t.Errorf("ChatAgent() = %q", cfg.ChatAgent())
 	}
-	if ids := cfg.ChatAgentIDs(); !slices.Equal(ids, []string{"claude", "antigravity", "gemini", "wrapped"}) {
+	if ids := cfg.ChatAgentIDs(); !slices.Equal(ids, []string{"builtin", "claude", "antigravity", "gemini", "wrapped"}) {
 		t.Errorf("ChatAgentIDs() = %v", ids)
 	}
 	g := cfg.ChatBackend("gemini")
@@ -129,14 +130,83 @@ Command = "my-claude"
 	}
 }
 
-func TestChatAgentDefaultsToClaude(t *testing.T) {
-	if got := (Config{}).ChatAgent(); got != ChatBackendClaude {
+func TestChatAgentIsEmptyUnlessTheConfigNamesOne(t *testing.T) {
+	// Empty: new chats talk to the first agent that can run, the built-in
+	// one first.
+	if got := (Config{}).ChatAgent(); got != "" {
 		t.Errorf("ChatAgent() = %q", got)
+	}
+	if got := (Config{Chat: ChatSettings{Agent: " claude "}}).ChatAgent(); got != ChatBackendClaude {
+		t.Errorf("ChatAgent() = %q", got)
+	}
+}
+
+func TestParseConfigReadsTheBuiltinTable(t *testing.T) {
+	cfg, err := parseConfig([]byte(`
+[Chat]
+Agent = "builtin"
+
+[Chat.Builtin]
+Name = "Reviewer"
+Provider = "openrouter"
+Models = ["anthropic/claude-sonnet-4.5", "openai/gpt-5"]
+DefaultModel = "openai/gpt-5"
+
+[Chat.Agents.fast]
+Protocol = "builtin"
+Provider = "gemini"
+DefaultModel = "gemini-flash-lite-latest"
+`))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	got := cfg.ChatBackend(ChatBackendBuiltin)
+	if got.Protocol != ChatProtocolBuiltin || got.Name != "Reviewer" || got.Provider != AIProviderOpenRouter ||
+		got.DefaultModel != "openai/gpt-5" || !slices.Equal(got.Models, []string{"anthropic/claude-sonnet-4.5", "openai/gpt-5"}) {
+		t.Errorf("[Chat.Builtin] = %+v", got)
+	}
+	if fast := cfg.ChatBackend("fast"); fast.Protocol != ChatProtocolBuiltin || fast.Provider != AIProviderGemini {
+		t.Errorf("[Chat.Agents.fast] = %+v", fast)
+	}
+	if problems := Validate(withChat(cfg.Chat)); len(problems) != 0 {
+		t.Errorf("problems = %v", problems)
+	}
+	// Without the table it is there all the same, on Gemini.
+	if got := (Config{}).ChatBackend(ChatBackendBuiltin); got.Protocol != ChatProtocolBuiltin || got.Provider != AIProviderGemini {
+		t.Errorf("the built-in agent = %+v", got)
+	}
+}
+
+func TestTheBuiltinAgentTakesItsProviderFromAI(t *testing.T) {
+	for _, tt := range []struct {
+		name               string
+		ai                 AISettings
+		table              ChatBackendSettings
+		provider, defModel string
+	}{
+		{"nothing set", AISettings{}, ChatBackendSettings{}, AIProviderGemini, ""},
+		{"a command provider isn't an API", AISettings{DefaultProvider: AIProviderCommand}, ChatBackendSettings{}, AIProviderGemini, ""},
+		{"[AI] OpenRouter, with its model", AISettings{DefaultProvider: AIProviderOpenRouter, DefaultModel: "vendor/m"}, ChatBackendSettings{},
+			AIProviderOpenRouter, "vendor/m"},
+		{"the table's own model wins", AISettings{DefaultProvider: AIProviderOpenRouter, DefaultModel: "vendor/m"},
+			ChatBackendSettings{DefaultModel: "vendor/other"}, AIProviderOpenRouter, "vendor/other"},
+		{"a list of models leaves the default to the agent", AISettings{DefaultProvider: AIProviderOpenRouter, DefaultModel: "vendor/m"},
+			ChatBackendSettings{Models: []string{"vendor/a"}}, AIProviderOpenRouter, ""},
+		{"the table's provider wins", AISettings{DefaultProvider: AIProviderOpenRouter, DefaultModel: "vendor/m"},
+			ChatBackendSettings{Provider: AIProviderGemini}, AIProviderGemini, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Config{AI: tt.ai, Chat: ChatSettings{Builtin: tt.table}}.ChatBackend(ChatBackendBuiltin)
+			if got.Provider != tt.provider || got.DefaultModel != tt.defModel {
+				t.Errorf("Provider, DefaultModel = %q, %q; want %q, %q", got.Provider, got.DefaultModel, tt.provider, tt.defModel)
+			}
+		})
 	}
 }
 
 func TestChatTable(t *testing.T) {
 	for id, want := range map[string]string{
+		ChatBackendBuiltin:     "[Chat.Builtin]",
 		ChatBackendClaude:      "[Chat.Claude]",
 		ChatBackendAntigravity: "[Chat.Antigravity]",
 		"gemini":               "[Chat.Agents.gemini]",
@@ -164,11 +234,13 @@ func TestValidateChecksTheChatAgents(t *testing.T) {
 	}{
 		{"an unknown agent", ChatSettings{Agent: "codex"}, "Chat.Agent", `there is no agent "codex": define it in [Chat.Agents.codex]`},
 		{"claude's table reused", ChatSettings{Agents: map[string]ChatBackendSettings{"claude": {Command: "claude-code-acp"}}},
-			"Chat.Agents.claude", "a built-in agent: configure it in [Chat.Claude]"},
+			"Chat.Agents.claude", "a preset agent: configure it in [Chat.Claude]"},
+		{"the built-in agent's table reused", ChatSettings{Agents: map[string]ChatBackendSettings{"builtin": {Protocol: "builtin"}}},
+			"Chat.Agents.builtin", "a preset agent: configure it in [Chat.Builtin]"},
 		{"antigravity's table reused", ChatSettings{Agents: map[string]ChatBackendSettings{"antigravity": {Command: "agy acp"}}},
-			"Chat.Agents.antigravity", "a built-in agent: configure it in [Chat.Antigravity]"},
+			"Chat.Agents.antigravity", "a preset agent: configure it in [Chat.Antigravity]"},
 		{"an unknown protocol", ChatSettings{Agents: map[string]ChatBackendSettings{"x": {Command: "x", Protocol: "smoke"}}},
-			"Chat.Agents.x.Protocol", `unknown protocol "smoke" (expected one of: acp, antigravity, claude-code)`},
+			"Chat.Agents.x.Protocol", `unknown protocol "smoke" (expected one of: acp, antigravity, builtin, claude-code)`},
 		{"an ACP agent without a command", ChatSettings{Agents: map[string]ChatBackendSettings{"x": {}}},
 			"Chat.Agents.x.Command", "is required"},
 		{"a command that won't split", ChatSettings{Agents: map[string]ChatBackendSettings{"x": {Command: `"open`}}},
@@ -177,8 +249,24 @@ func TestValidateChecksTheChatAgents(t *testing.T) {
 			"Chat.Claude.Protocol", "always Claude Code"},
 		{"a protocol for [Chat.Antigravity]", ChatSettings{Antigravity: ChatBackendSettings{Protocol: "acp"}},
 			"Chat.Antigravity.Protocol", "always Antigravity"},
-		{"a built-in agent's command that won't split", ChatSettings{Antigravity: ChatBackendSettings{Command: `"agy`}},
+		{"a preset agent's command that won't split", ChatSettings{Antigravity: ChatBackendSettings{Command: `"agy`}},
 			"Chat.Antigravity.Command", ""},
+		{"a protocol for [Chat.Builtin]", ChatSettings{Builtin: ChatBackendSettings{Protocol: "acp"}},
+			"Chat.Builtin.Protocol", "always the built-in agent"},
+		{"a command for the built-in agent", ChatSettings{Builtin: ChatBackendSettings{Command: "claude"}},
+			"Chat.Builtin.Command", "takes no command"},
+		{"an environment for the built-in agent", ChatSettings{Builtin: ChatBackendSettings{Env: map[string]string{"GEMINI_API_KEY": "k"}}},
+			"Chat.Builtin.Env", "the server's environment"},
+		{"an unknown provider", ChatSettings{Builtin: ChatBackendSettings{Provider: "command"}},
+			"Chat.Builtin.Provider", `unknown provider "command"`},
+		{"OpenRouter without a model", ChatSettings{Builtin: ChatBackendSettings{Provider: "openrouter"}},
+			"Chat.Builtin.DefaultModel", "OpenRouter needs a model"},
+		{"a built-in-protocol agent with a command", ChatSettings{Agents: map[string]ChatBackendSettings{"x": {Protocol: "builtin", Command: "x"}}},
+			"Chat.Agents.x.Command", "takes no command"},
+		{"a provider for Claude Code", ChatSettings{Claude: ChatBackendSettings{Provider: "gemini"}},
+			"Chat.Claude.Provider", "only the built-in agent calls an LLM API itself"},
+		{"a provider for an ACP agent", ChatSettings{Agents: map[string]ChatBackendSettings{"x": {Command: "x", Provider: "gemini"}}},
+			"Chat.Agents.x.Provider", "only the built-in agent"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			problems := Validate(withChat(tt.chat))
@@ -195,9 +283,41 @@ func TestValidateChecksTheChatAgents(t *testing.T) {
 	if problems := Validate(withChat(ChatSettings{Agent: "work", Agents: map[string]ChatBackendSettings{"work": {Protocol: ChatProtocolAntigravity}}})); len(problems) != 0 {
 		t.Errorf("problems = %v", problems)
 	}
-	// The built-in Antigravity agent needs no table.
-	if problems := Validate(withChat(ChatSettings{Agent: ChatBackendAntigravity})); len(problems) != 0 {
+	// The preset agents need no table.
+	for _, agent := range []string{ChatBackendBuiltin, ChatBackendAntigravity} {
+		if problems := Validate(withChat(ChatSettings{Agent: agent})); len(problems) != 0 {
+			t.Errorf("problems = %v", problems)
+		}
+	}
+	// OpenRouter takes its model from [AI] DefaultModel.
+	cfg := withChat(ChatSettings{Builtin: ChatBackendSettings{Provider: AIProviderOpenRouter}})
+	cfg.AI.DefaultModel = "vendor/m"
+	if problems := Validate(cfg); len(problems) != 0 {
 		t.Errorf("problems = %v", problems)
+	}
+	// What the built-in agent only inherits from [AI] isn't held against
+	// the config: OpenRouter there with no model, each feature naming its
+	// own, was fine before the agent and still is.
+	for _, chat := range []ChatSettings{
+		{},
+		{Builtin: ChatBackendSettings{Name: "Reviewer"}},
+		{Agents: map[string]ChatBackendSettings{"x": {Protocol: ChatProtocolBuiltin}}},
+	} {
+		cfg := withChat(chat)
+		cfg.AI.DefaultProvider = AIProviderOpenRouter
+		cfg.AIFeatures = []AIFeature{{ID: "review-ease", Enabled: true, Model: "vendor/m"}}
+		if problems := Validate(cfg); len(problems) != 0 {
+			t.Errorf("an agent inheriting OpenRouter from [AI] (%+v): problems = %v", chat, problems)
+		}
+	}
+	// Nor is a disabled agent's provider.
+	for _, builtin := range []ChatBackendSettings{
+		{Disabled: true, Provider: AIProviderOpenRouter},
+		{Disabled: true, Provider: "command"},
+	} {
+		if problems := Validate(withChat(ChatSettings{Builtin: builtin})); len(problems) != 0 {
+			t.Errorf("a disabled agent (%+v): problems = %v", builtin, problems)
+		}
 	}
 }
 

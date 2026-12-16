@@ -872,17 +872,26 @@ since whatever was sent meanwhile is lost.
 
 A round chat button sits in the review's bottom-left corner (above the bottom bar
 on mobile). Resting the pointer on it opens a chat panel above it: a conversation
-with a local coding agent about the PR — the server config's default (Claude
-Code, say) or any other agent it defines (Antigravity, any ACP agent), run by the
-server (see [Review chat](protocol.md#review-chat)). The panel closes when the pointer leaves
+with an agent about the PR — the server config's default or any other agent it
+defines, run by the server (see [Review chat](protocol.md#review-chat)). The
+preferred one is the server's built-in agent, which besides the repository reads
+the PR's plugins and AI features, can run a plugin, and adds pending comments when
+asked (they show in the diff as the review re-reads the PR); agents installed on
+the machine — Claude Code, Antigravity, any ACP agent — are fallbacks. The panel closes when the pointer leaves
 unless the reviewer is working in it: focus inside it, a message half written, or
 pinned open (📌, or clicking the button, which also focuses the message box). Escape
 or × closes it. On a touch screen the button toggles it.
 
 - **Starting**: a new chat starts with the server config's default agent
-  (`ListChatBackends`' `agent`). When the server defines more than one, an **Agent**
-  select offers them all, the default marked *(default)* and one that can't run
-  *(unavailable)* — picking that one says why, and it can't be written to. The pick
+  (`ListChatBackends`' `agent`, the built-in agent unless the config names another
+  or it can't run). When the server defines more than one, an **Agent** select
+  offers them all, the built-in agent under *Recommended* and marked
+  *(recommended)*, the rest under *Fallbacks: agents on this machine*; the default
+  is marked *(default)* and one that can't run *(unavailable)* — picking that one
+  says why, and it can't be written to. A new session with a fallback says so under
+  the intro, and why the built-in agent isn't used when it can't run (`fallbackNote`),
+  unless the server's config chose the fallback: the built-in agent disabled there
+  (`disabled`), or the fallback named as the default while the built-in one can run. The pick
   holds for the new sessions started while the PR is open; the next PR starts at the
   default again. The agent's models are offered when it has more than its default,
   the one picked remembered per browser and per agent. The first message (Enter

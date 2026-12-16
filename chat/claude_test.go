@@ -47,7 +47,7 @@ func TestClaudeInfoSaysWhyItIsUnavailable(t *testing.T) {
 		LookPath: func(string) (string, error) { return "/usr/bin/claude", nil },
 	}
 	info := disabled.Info()
-	if info.Available || !strings.Contains(info.Reason, "disabled") {
+	if info.Available || !info.Disabled || !strings.Contains(info.Reason, "disabled") {
 		t.Errorf("a disabled backend should say so, got %+v", info)
 	}
 	if len(info.Models) != 2 || info.Models[1].Name != "claude-opus-5-5" || info.DefaultModel != "claude-opus-5-5" {

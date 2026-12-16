@@ -33,9 +33,12 @@ share only the code that runs a subprocess and the OpenRouter client.
 existing users, until a config file enables a feature.
 
 The [review chat](protocol.md#review-chat) is separate from the features: it
-drives a local coding agent (Claude Code, or any agent that speaks ACP) as a
-conversation rather than producing a result, and is configured by its own
-[`[Chat]`](configuration.md#review-chat) table.
+holds a conversation rather than producing a result, and is configured by its own
+[`[Chat]`](configuration.md#review-chat) table. Its preferred agent, the server's
+built-in one, reads the features' results (`list_ai_features`,
+`get_ai_feature_output`) and runs on the same `GEMINI_API_KEY` or
+`OPENROUTER_API_KEY`; a local coding agent (Claude Code, or any agent that speaks
+ACP) is the fallback.
 
 ## Enabling a feature
 

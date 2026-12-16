@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"crs/cmd/internal/pluginkit"
+	"crs/internal/pluginkit"
 	"encoding/json"
 	"errors"
 	"fmt"

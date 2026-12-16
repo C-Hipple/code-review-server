@@ -17,6 +17,7 @@ import {
     chatImageUrl,
     chatIsStale,
     elapsedLabel,
+    fallbackNote,
     formatCost,
     imageLabel,
     imageTypeOf,
@@ -28,6 +29,7 @@ import {
     transferHasFiles,
     transferHasText,
     transferImages,
+    type AgentOption,
     type ChatBackendInfo,
     type ChatMessage,
     type ChatSummary,
@@ -606,6 +608,7 @@ function Conversation({
 }: ConversationProps) {
     const { chat } = state;
     const running = chat?.status === 'running';
+    const fallback = fallbackNote(state.backends, selected ?? null, state.defaultAgent);
 
     // Follow the conversation as it grows, unless the reviewer scrolled up to read.
     const listRef = useRef<HTMLDivElement>(null);
@@ -660,11 +663,19 @@ function Conversation({
                             <strong>{unavailable.name} isn't available.</strong>{' '}
                             {unavailable.reason}
                         </>
+                    ) : selected?.builtin ? (
+                        <>
+                            Ask {selected.name} about this PR. Your first message goes with the PR's
+                            description and diff. It can read the repository, the PR's plugins and
+                            AI features, run a plugin, and add pending comments for you to submit,
+                            but not change the code or post to GitHub.
+                        </>
                     ) : (
                         <>
                             Ask {selected?.name ?? 'an agent'} about this PR. Your first message
                             goes with the PR's description and diff, and it can read the repository,
                             but not change anything.
+                            {fallback && <div className="crs-chat-fallback-note">{fallback}</div>}
                         </>
                     )}
                 </div>
@@ -845,8 +856,15 @@ function AgentLine({ state }: { state: ChatState }) {
     // A default the server names but doesn't list stays the one shown, so the
     // panel can say why it can't run, with the others to pick instead.
     if (!backends.some(b => b.id === agent.id)) {
-        options.unshift({ id: agent.id, label: `${agent.name} (unavailable)`, available: false });
+        options.unshift({
+            id: agent.id,
+            label: `${agent.name} (unavailable)`,
+            available: false,
+            builtin: false,
+        });
     }
+    // The built-in agent is the one to use; the rest are fallbacks.
+    const grouped = options.some(o => o.builtin) && options.some(o => !o.builtin);
     return (
         <div className="crs-chat-picker">
             {options.length > 1 ? (
@@ -859,11 +877,18 @@ function AgentLine({ state }: { state: ChatState }) {
                         value={agent.id}
                         onChange={e => state.selectAgent(e.target.value)}
                     >
-                        {options.map(o => (
-                            <option key={o.id} value={o.id}>
-                                {o.label}
-                            </option>
-                        ))}
+                        {grouped ? (
+                            <>
+                                <optgroup label="Recommended">
+                                    {options.filter(o => o.builtin).map(agentOption)}
+                                </optgroup>
+                                <optgroup label="Fallbacks: agents on this machine">
+                                    {options.filter(o => !o.builtin).map(agentOption)}
+                                </optgroup>
+                            </>
+                        ) : (
+                            options.map(agentOption)
+                        )}
                     </select>
                 </label>
             ) : (
@@ -890,6 +915,14 @@ function AgentLine({ state }: { state: ChatState }) {
                 </label>
             )}
         </div>
+    );
+}
+
+function agentOption(o: AgentOption) {
+    return (
+        <option key={o.id} value={o.id}>
+            {o.label}
+        </option>
     );
 }
 
@@ -927,6 +960,7 @@ function ContinueWith({ state, disabled, onPick }: ContinueWithProps) {
             {others.map(b => (
                 <option key={b.id} value={b.id}>
                     {b.name}
+                    {b.builtin ? ' (recommended)' : ''}
                 </option>
             ))}
         </select>

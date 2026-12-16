@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"crs/cmd/internal/pluginkit"
+	"crs/internal/pluginkit"
 	"crs/server"
 	"fmt"
 	"reflect"

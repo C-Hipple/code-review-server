@@ -4,7 +4,7 @@
 //
 // It is the one HTTP client for OpenRouter in the module: the AI features
 // reach it through llm.OpenRouterClient, and the bundled plugins through
-// cmd/internal/pluginkit. It imports nothing else from the module, so a
+// internal/pluginkit. It imports nothing else from the module, so a
 // plugin binary that links it doesn't also link the server's config and
 // database.
 package openrouter
@@ -12,6 +12,7 @@ package openrouter
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,12 +205,24 @@ type ToolCall struct {
 
 // Message is one entry of a Chat's conversation. Build them with
 // SystemMessage, UserMessage and ToolMessage; an assistant message is the one
-// Chat returned, sent back as is.
+// Chat returned, sent back as is. A conversation saved as JSON reads back into
+// the same messages, so it can be carried on later.
 type Message struct {
 	raw json.RawMessage
 }
 
 func (m Message) MarshalJSON() ([]byte, error) { return m.raw, nil }
+
+// UnmarshalJSON keeps a saved message exactly as it was written, to send back
+// as is. It must be a JSON object.
+func (m *Message) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("%w: a message is a JSON object", ErrDecode)
+	}
+	m.raw = append(json.RawMessage(nil), trimmed...)
+	return nil
+}
 
 func newMessage(v any) Message {
 	raw, _ := json.Marshal(v) // plain strings: cannot fail
@@ -221,6 +234,43 @@ func SystemMessage(text string) Message { return newMessage(message{Role: "syste
 
 // UserMessage is a turn from the caller.
 func UserMessage(text string) Message { return newMessage(message{Role: "user", Content: text}) }
+
+// Image is an image a user message carries: its bytes and their type
+// ("image/png").
+type Image struct {
+	MIMEType string
+	Data     []byte
+}
+
+// UserMessageWithImages is a turn from the caller that shows the model images
+// beside its text, each as a data URL (OpenAI's image_url content parts,
+// which OpenRouter passes to any model that takes images). Without images it
+// is UserMessage.
+func UserMessageWithImages(text string, images []Image) Message {
+	if len(images) == 0 {
+		return UserMessage(text)
+	}
+	type imageURL struct {
+		URL string `json:"url"`
+	}
+	type part struct {
+		Type     string    `json:"type"`
+		Text     string    `json:"text,omitempty"`
+		ImageURL *imageURL `json:"image_url,omitempty"`
+	}
+	parts := make([]part, 0, len(images)+1)
+	if text != "" {
+		parts = append(parts, part{Type: "text", Text: text})
+	}
+	for _, img := range images {
+		url := "data:" + img.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
+		parts = append(parts, part{Type: "image_url", ImageURL: &imageURL{URL: url}})
+	}
+	return newMessage(struct {
+		Role    string `json:"role"`
+		Content []part `json:"content"`
+	}{"user", parts})
+}
 
 // ToolMessage answers the tool call with id.
 func ToolMessage(id, content string) Message {

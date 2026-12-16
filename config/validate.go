@@ -110,55 +110,99 @@ func Validate(cfg *Config) []ValidationError {
 }
 
 // validateChat checks the [Chat] table: that Agent names an agent the config
-// defines, and that each [Chat.Agents] table can be run. A chat agent that
-// can't run only says so when a chat starts, which is why it is worth
-// catching here.
+// defines, and that each agent's table can be run. A chat agent that can't
+// run only says so when a chat starts, which is why it is worth catching
+// here.
 func validateChat(cfg *Config) []ValidationError {
 	var problems []ValidationError
-	agent := cfg.ChatAgent()
-	if !IsBuiltinChatAgent(agent) {
+	if agent := cfg.ChatAgent(); agent != "" && !IsPresetChatAgent(agent) {
 		if _, ok := cfg.Chat.Agents[agent]; !ok {
 			problems = append(problems, rootError("Chat.Agent",
-				"there is no agent %q: define it in %s, or use %q for Claude Code or %q for Antigravity",
-				agent, ChatTable(agent), ChatBackendClaude, ChatBackendAntigravity))
+				"there is no agent %q: define it in %s, or use %q for the built-in agent, %q for Claude Code or %q for Antigravity",
+				agent, ChatTable(agent), ChatBackendBuiltin, ChatBackendClaude, ChatBackendAntigravity))
 		}
 	}
 	for _, b := range []struct {
-		field, protocol, name string
-		settings              ChatBackendSettings
+		id, field, protocol, name string
+		settings                  ChatBackendSettings
 	}{
-		{"Chat.Claude", ChatProtocolClaudeCode, "Claude Code", cfg.Chat.Claude},
-		{"Chat.Antigravity", ChatProtocolAntigravity, "Antigravity", cfg.Chat.Antigravity},
+		{ChatBackendBuiltin, "Chat.Builtin", ChatProtocolBuiltin, "the built-in agent", cfg.Chat.Builtin},
+		{ChatBackendClaude, "Chat.Claude", ChatProtocolClaudeCode, "Claude Code", cfg.Chat.Claude},
+		{ChatBackendAntigravity, "Chat.Antigravity", ChatProtocolAntigravity, "Antigravity", cfg.Chat.Antigravity},
 	} {
 		if p := strings.TrimSpace(b.settings.Protocol); p != "" && p != b.protocol {
 			problems = append(problems, rootError(b.field+".Protocol",
 				"[%s] is always %s; run another agent from a [Chat.Agents.<id>] table", b.field, b.name))
 		}
-		problems = append(problems, validateChatCommand(b.field+".Command", b.settings.Command)...)
+		problems = append(problems, validateChatAgent(cfg, b.id, b.field)...)
 	}
 	for _, id := range slices.Sorted(maps.Keys(cfg.Chat.Agents)) {
-		field := func(name string) string { return "Chat.Agents." + tomlKey(id) + "." + name }
+		field := "Chat.Agents." + tomlKey(id)
 		if strings.TrimSpace(id) == "" {
 			problems = append(problems, rootError("Chat.Agents", "an agent's ID can't be empty"))
 			continue
 		}
-		if IsBuiltinChatAgent(id) {
+		if IsPresetChatAgent(id) {
 			problems = append(problems, rootError("Chat.Agents."+id,
-				"%q is a built-in agent: configure it in %s, or give this one another ID", id, ChatTable(id)))
+				"%q is a preset agent: configure it in %s, or give this one another ID", id, ChatTable(id)))
 			continue
 		}
 		s := cfg.ChatBackend(id)
 		if !slices.Contains(ChatProtocols, s.Protocol) {
-			problems = append(problems, rootError(field("Protocol"),
+			problems = append(problems, rootError(field+".Protocol",
 				"unknown protocol %q (expected one of: %s)", s.Protocol, strings.Join(ChatProtocols, ", ")))
 			continue
 		}
 		if strings.TrimSpace(s.Command) == "" && s.Protocol == ChatProtocolACP {
-			problems = append(problems, rootError(field("Command"),
+			problems = append(problems, rootError(field+".Command",
 				"is required: the command that starts the agent speaking ACP on stdio, e.g. \"gemini --experimental-acp\""))
 			continue
 		}
-		problems = append(problems, validateChatCommand(field("Command"), s.Command)...)
+		problems = append(problems, validateChatAgent(cfg, id, field)...)
+	}
+	return problems
+}
+
+// validateChatAgent checks the settings of one chat agent, whose table is
+// field, against what its protocol reads: an agent on the built-in protocol
+// runs in the server, so it has no command or environment of its own, and
+// calls an LLM API it can reach; any other runs a command, and has no
+// Provider. What an agent on the built-in protocol only inherits from [AI] -
+// the built-in agent needs no table - isn't held against the config: a
+// config whose [AI] DefaultProvider is OpenRouter with no DefaultModel, its
+// features each naming their own, is fine, and the agent then says it can't
+// run (BuiltinBackend.Info). Nor is a disabled agent's provider checked.
+func validateChatAgent(cfg *Config, id, field string) []ValidationError {
+	s := cfg.ChatBackend(id)
+	if s.Protocol != ChatProtocolBuiltin {
+		if strings.TrimSpace(s.Provider) != "" {
+			return []ValidationError{rootError(field+".Provider",
+				"only the built-in agent calls an LLM API itself; %s runs its own (set its model with Models / DefaultModel)", ChatTable(id))}
+		}
+		return validateChatCommand(field+".Command", s.Command)
+	}
+	var problems []ValidationError
+	if strings.TrimSpace(s.Command) != "" {
+		problems = append(problems, rootError(field+".Command",
+			"the built-in agent runs in the server and takes no command; to run an agent installed here, define it in a [Chat.Agents.<id>] table"))
+	}
+	if len(s.Env) > 0 {
+		problems = append(problems, rootError(field+".Env",
+			"the built-in agent runs in the server and reads its API key from the server's environment (GEMINI_API_KEY, OPENROUTER_API_KEY)"))
+	}
+	if s.Disabled || strings.TrimSpace(cfg.chatTable(id).Provider) == "" {
+		return problems
+	}
+	switch s.Provider {
+	case AIProviderGemini:
+	case AIProviderOpenRouter:
+		if strings.TrimSpace(s.DefaultModel) == "" && len(s.Models) == 0 {
+			problems = append(problems, rootError(field+".DefaultModel",
+				"OpenRouter needs a model, e.g. \"anthropic/claude-sonnet-4.5\": set DefaultModel (or Models) here, or [AI] DefaultModel"))
+		}
+	default:
+		problems = append(problems, rootError(field+".Provider",
+			"unknown provider %q (expected %q or %q)", s.Provider, AIProviderGemini, AIProviderOpenRouter))
 	}
 	return problems
 }

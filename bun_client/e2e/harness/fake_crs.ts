@@ -402,7 +402,8 @@ function pluginAnnotations(pr: PRFixture) {
 // --- Review chat --------------------------------------------------------------
 //
 // A stand-in for Claude Code, the default agent, and on request
-// (E2E.SetChatAgents) one for Hermes beside it. Each turn runs in the
+// (E2E.SetChatAgents) one for Hermes beside it, and the server's built-in
+// agent, which is then the default. Each turn runs in the
 // background as the server's do: the reply is drafted, the agent reads
 // pr.diff, then the reply lands — each step announced with a
 // Server.ChatChanged. A held run (E2E.HoldRuns) stops short of the reply.
@@ -418,9 +419,20 @@ interface FakeChatAgent {
     reason?: string;
     models: { id: string; name: string }[];
     default_model: string;
+    builtin?: boolean;
 }
 
 function chatAgent(id: string): FakeChatAgent {
+    if (id === 'builtin') {
+        return {
+            id: 'builtin',
+            name: 'Built-in agent',
+            available: true,
+            models: [{ id: '', name: 'Default (gemini-flash-latest)' }],
+            default_model: '',
+            builtin: true,
+        };
+    }
     if (id === 'hermes') {
         return {
             id: 'hermes',
@@ -1207,9 +1219,11 @@ const handlers: Record<string, (args: any) => unknown> = {
         return { output: Object.fromEntries(features.map(f => [f.id, aiOutput(pr, f)])) };
     },
 
+    // The server's default is the built-in agent when it is offered, as a
+    // config naming none has it.
     'RPCHandler.ListChatBackends': () => ({
         backends: state.chatAgents.map(chatAgent),
-        agent: DEFAULT_CHAT_AGENT,
+        agent: state.chatAgents.includes('builtin') ? 'builtin' : DEFAULT_CHAT_AGENT,
     }),
 
     'RPCHandler.ListChats': args => {

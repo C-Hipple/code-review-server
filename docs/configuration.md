@@ -556,13 +556,41 @@ See [Receiving Deliveries from Pub/Sub](webhooks.md#receiving-deliveries-from-pu
 
 ## Review Chat
 
-The review chat (in the web client, and the Emacs client's `crs-chat`) lets a reviewer talk to a coding agent on this machine about the PR they're reviewing; the server runs the agent and keeps the conversations (see [Review chat](protocol.md#review-chat)). **The agents are the config's**, and `[Chat] Agent` names the default: the clients preselect it for a new chat, and a reviewer can pick any other the config defines for a session (or carry a session over to one by forking it). Nothing needs configuring: without a `[Chat]` table the default is Claude Code, offered whenever `claude` is on the server's `PATH`, and it costs nothing until someone starts a chat.
+The review chat (in the web client, and the Emacs client's `crs-chat`) lets a reviewer talk to an agent about the PR they're reviewing; the server runs the agent and keeps the conversations (see [Review chat](protocol.md#review-chat)). **The agents are the config's**, and `[Chat] Agent` names the default: the clients preselect it for a new chat, and a reviewer can pick any other the config defines for a session (or carry a session over to one by forking it). Without `[Chat] Agent`, the default is the first agent that can run, in the order below: the built-in agent, then Claude Code, then Antigravity, then the `[Chat.Agents]` tables. Nothing costs anything until someone starts a chat.
 
-The agent can be Claude Code's own CLI, Google's **Antigravity** CLI (`agy`, [below](#antigravity)), or **any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP)**: Gemini CLI, `claude-code-acp`, opencode, goose, Hermes and the rest. Each agent has a table of its own — the built-in ones are `[Chat.Claude]` and `[Chat.Antigravity]`, any other is `[Chat.Agents.<id>]` — so adding one is adding a table:
+### The built-in agent (preferred)
+
+**The built-in agent is the one to use.** It is the server's own: the [plugin kit's agent](plugins.md#agent-harness) running in the server against an LLM API, so it needs nothing installed — only `GEMINI_API_KEY` (or `OPENROUTER_API_KEY`) in the server's environment, the key the [AI features](#ai-features) already read. Running in the server, it reaches what an agent installed on the machine can't:
+
+| It can | With |
+|--------|------|
+| Read the PR's diff, and the repository at its head (the PR's worktree, else your local clone) | `list_pr_files`, `read_pr_diff`, `read_file`, `list_directory`, `find_files`, `search_code`, `git_log`, `git_show`, `git_diff`, `git_blame` |
+| List the PR's plugins, read their output and annotations, and run one again | `list_plugins`, `get_plugin_output`, `run_plugin` |
+| Read what the [AI features](ai_features.md) found | `list_ai_features`, `get_ai_feature_output` |
+| Read your pending review comments, and add one on a line of the diff when you ask it to | `list_local_comments`, `add_local_comment` |
+
+A comment it adds is a pending one like any you write: it shows in the review (the web client re-reads the PR as it lands), you can edit or delete it, and nothing reaches GitHub until you submit your review. It can't change files, run commands or post anything. It sees the images attached to a message.
+
+Nothing needs configuring when `GEMINI_API_KEY` is set. `[Chat.Builtin]` picks the API and the models:
+
+```toml
+[Chat.Builtin]                          # all optional
+# Provider = "openrouter"               # "gemini" or "openrouter"; default: [AI] DefaultProvider when it is one of those, else gemini
+# DefaultModel = "anthropic/claude-sonnet-4.5"  # default: gemini-flash-latest on Gemini; OpenRouter needs one ([AI] DefaultModel stands in)
+# Models = ["gemini-2.5-pro"]           # more models to offer beside the default, as the API names them
+# Name = "Review agent"                 # what the clients call it; default "Built-in agent"
+# Disabled = true                       # don't offer it
+```
+
+Each conversation is kept in the chat's working directory (`agent/` under `$CRS_HOME/chats/<chat>/`) after every turn, so a chat picks up where it left off after the server restarts; a session switched to another provider or model starts a new conversation carrying what was said. A turn runs at most 40 model calls and asks the model for one last answer before it would run out. `Command` and `Env` don't apply: it runs in the server, with the server's environment.
+
+### Fallbacks: agents installed on this machine
+
+The other agents are fallbacks, for when no API key is to hand or you'd rather use a coding agent's own account: they read the PR's diff and its checkout, but not its plugins, AI features or pending comments. The agent can be Claude Code's own CLI (offered whenever `claude` is on the server's `PATH`), Google's **Antigravity** CLI (`agy`, [below](#antigravity)), or **any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP)**: Gemini CLI, `claude-code-acp`, opencode, goose, Hermes and the rest. Each agent has a table of its own — the preset ones are `[Chat.Builtin]`, `[Chat.Claude]` and `[Chat.Antigravity]`, any other is `[Chat.Agents.<id>]` — so adding one is adding a table:
 
 ```toml
 [Chat]
-Agent = "gemini"                       # the default agent for new chats: "claude" (the default) or an [Chat.Agents] ID
+Agent = "gemini"                       # the default agent for new chats: "builtin", "claude", "antigravity" or an [Chat.Agents] ID; default: the first that can run
 
 [Chat.Agents.gemini]
 Name = "Gemini CLI"                    # what the clients call it; default: its ID
@@ -577,10 +605,11 @@ DefaultModel = "gemini-2.5-flash"      # preselected for a new chat; default: th
 
 | Key | Meaning |
 |-----|---------|
-| `Agent` (in `[Chat]`) | The ID of the default agent, the one new chats talk to unless the reviewer picks another: `claude`, `antigravity`, or a key of `[Chat.Agents]`. Every agent defined (and not `Disabled`) is offered beside it. Chats started with another agent carry on with it while it is still defined. |
-| `Protocol` | How the server talks to the agent: `acp` (the default for `[Chat.Agents]`), `antigravity` (the Antigravity CLI, a second account's say) or `claude-code` (the Claude Code CLI, say a wrapper around it). `[Chat.Claude]` is always `claude-code`, `[Chat.Antigravity]` always `antigravity`. |
-| `Command` | The program and its arguments. Required for a plain ACP agent; for Claude Code it defaults to `claude`, for Antigravity to `agy acp`. |
-| `Name`, `Env`, `Models`, `DefaultModel`, `Disabled` | As in the example. For Claude Code, `Models` defaults to its aliases `opus`, `sonnet` and `haiku`; for an ACP agent (Antigravity too), to the models it offered when a session of the server's last opened — until one has, only its own default. |
+| `Agent` (in `[Chat]`) | The ID of the default agent, the one new chats talk to unless the reviewer picks another: `builtin`, `claude`, `antigravity`, or a key of `[Chat.Agents]`; without it, the first that can run, the built-in agent first. Every agent defined (and not `Disabled`) is offered beside it. Chats started with another agent carry on with it while it is still defined. |
+| `Protocol` | How the server talks to the agent: `acp` (the default for `[Chat.Agents]`), `antigravity` (the Antigravity CLI, a second account's say), `claude-code` (the Claude Code CLI, say a wrapper around it) or `builtin` (a second built-in agent, say on another provider). `[Chat.Builtin]` is always `builtin`, `[Chat.Claude]` always `claude-code`, `[Chat.Antigravity]` always `antigravity`. |
+| `Provider` | The built-in agent only: `gemini` or `openrouter`. |
+| `Command` | The program and its arguments. Required for a plain ACP agent; for Claude Code it defaults to `claude`, for Antigravity to `agy acp`. Not for the built-in agent. |
+| `Name`, `Env`, `Models`, `DefaultModel`, `Disabled` | As in the example (`Env` not for the built-in agent). For Claude Code, `Models` defaults to its aliases `opus`, `sonnet` and `haiku`; for an ACP agent (Antigravity too), to the models it offered when a session of the server's last opened — until one has, only its own default. |
 | `Mode`, `AuthMethod` | ACP and Antigravity: a session mode the agent lists, and an authentication method it lists, both by ID. |
 
 Some ACP agents:
@@ -611,7 +640,7 @@ Command = "goose acp"
 
 ### Antigravity
 
-Google's [Antigravity CLI](https://antigravity.google/docs/cli/acp) speaks ACP as `agy acp`, and is built in: with `agy` installed and signed in, the clients offer it beside Claude Code, and one line makes it the default.
+Google's [Antigravity CLI](https://antigravity.google/docs/cli/acp) speaks ACP as `agy acp`, and is a preset fallback: with `agy` installed and signed in, the clients offer it beside the built-in agent and Claude Code, and one line makes it the default.
 
 ```toml
 [Chat]

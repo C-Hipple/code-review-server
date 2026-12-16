@@ -4494,3 +4494,9 @@ a.tl-sha:hover {
     opacity: 0.5;
     cursor: not-allowed;
 }
+
+.crs-chat-fallback-note {
+    margin-top: 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+}

@@ -88,6 +88,15 @@ type Task struct {
 	// takes the model's first turn that calls no tool as the answer, its text
 	// in Result.Answer; on the last turn the model is made to answer in text.
 	Submit *Submit
+	// Images are shown to the model with the Prompt (a screenshot, say). The
+	// conversation has to take them (ImageConversation, as a *Chat does).
+	Images []Image
+}
+
+// ImageConversation is a Conversation that can show the model images with a
+// message. *Chat is one.
+type ImageConversation interface {
+	AddUserImages(text string, images []Image)
 }
 
 // Agent runs Tasks on a model with a set of tools. The zero value of each
@@ -117,6 +126,11 @@ type Agent struct {
 	// which the server logs, is the usual place. Stdout is the plugin's
 	// answer, so never that.
 	Log io.Writer
+	// OnStep, when set, is told each step of a run as it is taken: what the
+	// model wrote each turn, each tool call as it starts and as it ends. It
+	// is called on the run's goroutine, in order, and must not block for
+	// long: a chat shows the steps as they come.
+	OnStep func(Step)
 
 	// logPrefix tells a subagent's lines (DelegateTool) from its parent's.
 	logPrefix string
@@ -128,6 +142,36 @@ const (
 	DefaultToolTimeout   = 2 * time.Minute
 	DefaultFinishReserve = 45 * time.Second
 )
+
+// StepKind says what a Step was.
+type StepKind string
+
+const (
+	// StepText is what the model wrote in a turn, beside any tool calls.
+	StepText StepKind = "text"
+	// StepToolCall is a tool call about to run.
+	StepToolCall StepKind = "tool_call"
+	// StepToolResult is how a tool call ended: what went back to the model.
+	StepToolResult StepKind = "tool_result"
+)
+
+// Step is one step of a run, as Agent.OnStep is told it.
+type Step struct {
+	Kind StepKind
+	Turn int
+	// Text is the model's text (StepText).
+	Text string
+	// CallID tells the run's tool calls apart, pairing a StepToolCall with
+	// its StepToolResult: the model's own IDs can be missing (Gemini's older
+	// models give none) or repeat.
+	CallID string
+	// Call is the tool call (StepToolCall, StepToolResult).
+	Call ToolCall
+	// Result is what went back to the model (StepToolResult), and Err why
+	// the call failed; empty when it didn't.
+	Result string
+	Err    string
+}
 
 // Result is what a Task produced.
 type Result struct {
@@ -173,21 +217,70 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 	if a.Model == nil {
 		return Result{}, errors.New("the agent has no model")
 	}
+	specs := a.ToolSpecs()
+	if task.Submit != nil {
+		specs = append(specs, task.Submit.ChatTool)
+	}
+	return a.run(ctx, a.Model.StartChat(a.System, specs), task)
+}
+
+// ToolSpecs are the agent's tools as a conversation offers them to the
+// model: what to give ResumeChat, to carry on a conversation with them.
+func (a Agent) ToolSpecs() []ChatTool {
+	specs := make([]ChatTool, 0, len(a.Tools)+1)
+	for _, tl := range a.Tools {
+		specs = append(specs, tl.ChatTool)
+	}
+	return specs
+}
+
+// Start begins a conversation for Converse: framed by the agent's System,
+// offering its Tools.
+func (a Agent) Start() (Conversation, error) {
+	if a.Model == nil {
+		return nil, errors.New("the agent has no model")
+	}
+	return a.Model.StartChat(a.System, a.ToolSpecs()), nil
+}
+
+// Converse carries on conv — one Start began, or one resumed from a
+// Transcript (Model.ResumeChat) — with the Task's prompt as the next message,
+// and runs until the model answers it, the way Run does. It is how a chat
+// works: each message the user sends is a Converse on the same conversation,
+// which keeps everything said and every tool result before it. The Task can't
+// have a Submit, which the conversation doesn't offer. A Converse that fails
+// can leave the conversation waiting on tool results: carry on from a
+// Transcript saved before it.
+func (a Agent) Converse(ctx context.Context, conv Conversation, task Task) (Result, error) {
+	if conv == nil {
+		return Result{}, errors.New("there is no conversation to carry on")
+	}
+	if task.Submit != nil {
+		return Result{}, errors.New("a conversation's tasks can't have a Submit: it offers only the agent's tools")
+	}
+	return a.run(ctx, conv, task)
+}
+
+// run does the Task on conv, which offers the agent's tools and the task's
+// Submit, if it has one.
+func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, error) {
 	maxTurns := orDefault(a.MaxTurns, DefaultMaxTurns)
 	reserve := orDefault(a.FinishReserve, DefaultFinishReserve)
 
 	byName := make(map[string]Tool, len(a.Tools))
-	specs := make([]ChatTool, 0, len(a.Tools)+1)
 	for _, tl := range a.Tools {
 		byName[tl.Name] = tl
-		specs = append(specs, tl.ChatTool)
-	}
-	if task.Submit != nil {
-		specs = append(specs, task.Submit.ChatTool)
 	}
 
-	conv := a.Model.StartChat(a.System, specs)
-	conv.AddUser(task.Prompt)
+	if len(task.Images) > 0 {
+		ic, ok := conv.(ImageConversation)
+		if !ok {
+			return Result{}, errors.New("the conversation can't show the model images")
+		}
+		ic.AddUserImages(task.Prompt, task.Images)
+	} else {
+		conv.AddUser(task.Prompt)
+	}
 
 	var res Result
 	var rejected error
@@ -206,6 +299,9 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 		// The answer is the text of the turn that ends the run, not
 		// what the model said along the way.
 		res.Answer = strings.TrimSpace(reply.Text)
+		if res.Answer != "" {
+			a.step(Step{Kind: StepText, Turn: turn, Text: res.Answer})
+		}
 
 		if len(reply.ToolCalls) == 0 {
 			if task.Submit == nil {
@@ -220,7 +316,9 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 		}
 
 		results := make([]ToolResult, 0, len(reply.ToolCalls))
-		for _, call := range reply.ToolCalls {
+		for i, call := range reply.ToolCalls {
+			callID := fmt.Sprintf("%d.%d", turn, i+1)
+			a.step(Step{Kind: StepToolCall, Turn: turn, CallID: callID, Call: call})
 			if task.Submit != nil && call.Name == task.Submit.Name {
 				record := CallRecord{Turn: turn, Name: call.Name, Args: call.Args}
 				err := task.Submit.Accept(call.Args, last)
@@ -228,19 +326,22 @@ func (a Agent) Run(ctx context.Context, task Task) (Result, error) {
 					res.Calls = append(res.Calls, record)
 					res.Submitted = call.Args
 					a.logf("turn %d: %s accepted", turn, call.Name)
+					a.step(Step{Kind: StepToolResult, Turn: turn, CallID: callID, Call: call, Result: "Accepted."})
 					return res, nil
 				}
 				record.Err = err.Error()
 				res.Calls = append(res.Calls, record)
 				rejected = err
 				a.logf("turn %d: %s rejected: %v", turn, call.Name, err)
-				results = append(results, ToolResult{Call: call, Content: fmt.Sprintf(
-					"Error: the answer was not accepted: %v\nFix it and call %s again.", err, task.Submit.Name)})
+				content := fmt.Sprintf("Error: the answer was not accepted: %v\nFix it and call %s again.", err, task.Submit.Name)
+				a.step(Step{Kind: StepToolResult, Turn: turn, CallID: callID, Call: call, Result: content, Err: record.Err})
+				results = append(results, ToolResult{Call: call, Content: content})
 				continue
 			}
 			content, record := a.runTool(ctx, byName, call, reserve)
 			record.Turn = turn
 			res.Calls = append(res.Calls, record)
+			a.step(Step{Kind: StepToolResult, Turn: turn, CallID: callID, Call: call, Result: content, Err: record.Err})
 			results = append(results, ToolResult{Call: call, Content: content})
 		}
 		if last {
@@ -389,6 +490,13 @@ func cutLine(s string, max int) string {
 	return s[:cut] + "…"
 }
 
+// step tells OnStep about a step, when it is set.
+func (a Agent) step(s Step) {
+	if a.OnStep != nil {
+		a.OnStep(s)
+	}
+}
+
 func (a Agent) logf(format string, args ...any) {
 	if a.Log == nil {
 		return
@@ -414,6 +522,9 @@ func (a Agent) DelegateTool(maxTurns int) Tool {
 	sub := a
 	sub.Tools = append([]Tool(nil), a.Tools...)
 	sub.logPrefix = a.logPrefix + "/sub"
+	// The subagent's steps are its own; the parent's are its call to
+	// delegate.
+	sub.OnStep = nil
 	if maxTurns <= 0 {
 		maxTurns = max(orDefault(a.MaxTurns, DefaultMaxTurns)/2, 2)
 	}

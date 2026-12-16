@@ -288,13 +288,19 @@ else, it asks for the PR as a URL or `owner/repo#number`. The same `r`, `R` and
 #### Review chat
 
 `t` in a review buffer (`crs-chat`) opens the [review chat](protocol.md#review-chat):
-a conversation about the PR with a coding agent the server runs on your machine:
-its config's default (`[Chat] Agent`, Claude Code unless it names another), or any
-other agent the config defines (`C-c C-a`). The chat opens in a window
-split off the bottom of the review's, which keeps the top three quarters
-(`crs-chat-window-height`), and shows the PR's most recent session, or a new
-one. The agent gets the PR's description and diff with your first message, and can
-read the repository but not change it.
+a conversation about the PR with an agent the server runs: its config's default
+(`[Chat] Agent`, else the first that can run), or any other agent the config
+defines (`C-c C-a`). The preferred one is the server's
+[built-in agent](configuration.md#the-built-in-agent-preferred), marked
+"(recommended)" when you pick an agent: besides the repository, it reads the PR's
+plugins and AI features, can run a plugin, and adds pending comments when you ask
+it to, which show in the review buffer once you sync it (`g`), for you to submit.
+Agents installed on the machine (Claude Code, Antigravity, any ACP agent) are
+marked "(fallback)", and the chat says so when a new session would use one. The
+chat opens in a window split off the bottom of the review's, which keeps the top
+three quarters (`crs-chat-window-height`), and shows the PR's most recent session,
+or a new one. The agent gets the PR's description and diff with your first
+message, and can read the repository but not change it.
 
 ![The review chat below an Emacs review](img/emacs-chat.png)
 

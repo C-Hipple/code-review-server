@@ -42,11 +42,15 @@ every thread under its line — in a buffer beside it.
 ![Emacs client review with threads drawn inline](img/emacs-review-comments.png)
 
 ### Asking an agent about the PR
-The review chat talks to a local coding agent (Claude Code, or any agent that
-speaks ACP) about the PR under review: it reads the description and diff with
-your first message, and can read the repository but not change it. The config
-names the default agent; both clients let you pick another for a session, or
-carry a session over to another agent. See
+The review chat talks to an agent about the PR under review: it reads the
+description and diff with your first message, and can read the repository but not
+change it. The preferred agent is the server's built-in one, which needs only
+`GEMINI_API_KEY` (or `OPENROUTER_API_KEY`) and also reads the PR's plugins and AI
+features, can run a plugin, and adds pending comments when you ask it to, for you
+to submit with your review. Coding agents installed on the machine (Claude Code,
+Antigravity, or any agent that speaks ACP) are fallbacks. The config names the
+default agent; both clients let you pick another for a session, or carry a
+session over to another agent. See
 [Review chat](protocol.md#review-chat) and its [`[Chat]`](configuration.md#review-chat) config.
 
 ![Review chat in the web client](img/bun-review-chat.png)

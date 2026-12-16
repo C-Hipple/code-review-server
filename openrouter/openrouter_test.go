@@ -278,3 +278,32 @@ func TestChatRejectsAnEmptyTurn(t *testing.T) {
 		t.Errorf("Chat = %v, want ErrEmptyResponse", err)
 	}
 }
+
+func TestMessagesRoundTripThroughJSON(t *testing.T) {
+	saved, err := json.Marshal([]Message{
+		SystemMessage("frame"),
+		UserMessageWithImages("look", []Image{{MIMEType: "image/png", Data: []byte{1, 2}}}),
+		ToolMessage("c1", "out"),
+	})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var back []Message
+	if err := json.Unmarshal(saved, &back); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	again, _ := json.Marshal(back)
+	if string(again) != string(saved) {
+		t.Errorf("round trip changed the messages:\n%s\n%s", saved, again)
+	}
+	if !strings.Contains(string(saved), `"url":"data:image/png;base64,AQI="`) {
+		t.Errorf("image part = %s", saved)
+	}
+	var m Message
+	if err := json.Unmarshal([]byte(`"text"`), &m); err == nil {
+		t.Error("a message that isn't an object should be refused")
+	}
+	if a, b := UserMessageWithImages("hi", nil), UserMessage("hi"); string(a.raw) != string(b.raw) {
+		t.Errorf("without images: %s, want %s", a.raw, b.raw)
+	}
+}

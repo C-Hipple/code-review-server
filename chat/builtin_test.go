@@ -1,0 +1,420 @@
+package chat
+
+import (
+	"bytes"
+	"context"
+	"crs/config"
+	"crs/database"
+	"crs/internal/pluginkit"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeLLM is the model side of the built-in agent's conversations: its
+// replies are handed out in order, whichever conversation asks, and a
+// conversation saves what was said in it.
+type fakeLLM struct {
+	mu      sync.Mutex
+	name    string
+	replies []pluginkit.ChatTurn
+	started []*fakeConv
+	resumed []*fakeConv
+}
+
+type fakeEntry struct {
+	Role   string   `json:"role"`
+	Text   string   `json:"text,omitempty"`
+	Images []string `json:"images,omitempty"`
+	Calls  []string `json:"calls,omitempty"`
+}
+
+type fakeConv struct {
+	llm     *fakeLLM
+	system  string
+	tools   []string
+	History []fakeEntry `json:"history"`
+}
+
+func (l *fakeLLM) String() string { return "Fake (" + l.name + ")" }
+
+func toolNames(tools []pluginkit.ChatTool) []string {
+	var names []string
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+func (l *fakeLLM) StartChat(system string, tools []pluginkit.ChatTool) pluginkit.Conversation {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c := &fakeConv{llm: l, system: system, tools: toolNames(tools)}
+	l.started = append(l.started, c)
+	return c
+}
+
+func (l *fakeLLM) ResumeChat(system string, tools []pluginkit.ChatTool, transcript []byte) (pluginkit.Conversation, error) {
+	var saved struct {
+		Model   string      `json:"model"`
+		History []fakeEntry `json:"history"`
+	}
+	if err := json.Unmarshal(transcript, &saved); err != nil {
+		return nil, err
+	}
+	if saved.Model != l.name {
+		return nil, fmt.Errorf("the conversation is with %s", saved.Model)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c := &fakeConv{llm: l, system: system, tools: toolNames(tools), History: saved.History}
+	l.resumed = append(l.resumed, c)
+	return c, nil
+}
+
+func (c *fakeConv) AddUser(text string) { c.AddUserImages(text, nil) }
+
+func (c *fakeConv) AddUserImages(text string, images []pluginkit.Image) {
+	e := fakeEntry{Role: "user", Text: text}
+	for _, img := range images {
+		e.Images = append(e.Images, fmt.Sprintf("%s:%d", img.MIMEType, len(img.Data)))
+	}
+	c.History = append(c.History, e)
+}
+
+func (c *fakeConv) AddToolResults(results []pluginkit.ToolResult) {
+	for _, r := range results {
+		c.History = append(c.History, fakeEntry{Role: "tool", Text: r.Call.Name + ": " + r.Content})
+	}
+}
+
+func (c *fakeConv) Next(context.Context, string) (pluginkit.ChatTurn, error) {
+	c.llm.mu.Lock()
+	defer c.llm.mu.Unlock()
+	if len(c.llm.replies) == 0 {
+		return pluginkit.ChatTurn{}, errors.New("the API is down")
+	}
+	turn := c.llm.replies[0]
+	c.llm.replies = c.llm.replies[1:]
+	e := fakeEntry{Role: "model", Text: turn.Text}
+	for _, call := range turn.ToolCalls {
+		e.Calls = append(e.Calls, call.Name)
+	}
+	c.History = append(c.History, e)
+	return turn, nil
+}
+
+func (c *fakeConv) Transcript() ([]byte, error) {
+	return json.Marshal(map[string]any{"model": c.llm.name, "history": c.History})
+}
+
+func (c *fakeConv) users() []string {
+	var texts []string
+	for _, e := range c.History {
+		if e.Role == "user" {
+			texts = append(texts, e.Text)
+		}
+	}
+	return texts
+}
+
+func llmCall(name, args string) pluginkit.ToolCall {
+	return pluginkit.ToolCall{ID: name, Name: name, Args: json.RawMessage(args)}
+}
+
+// newBuiltinHarness is a harness whose one agent is the built-in one, on
+// llm, offering a list_plugins tool of the server's.
+func newBuiltinHarness(t *testing.T, llm *fakeLLM) (*harness, *BuiltinBackend, *[]PRContext) {
+	t.Helper()
+	h := newHarness(t, "ok")
+	var toolPRs []PRContext
+	var mu sync.Mutex
+	b := &BuiltinBackend{
+		Settings: func() config.ChatBackendSettings {
+			return config.ChatBackendSettings{Protocol: config.ChatProtocolBuiltin, Provider: config.AIProviderGemini}
+		},
+		Getenv: func(key string) string { return "key-for-" + key },
+		NewModel: func(provider, model string) (BuiltinModel, error) {
+			if provider != config.AIProviderGemini || model != pluginkit.GeminiDefaultModel {
+				return nil, fmt.Errorf("asked for %s %s", provider, model)
+			}
+			return llm, nil
+		},
+		Tools: func(_ context.Context, pr PRContext) []pluginkit.Tool {
+			mu.Lock()
+			toolPRs = append(toolPRs, pr)
+			mu.Unlock()
+			return []pluginkit.Tool{{
+				ChatTool: pluginkit.ChatTool{Name: "list_plugins", Description: "List the plugins."},
+				Run: func(context.Context, json.RawMessage) (string, error) {
+					return "Security Check: success", nil
+				},
+			}}
+		},
+	}
+	h.m = NewManager(Fixed{b})
+	h.m.Store = func() Store { return h.db }
+	h.m.Dir = func() (string, error) { return h.dir, nil }
+	checkout := t.TempDir()
+	if err := os.WriteFile(filepath.Join(checkout, "greet.go"), []byte("package greet\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.m.LoadPR = func(_ context.Context, owner, repo string, number int) (PRContext, error) {
+		pr := testPR
+		pr.Owner, pr.Repo, pr.Number = owner, repo, number
+		pr.Checkout = checkout
+		return pr, nil
+	}
+	h.m.OnChange = func(s database.ChatSession, status string) {
+		if status == StatusIdle {
+			h.idle <- s.ID
+		}
+	}
+	return h, b, &toolPRs
+}
+
+func TestBuiltinInfo(t *testing.T) {
+	settings := config.ChatBackendSettings{Protocol: config.ChatProtocolBuiltin, Provider: config.AIProviderGemini}
+	env := map[string]string{}
+	b := &BuiltinBackend{
+		Settings: func() config.ChatBackendSettings { return settings },
+		Getenv:   func(key string) string { return env[key] },
+	}
+	info := b.Info()
+	if info.ID != config.ChatBackendBuiltin || info.Name != "Built-in agent" || !info.Builtin || info.Available ||
+		!strings.Contains(info.Reason, "GEMINI_API_KEY isn't set") {
+		t.Errorf("without a key: %+v", info)
+	}
+	env["GEMINI_API_KEY"] = "k"
+	info = b.Info()
+	if !info.Available || info.DefaultModel != "" || len(info.Models) != 1 || info.Models[0] != (Model{ID: "", Name: "Default (gemini-flash-latest)"}) {
+		t.Errorf("with a key: %+v", info)
+	}
+
+	settings.Models = []string{"gemini-flash-latest", " gemini-x ", "gemini-x", ""}
+	if got := b.Info().Models; !slices.Equal(got, []Model{{ID: "", Name: "Default (gemini-flash-latest)"}, {ID: "gemini-x", Name: "gemini-x"}}) {
+		t.Errorf("models = %+v", got)
+	}
+
+	settings = config.ChatBackendSettings{Protocol: config.ChatProtocolBuiltin, Provider: config.AIProviderOpenRouter, Name: "Reviewer"}
+	env["OPENROUTER_API_KEY"] = "k"
+	if info := b.Info(); info.Available || info.Name != "Reviewer" || !strings.Contains(info.Reason, "OpenRouter needs a model") {
+		t.Errorf("OpenRouter without a model: %+v", info)
+	}
+	settings.DefaultModel = "vendor/model"
+	if info := b.Info(); !info.Available || info.Models[0].Name != "Default (vendor/model)" {
+		t.Errorf("OpenRouter with a model: %+v", info)
+	}
+
+	settings.Disabled = true
+	if info := b.Info(); info.Available || !strings.Contains(info.Reason, "[Chat.Builtin] Disabled") {
+		t.Errorf("disabled: %+v", info)
+	}
+	settings = config.ChatBackendSettings{Provider: "command"}
+	if info := b.Info(); info.Available || !strings.Contains(info.Reason, `its provider "command"`) {
+		t.Errorf("an unknown provider: %+v", info)
+	}
+}
+
+func TestBuiltinAgentAnswersWithToolsAndCarriesOn(t *testing.T) {
+	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{
+		{Text: "Checking the plugins.", ToolCalls: []pluginkit.ToolCall{llmCall("list_plugins", `{}`)}},
+		{Text: "The security check passed."},
+		{Text: "Still fine."},
+	}}
+	h, _, toolPRs := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Did the checks pass?"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+
+	v := h.view(t, session.ID)
+	if got := roles(v.Messages); got != "user,assistant,tool,assistant" {
+		t.Fatalf("roles = %s: %+v", got, v.Messages)
+	}
+	if v.Messages[1].Content != "Checking the plugins." || v.Messages[3].Content != "The security check passed." {
+		t.Errorf("replies = %q, %q", v.Messages[1].Content, v.Messages[3].Content)
+	}
+	var meta map[string]string
+	json.Unmarshal([]byte(v.Messages[2].Meta), &meta)
+	if meta["tool"] != "list_plugins" || meta["status"] != ToolDone {
+		t.Errorf("tool message = %+v", v.Messages[2])
+	}
+	if v.Session.BackendSessionID == "" {
+		t.Fatal("the conversation should be recorded")
+	}
+	transcript := filepath.Join(h.dir, session.ID, TranscriptDir, v.Session.BackendSessionID+".json")
+	if _, err := os.Stat(transcript); err != nil {
+		t.Errorf("the conversation should be saved: %v", err)
+	}
+
+	first := llm.started[0]
+	if !strings.Contains(first.system, "acme/widgets#42") || !strings.Contains(first.system, "list_plugins") ||
+		!strings.Contains(first.system, "A local clone of the repository") {
+		t.Errorf("system prompt = %s", first.system)
+	}
+	for _, want := range []string{"list_pr_files", "read_pr_diff", "read_file", "search_code", "list_plugins"} {
+		if !slices.Contains(first.tools, want) {
+			t.Errorf("tools = %v, want %s among them", first.tools, want)
+		}
+	}
+	if opening := first.users()[0]; !strings.HasPrefix(opening, "We're reviewing pull request acme/widgets#42") ||
+		!strings.Contains(opening, "Did the checks pass?") || !strings.Contains(opening, "+func Greet() {}") {
+		t.Errorf("opening message = %s", opening)
+	}
+	if len(*toolPRs) != 1 || (*toolPRs)[0].Diff != testPR.Diff || (*toolPRs)[0].Number != 42 {
+		t.Errorf("the server's tools should get the PR: %+v", *toolPRs)
+	}
+
+	// The next message carries on the saved conversation.
+	if err := h.m.Send(context.Background(), session.ID, "And now?"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if len(llm.started) != 1 || len(llm.resumed) != 1 {
+		t.Fatalf("started %d, resumed %d conversations", len(llm.started), len(llm.resumed))
+	}
+	resumed := llm.resumed[0]
+	if users := resumed.users(); len(users) != 2 || users[1] != "And now?" {
+		t.Errorf("resumed conversation users = %q", users)
+	}
+	if got := roles(h.view(t, session.ID).Messages); got != "user,assistant,tool,assistant,user,assistant" {
+		t.Errorf("roles = %s", got)
+	}
+}
+
+func TestBuiltinAgentStartsOverWithoutItsConversation(t *testing.T) {
+	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{{Text: "Hello."}, {Text: "Hello again."}}}
+	h, _, _ := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if err := os.RemoveAll(filepath.Join(h.dir, session.ID, TranscriptDir)); err != nil {
+		t.Fatal(err)
+	}
+	// Another model can't carry it on either; the transcript going is the
+	// simplest way to lose it.
+	if err := h.m.Send(context.Background(), session.ID, "Still there?"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if len(llm.started) != 2 || len(llm.resumed) != 0 {
+		t.Fatalf("started %d, resumed %d conversations", len(llm.started), len(llm.resumed))
+	}
+	opening := llm.started[1].users()[0]
+	if !strings.Contains(opening, "This conversation started earlier") || !strings.Contains(opening, "**Reviewer:** Hi") ||
+		!strings.Contains(opening, "**You:** Hello.") || !strings.Contains(opening, "Still there?") {
+		t.Errorf("a new conversation should carry what was said:\n%s", opening)
+	}
+	if got := roles(h.view(t, session.ID).Messages); got != "user,assistant,user,assistant" {
+		t.Errorf("roles = %s", got)
+	}
+}
+
+func TestBuiltinAgentFailureSaysWhyAndSavesNothing(t *testing.T) {
+	llm := &fakeLLM{name: "flash"}
+	h, _, _ := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	v := h.view(t, session.ID)
+	if got := roles(v.Messages); got != "user,error" || !strings.Contains(v.Messages[1].Content, "the API is down") {
+		t.Errorf("messages = %+v", v.Messages)
+	}
+	if v.Session.BackendSessionID != "" {
+		t.Errorf("a conversation the model never took shouldn't be recorded: %q", v.Session.BackendSessionID)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(h.dir, session.ID, TranscriptDir)); len(entries) != 0 {
+		t.Errorf("nothing should be saved: %v", entries)
+	}
+}
+
+func TestBuiltinAgentSeesTheImagesAttached(t *testing.T) {
+	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{{Text: "A login form."}}}
+	h, _, _ := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{
+		Owner: "acme", Repo: "widgets", Number: 42, Message: "What is this?",
+		Images: []Image{{Name: "login.png", Data: testPNG}},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	got := llm.started[0].History[0].Images
+	if want := []string{fmt.Sprintf("image/png:%d", len(testPNG))}; !slices.Equal(got, want) {
+		t.Errorf("images = %v, want %v", got, want)
+	}
+}
+
+func TestBuiltinAgentWithoutACheckoutReadsTheDiffAlone(t *testing.T) {
+	b := &BuiltinBackend{}
+	tools, ws := b.tools(context.Background(), PRContext{Owner: "acme", Repo: "widgets", Number: 1, Diff: testPR.Diff})
+	if ws != nil || !slices.Equal(toolNames(specs(tools)), []string{"list_pr_files", "read_pr_diff"}) {
+		t.Errorf("tools = %v", toolNames(specs(tools)))
+	}
+	prompt := builtinSystemPrompt(PRContext{Owner: "acme", Repo: "widgets", Number: 1}, nil, tools)
+	if !strings.Contains(prompt, "no local checkout") || strings.Contains(prompt, "add_local_comment") {
+		t.Errorf("system prompt = %s", prompt)
+	}
+}
+
+func specs(tools []pluginkit.Tool) []pluginkit.ChatTool {
+	out := make([]pluginkit.ChatTool, len(tools))
+	for i, t := range tools {
+		out[i] = t.ChatTool
+	}
+	return out
+}
+
+func TestDescribeCall(t *testing.T) {
+	long := strings.Repeat("x", 200)
+	for args, want := range map[string]string{
+		`{"path": "server/chat.go", "start_line": 40}`:           "server/chat.go:40",
+		`{"pattern": "func Greet", "path": "greet"}`:             "func Greet in greet",
+		`{"plugin": "Security Check"}`:                           "Security Check",
+		`{"path": "greet.go", "line": 3, "body": "Why export?"}`: "greet.go:3",
+		`{}`:                       "",
+		`not json`:                 "",
+		`{"limit": 5}`:             `{"limit":5}`,
+		`{"path": "` + long + `"}`: strings.Repeat("x", 119) + "…",
+	} {
+		if got := describeCall(json.RawMessage(args)); got != want {
+			t.Errorf("describeCall(%s) = %q, want %q", args, got, want)
+		}
+	}
+}
+
+func TestSaveTranscriptReplacesTheFileWhole(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, TranscriptDir, "abc.json")
+	llm := &fakeLLM{name: "m"}
+	conv := &fakeConv{llm: llm, History: []fakeEntry{{Role: "user", Text: "one"}}}
+	if err := saveTranscript(path, conv); err != nil {
+		t.Fatalf("saveTranscript: %v", err)
+	}
+	conv.History = append(conv.History, fakeEntry{Role: "model", Text: "two"})
+	if err := saveTranscript(path, conv); err != nil {
+		t.Fatalf("saveTranscript: %v", err)
+	}
+	data, _ := os.ReadFile(path)
+	if !bytes.Contains(data, []byte(`"two"`)) {
+		t.Errorf("transcript = %s", data)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Errorf("only the transcript should be left: %v", entries)
+	}
+	if _, err := transcriptPath(dir, "../escape"); err == nil {
+		t.Error("a session ID that isn't one shouldn't name a file")
+	}
+}

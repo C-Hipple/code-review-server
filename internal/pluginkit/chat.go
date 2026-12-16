@@ -53,7 +53,9 @@ type Chat struct {
 	geminiSystem   string
 	geminiContents []json.RawMessage
 
-	// OpenRouter
+	// OpenRouter. openrouterSystem says the first message is the system
+	// one, which a transcript leaves out.
+	openrouterSystem   bool
 	openrouterMessages []openrouter.Message
 }
 
@@ -63,6 +65,7 @@ func (m *Model) NewChat(system string, tools []ChatTool) *Chat {
 	if m.provider == ProviderOpenRouter {
 		if system != "" {
 			c.openrouterMessages = append(c.openrouterMessages, openrouter.SystemMessage(system))
+			c.openrouterSystem = true
 		}
 	} else {
 		c.geminiSystem = system
@@ -70,15 +73,89 @@ func (m *Model) NewChat(system string, tools []ChatTool) *Chat {
 	return c
 }
 
+// Image is an image a message shows the model: its bytes and their type
+// ("image/png", "image/jpeg", "image/gif", "image/webp").
+type Image struct {
+	MIMEType string
+	Data     []byte
+}
+
 // AddUser appends a message from the plugin.
 func (c *Chat) AddUser(text string) {
+	c.AddUserImages(text, nil)
+}
+
+// AddUserImages appends a message from the plugin that shows the model
+// images beside its text: Gemini's inline data, OpenRouter's image content
+// parts. A model that can't see images fails the next turn with the
+// backend's error.
+func (c *Chat) AddUserImages(text string, images []Image) {
 	if c.model.provider == ProviderOpenRouter {
-		c.openrouterMessages = append(c.openrouterMessages, openrouter.UserMessage(text))
+		attached := make([]openrouter.Image, len(images))
+		for i, img := range images {
+			attached[i] = openrouter.Image{MIMEType: img.MIMEType, Data: img.Data}
+		}
+		c.openrouterMessages = append(c.openrouterMessages, openrouter.UserMessageWithImages(text, attached))
 		return
 	}
-	c.geminiContents = append(c.geminiContents, mustJSON(geminiChatContent{
-		Role: "user", Parts: []geminiChatPart{{Text: text}},
-	}))
+	content := geminiChatContent{Role: "user"}
+	if text != "" || len(images) == 0 {
+		content.Parts = append(content.Parts, geminiChatPart{Text: text})
+	}
+	for _, img := range images {
+		content.Parts = append(content.Parts, geminiChatPart{InlineData: &geminiBlob{MIMEType: img.MIMEType, Data: img.Data}})
+	}
+	c.geminiContents = append(c.geminiContents, mustJSON(content))
+}
+
+// chatTranscript is a Chat as Transcript saves it: the conversation in the
+// backend's own shape, less the system prompt and tools, which the one
+// resuming it gives again.
+type chatTranscript struct {
+	Provider   string               `json:"provider"`
+	Model      string               `json:"model"`
+	Gemini     []json.RawMessage    `json:"gemini,omitempty"`
+	OpenRouter []openrouter.Message `json:"openrouter,omitempty"`
+}
+
+// Transcript saves the conversation so far, for ResumeChat to carry on later
+// — after the process that held it has exited, say. Save it between turns,
+// once Next has answered: a conversation waiting on tool results can't be
+// carried on.
+func (c *Chat) Transcript() ([]byte, error) {
+	t := chatTranscript{Provider: c.model.provider, Model: c.model.name}
+	if c.model.provider == ProviderOpenRouter {
+		messages := c.openrouterMessages
+		if c.openrouterSystem && len(messages) > 0 {
+			messages = messages[1:]
+		}
+		t.OpenRouter = messages
+	} else {
+		t.Gemini = c.geminiContents
+	}
+	return json.Marshal(t)
+}
+
+// ResumeChat carries on a conversation Transcript saved, framed by system
+// and offering tools, which may differ from the ones it started with: a
+// conversation's tools are sent with each turn. It fails for a transcript
+// another backend or model wrote, whose conversation this model can't carry
+// on.
+func (m *Model) ResumeChat(system string, tools []ChatTool, transcript []byte) (Conversation, error) {
+	var t chatTranscript
+	if err := json.Unmarshal(transcript, &t); err != nil {
+		return nil, fmt.Errorf("the saved conversation can't be read: %v", err)
+	}
+	if t.Provider != m.provider || t.Model != m.name {
+		return nil, fmt.Errorf("the saved conversation is with %s %s, not %s", t.Provider, t.Model, m)
+	}
+	c := m.NewChat(system, tools)
+	if m.provider == ProviderOpenRouter {
+		c.openrouterMessages = append(c.openrouterMessages, t.OpenRouter...)
+	} else {
+		c.geminiContents = append(c.geminiContents, t.Gemini...)
+	}
+	return c, nil
 }
 
 // AddToolResults answers the calls of the model's last turn, one result each.
@@ -162,8 +239,15 @@ type geminiFunctionResponse struct {
 type geminiChatPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
+	InlineData       *geminiBlob             `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
+}
+
+// geminiBlob is an image a part carries inline, its bytes base64 on the wire.
+type geminiBlob struct {
+	MIMEType string `json:"mimeType"`
+	Data     []byte `json:"data"`
 }
 
 type geminiChatContent struct {

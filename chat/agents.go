@@ -32,6 +32,11 @@ var (
 		config.ChatProtocolAntigravity: func(id string, settings func() config.ChatBackendSettings) Backend {
 			return NewAntigravityBackend(id, settings)
 		},
+		// The server registers its own, whose tools reach its plugins, AI
+		// features and local comments; this one has the standard tools alone.
+		config.ChatProtocolBuiltin: func(id string, settings func() config.ChatBackendSettings) Backend {
+			return NewBuiltinBackend(id, settings, nil)
+		},
 	}
 )
 
@@ -75,9 +80,9 @@ type Fixed []Backend
 func (f Fixed) Backends() []Backend { return f }
 func (f Fixed) Default() string     { return "" }
 
-// ConfigSource is the agents the server's config defines: the built-in Claude
-// Code and Antigravity ones and each [Chat.Agents] table, [Chat] Agent the
-// default.
+// ConfigSource is the agents the server's config defines: the built-in agent
+// and the fallbacks — Claude Code, Antigravity and each [Chat.Agents] table —
+// in that order, [Chat] Agent the default when it names one.
 // An agent's Backend is made once per ID and protocol and then kept, since
 // one may hold a running agent between turns; it reads its settings from
 // config on every use.

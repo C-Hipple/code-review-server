@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crs/cmd/internal/pluginkit"
+	"crs/internal/pluginkit"
 	"flag"
 	"fmt"
 )

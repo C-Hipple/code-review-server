@@ -527,19 +527,27 @@ func (s GitHubAPISettings) Routes() map[string]string {
 
 // ChatSettings is the [Chat] table: which agents the review chat can talk to
 // (see the chat package), how each is run, and which is the default: a new
-// chat talks to the agent its client names, else to Agent. Each agent has a
-// table of its own — the built-in Claude Code one [Chat.Claude] and
-// Antigravity one [Chat.Antigravity], any other [Chat.Agents.<id>] — so a new
-// one adds a table rather than reshaping the old ones. Nothing needs setting:
-// Claude Code is offered as is when `claude` is on PATH, Antigravity when
-// `agy` is.
+// chat talks to the agent its client names, else to Agent, else to the first
+// that can run. The built-in agent [Chat.Builtin] is the preferred one: it
+// runs in the server on an LLM API (Gemini or OpenRouter) with tools that
+// reach into the server — plugins, AI features, local comments — beside the
+// PR's code. The rest are fallbacks, coding agents installed on this machine
+// that the server runs as they are: Claude Code [Chat.Claude], Antigravity
+// [Chat.Antigravity], and any other [Chat.Agents.<id>]. Each agent has a table
+// of its own, so a new one adds a table rather than reshaping the old ones.
+// Nothing needs setting: the built-in agent is offered whenever its
+// provider's API key is set, Claude Code when `claude` is on PATH,
+// Antigravity when `agy` is.
 type ChatSettings struct {
 	// Agent is the ID of the default agent, the one a new chat talks to when
 	// its client names none (and the one clients preselect):
-	// ChatBackendClaude, ChatBackendAntigravity or a key of Agents. Empty
-	// means ChatBackendClaude. Chats started with another agent carry on with
-	// it while it is still defined.
+	// ChatBackendBuiltin, ChatBackendClaude, ChatBackendAntigravity or a key of
+	// Agents. Empty means the first agent of ChatAgentIDs that can run: the
+	// built-in agent when its API key is set, else a fallback. Chats started
+	// with another agent carry on with it while it is still defined.
 	Agent string `toml:"Agent,omitempty"`
+	// Builtin is [Chat.Builtin]: the server's own agent, on an LLM API.
+	Builtin ChatBackendSettings `toml:"Builtin,omitempty"`
 	// Claude is [Chat.Claude]: the local Claude Code CLI, run headless.
 	Claude ChatBackendSettings `toml:"Claude,omitempty"`
 	// Antigravity is [Chat.Antigravity]: Google's Antigravity CLI, `agy acp`.
@@ -547,7 +555,7 @@ type ChatSettings struct {
 	// Agents are further agents, [Chat.Agents.<id>], each run over the
 	// protocol its Protocol names: any agent that speaks the Agent Client
 	// Protocol (ACP) — Gemini CLI, claude-code-acp, opencode, goose, ... — by
-	// default.
+	// default, or the built-in protocol with another provider or model.
 	Agents map[string]ChatBackendSettings `toml:"Agents,omitempty"`
 }
 
@@ -559,10 +567,16 @@ type ChatBackendSettings struct {
 	// ("Claude Code", "Antigravity"), or for a plain ACP agent its ID.
 	Name string `toml:"Name,omitempty"`
 	// Protocol is how the server talks to the agent: ChatProtocolACP (the
-	// default for [Chat.Agents]), ChatProtocolAntigravity or
-	// ChatProtocolClaudeCode. [Chat.Claude] is always ChatProtocolClaudeCode
+	// default for [Chat.Agents]), ChatProtocolBuiltin,
+	// ChatProtocolAntigravity or ChatProtocolClaudeCode. [Chat.Builtin] is
+	// always ChatProtocolBuiltin, [Chat.Claude] always ChatProtocolClaudeCode
 	// and [Chat.Antigravity] always ChatProtocolAntigravity.
 	Protocol string `toml:"Protocol,omitempty"`
+	// Provider is the LLM API a built-in-protocol agent calls:
+	// AIProviderGemini (GEMINI_API_KEY) or AIProviderOpenRouter
+	// (OPENROUTER_API_KEY, and a model). Empty takes [AI] DefaultProvider when
+	// it is one of those, else Gemini. Only the built-in protocol reads it.
+	Provider string `toml:"Provider,omitempty"`
 	// Command is the program to run, a name on PATH or a path, with any
 	// arguments (split like a shell would): for an ACP agent, the command line
 	// that starts it speaking ACP on stdio ("gemini --experimental-acp").
@@ -572,12 +586,15 @@ type ChatBackendSettings struct {
 	// Env adds environment variables to the agent's, over the server's own.
 	Env map[string]string `toml:"Env,omitempty"`
 	// Models are the models offered to pick from, as the agent takes them
-	// (Claude Code's --model, an ACP agent's model IDs); empty offers the
-	// protocol's built-in list — Claude Code's aliases, nothing for ACP. The
-	// agent's own default is always offered first.
+	// (the provider's model IDs for the built-in agent, Claude Code's
+	// --model, an ACP agent's model IDs); empty offers the protocol's own
+	// list — Claude Code's aliases, the models an ACP agent offered, none
+	// beyond the default for the built-in agent. The agent's own default is
+	// always offered first.
 	Models []string `toml:"Models,omitempty"`
 	// DefaultModel is the model picked when a chat starts without naming one;
-	// empty leaves it to the agent.
+	// empty leaves it to the agent. The built-in agent's own default is
+	// Gemini's gemini-flash-latest, or for OpenRouter [AI] DefaultModel.
 	DefaultModel string `toml:"DefaultModel,omitempty"`
 	// Mode is an ACP agent's session mode to switch each conversation to
 	// ("plan", say); empty leaves the agent's default, except for Antigravity,
@@ -594,6 +611,12 @@ type ChatBackendSettings struct {
 // settings that name them, because config cannot import the chat package
 // (chat reads config); the chat package registers a driver for each.
 const (
+	// ChatProtocolBuiltin runs the server's own agent: a tool loop on an LLM
+	// API (Provider), in the server, with tools that read the PR's code and
+	// reach into the server — its plugins, AI features and local comments.
+	// It is the preferred protocol; the others run an agent installed on
+	// this machine, as fallbacks.
+	ChatProtocolBuiltin = "builtin"
 	// ChatProtocolClaudeCode runs the Claude Code CLI headless, one `claude
 	// -p` per turn.
 	ChatProtocolClaudeCode = "claude-code"
@@ -606,20 +629,22 @@ const (
 )
 
 // ChatProtocols are the protocols a [Chat.Agents] table may name.
-var ChatProtocols = []string{ChatProtocolACP, ChatProtocolAntigravity, ChatProtocolClaudeCode}
+var ChatProtocols = []string{ChatProtocolACP, ChatProtocolAntigravity, ChatProtocolBuiltin, ChatProtocolClaudeCode}
 
-// chatBuiltins are the agents the config defines without a [Chat.Agents]
-// table, in the order they are listed, each with the protocol it always
-// speaks.
-var chatBuiltins = []struct{ id, protocol, table string }{
+// chatPresets are the agents the config defines without a [Chat.Agents]
+// table, in the order they are listed — the built-in agent first, then the
+// fallbacks — each with the protocol it always speaks.
+var chatPresets = []struct{ id, protocol, table string }{
+	{ChatBackendBuiltin, ChatProtocolBuiltin, "[Chat.Builtin]"},
 	{ChatBackendClaude, ChatProtocolClaudeCode, "[Chat.Claude]"},
 	{ChatBackendAntigravity, ChatProtocolAntigravity, "[Chat.Antigravity]"},
 }
 
-// IsBuiltinChatAgent reports whether id is one of the agents the config
-// defines without a [Chat.Agents] table.
-func IsBuiltinChatAgent(id string) bool {
-	for _, b := range chatBuiltins {
+// IsPresetChatAgent reports whether id is one of the agents the config
+// defines without a [Chat.Agents] table: the built-in agent, Claude Code or
+// Antigravity.
+func IsPresetChatAgent(id string) bool {
+	for _, b := range chatPresets {
 		if b.id == id {
 			return true
 		}
@@ -627,50 +652,77 @@ func IsBuiltinChatAgent(id string) bool {
 	return false
 }
 
-// ChatBackend returns the settings of the chat agent id: [Chat.Claude] or
-// [Chat.Antigravity] for the built-in agents, else its [Chat.Agents] table,
-// with Protocol filled in. An unknown id gets the zero settings.
+// ChatBackend returns the settings of the chat agent id: [Chat.Builtin],
+// [Chat.Claude] or [Chat.Antigravity] for the preset agents, else its
+// [Chat.Agents] table, with Protocol filled in. An agent on the built-in
+// protocol also has its Provider filled in (ChatProvider), and for
+// OpenRouter its DefaultModel, from [AI] DefaultModel when it sets none. An
+// unknown id gets the zero settings.
 func (c Config) ChatBackend(id string) ChatBackendSettings {
+	var s ChatBackendSettings
 	switch id {
+	case ChatBackendBuiltin:
+		s = c.Chat.Builtin
+		s.Protocol = ChatProtocolBuiltin
 	case ChatBackendClaude:
-		s := c.Chat.Claude
+		s = c.Chat.Claude
 		s.Protocol = ChatProtocolClaudeCode
-		return s
 	case ChatBackendAntigravity:
-		s := c.Chat.Antigravity
+		s = c.Chat.Antigravity
 		s.Protocol = ChatProtocolAntigravity
-		return s
+	default:
+		agent, ok := c.Chat.Agents[id]
+		if !ok {
+			return ChatBackendSettings{}
+		}
+		s = agent
+		s.Protocol = strings.TrimSpace(s.Protocol)
+		if s.Protocol == "" {
+			s.Protocol = ChatProtocolACP
+		}
 	}
-	s, ok := c.Chat.Agents[id]
-	if !ok {
-		return ChatBackendSettings{}
+	if s.Protocol == ChatProtocolBuiltin {
+		s.Provider = c.ChatProvider(s)
+		if s.Provider == AIProviderOpenRouter && strings.TrimSpace(s.DefaultModel) == "" && len(s.Models) == 0 {
+			s.DefaultModel = strings.TrimSpace(c.AI.DefaultModel)
+		}
 	}
-	if strings.TrimSpace(s.Protocol) == "" {
-		s.Protocol = ChatProtocolACP
-	}
-	s.Protocol = strings.TrimSpace(s.Protocol)
 	return s
 }
 
-// ChatAgent is the ID of the default chat agent, the one new chats talk to
-// when their client names none: [Chat] Agent, else ChatBackendClaude.
-func (c Config) ChatAgent() string {
-	if id := strings.TrimSpace(c.Chat.Agent); id != "" {
-		return id
+// ChatProvider is the LLM API an agent on the built-in protocol calls: its
+// Provider, else [AI] DefaultProvider when that is Gemini or OpenRouter, else
+// Gemini. As with AIProviderFor, no API key plays a part in the choice.
+func (c Config) ChatProvider(s ChatBackendSettings) string {
+	if p := strings.TrimSpace(s.Provider); p != "" {
+		return p
 	}
-	return ChatBackendClaude
+	switch p := strings.TrimSpace(c.AI.DefaultProvider); p {
+	case AIProviderGemini, AIProviderOpenRouter:
+		return p
+	}
+	return AIProviderGemini
 }
 
-// ChatAgentIDs are the IDs of every chat agent the config defines: the
-// built-in Claude Code and Antigravity ones, then the [Chat.Agents] tables by
-// ID. A [Chat.Agents] table with a built-in agent's ID is passed over.
+// ChatAgent is the ID of the default chat agent as the config names it
+// ([Chat] Agent): the one new chats talk to when their client names none.
+// Empty when it names none, and new chats then talk to the first agent of
+// ChatAgentIDs that can run — the built-in agent, else a fallback.
+func (c Config) ChatAgent() string {
+	return strings.TrimSpace(c.Chat.Agent)
+}
+
+// ChatAgentIDs are the IDs of every chat agent the config defines, in the
+// order to offer them: the built-in agent, then the fallbacks — Claude Code,
+// Antigravity, and the [Chat.Agents] tables by ID. A [Chat.Agents] table with
+// a preset agent's ID is passed over.
 func (c Config) ChatAgentIDs() []string {
 	var ids []string
-	for _, b := range chatBuiltins {
+	for _, b := range chatPresets {
 		ids = append(ids, b.id)
 	}
 	for _, id := range slices.Sorted(maps.Keys(c.Chat.Agents)) {
-		if !IsBuiltinChatAgent(id) {
+		if !IsPresetChatAgent(id) {
 			ids = append(ids, id)
 		}
 	}
@@ -678,9 +730,10 @@ func (c Config) ChatAgentIDs() []string {
 }
 
 // ChatTable names the table that configures the chat agent id, for messages:
-// "[Chat.Claude]", "[Chat.Antigravity]" or "[Chat.Agents.<id>]".
+// "[Chat.Builtin]", "[Chat.Claude]", "[Chat.Antigravity]" or
+// "[Chat.Agents.<id>]".
 func ChatTable(id string) string {
-	for _, b := range chatBuiltins {
+	for _, b := range chatPresets {
 		if b.id == id {
 			return b.table
 		}
@@ -704,14 +757,17 @@ func tomlKey(key string) string {
 	return strconv.Quote(key)
 }
 
-// The IDs of the built-in chat agents. They live here, beside the settings
-// that name them, because config cannot import the chat package (chat reads
-// config).
+// The IDs of the preset chat agents, the ones the config defines without a
+// [Chat.Agents] table. They live here, beside the settings that name them,
+// because config cannot import the chat package (chat reads config).
 const (
-	// ChatBackendClaude is the built-in Claude Code agent, [Chat.Claude].
+	// ChatBackendBuiltin is the built-in agent, [Chat.Builtin]: the
+	// preferred one.
+	ChatBackendBuiltin = "builtin"
+	// ChatBackendClaude is the Claude Code agent, [Chat.Claude], a fallback.
 	ChatBackendClaude = "claude"
-	// ChatBackendAntigravity is the built-in Antigravity agent,
-	// [Chat.Antigravity].
+	// ChatBackendAntigravity is the Antigravity agent, [Chat.Antigravity], a
+	// fallback.
 	ChatBackendAntigravity = "antigravity"
 )
 
@@ -933,7 +989,8 @@ type Config struct {
 	// them; empty, it leaves polling as it was.
 	Webhooks WebhookSettings
 	// Chat picks the agent the review chat talks to and configures how each
-	// agent is run; empty, the chat talks to Claude Code when it is installed.
+	// agent is run; empty, the chat talks to the built-in agent when its API
+	// key is set, else to a fallback that is installed (Claude Code first).
 	Chat ChatSettings
 	// DefaultForge is the ID of the forge workflows that name none talk to,
 	// and Forges configures each forge by ID (see forges.go). Both empty, every

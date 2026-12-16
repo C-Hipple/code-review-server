@@ -120,15 +120,26 @@ SectionTitle = "Needs My Team's Review"
 # DeliveryIDAttribute = "delivery_id"   # the attribute holding the delivery's ID
 
 # The review chat (docs/configuration.md#review-chat): a reviewer can chat with
-# the local Claude Code CLI about the PR they're reviewing. Nothing needs
-# setting: it is offered whenever `claude` is on the server's PATH.
+# an agent about the PR they're reviewing. The preferred one is the server's
+# built-in agent, which also reads the PR's plugins and AI features and adds
+# pending comments. Nothing needs setting: it is offered whenever
+# GEMINI_API_KEY (or OPENROUTER_API_KEY, with Provider = "openrouter") is set.
+# [Chat.Builtin]
+# Provider = "gemini"                   # or "openrouter"; default: [AI] DefaultProvider's, else gemini
+# DefaultModel = "gemini-flash-latest"  # OpenRouter needs one
+# Models = ["gemini-2.5-pro"]           # more to offer beside the default
+#
+# Fallbacks, installed on this machine: the Claude Code CLI, offered whenever
+# `claude` is on the server's PATH,
 # [Chat.Claude]
 # Command = "/opt/homebrew/bin/claude"  # when claude isn't on the server's PATH
 # Models = ["opus", "sonnet"]           # the models to offer; default opus, sonnet, haiku
 # DefaultModel = "sonnet"               # preselected; default: Claude's own default
 # Disabled = true                       # don't offer it at all
 #
-# Or Google's Antigravity CLI, signed in once by running `agy` in a terminal:
+# or Google's Antigravity CLI, signed in once by running `agy` in a terminal.
+# Without [Chat] Agent, new chats talk to the first that can run, the
+# built-in agent first:
 # [Chat]
 # Agent = "antigravity"
 # [Chat.Antigravity]

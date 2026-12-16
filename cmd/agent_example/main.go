@@ -14,8 +14,8 @@ package main
 
 import (
 	"context"
-	"crs/cmd/internal/pluginkit"
 	"crs/decisions"
+	"crs/internal/pluginkit"
 	"encoding/json"
 	"errors"
 	"flag"

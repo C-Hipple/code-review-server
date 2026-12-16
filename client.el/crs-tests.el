@@ -3256,6 +3256,53 @@ known to begin with, and the chat buffers are killed after."
         (should-error (crs-chat-select-agent) :type 'user-error))
       (should (equal crs--chat-backend "claude")))))
 
+(defconst crs-test--chat-agents-with-builtin
+  (vconcat [((id . "builtin") (name . "Built-in agent") (available . t) (builtin . t)
+             (models . [((id . "") (name . "Default (gemini-flash-latest)"))]) (default_model . ""))]
+           crs-test--chat-agents)
+  "ListChatBackends' backends with the server's built-in agent first.")
+
+(ert-deftest crs-test-chat-recommends-the-builtin-agent ()
+  "The built-in agent is offered as the recommended one, the others as fallbacks."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends" . ((backends . ,crs-test--chat-agents-with-builtin)
+                                          (agent . "builtin")))
+        ("RPCHandler.ListChats" . ((chats . []))))
+    (with-current-buffer (crs-chat "acme" "widgets" 42)
+      (should (string-match-p "\\`Ask Built-in agent about acme/widgets #42\\." (crs-test--chat-text)))
+      (should (string-match-p "add pending comments for you to submit" (crs-test--chat-text)))
+      (should-not (string-match-p "is a fallback" (crs-test--chat-text)))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt collection &rest _)
+                   (should (equal (mapcar #'car collection)
+                                  '("Built-in agent (recommended) (default)"
+                                    "Claude Code (fallback)" "Gemini CLI (fallback)")))
+                   "Claude Code (fallback)")))
+        (crs-chat-select-agent))
+      (should (equal crs--chat-backend "claude"))
+      (should (string-match-p "Claude Code is a fallback: the built-in agent is recommended\\."
+                              (crs-test--chat-text))))))
+
+(ert-deftest crs-test-chat-fallback-note ()
+  "A fallback agent says the built-in one is recommended, and why it can't run."
+  (let ((crs-chat-backends crs-test--chat-agents-with-builtin)
+        (claude (aref crs-test--chat-agents-with-builtin 1)))
+    (should (string-prefix-p "Claude Code is a fallback: the built-in agent is recommended."
+                             (crs--chat-fallback-note claude)))
+    (should-not (crs--chat-fallback-note (aref crs-chat-backends 0)))
+    (should-not (crs--chat-fallback-note nil))
+    (setq crs-chat-backends
+          (vconcat [((id . "builtin") (name . "Built-in agent") (available . :json-false) (builtin . t)
+                     (reason . "GEMINI_API_KEY isn't set in the server's environment.")
+                     (models . []) (default_model . ""))]
+                   crs-test--chat-agents))
+    (should (equal (crs--chat-fallback-note claude)
+                   (concat "Claude Code is a fallback: the built-in agent, which is recommended, "
+                           "isn't available: GEMINI_API_KEY isn't set in the server's environment.")))
+    ;; A server without the built-in agent has no fallbacks.
+    (setq crs-chat-backends crs-test--chat-agents)
+    (should-not (crs--chat-fallback-note claude))))
+
 (ert-deftest crs-test-chat-select-agent-forks-a-started-session ()
   "Picking another agent in a started session forks it to that agent, when asked to."
   (crs-test--with-chat

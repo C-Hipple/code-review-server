@@ -1,9 +1,10 @@
-import type {
-    Comment,
-    CommitInfo,
-    PRMetadata,
-    Reaction,
-    ReviewData,
+import {
+    type Comment,
+    type CommitInfo,
+    type PRMetadata,
+    type Reaction,
+    type ReviewData,
+    stripHtmlComments,
 } from './components/review/types';
 import { groupIntoThreads, summarizeThread, type ThreadSummary } from './discussion_utils';
 
@@ -15,17 +16,8 @@ import { groupIntoThreads, summarizeThread, type ThreadSummary } from './discuss
 // draws it.
 //
 // Nothing that was said on the PR is left out. Reviews with no text (a bare
-// approval), and reviews that only replied to someone else's thread, used to be
-// dropped as noise; they are what a reviewer reads a timeline for.
-
-/** A reply made in one review to a thread another review opened. */
-export interface TimelineReply {
-    comment: Comment;
-    /** The comment it answered, when that is still on the PR. */
-    parent?: Comment;
-    /** The whole thread it belongs to, for its file and state. */
-    thread: ThreadSummary;
-}
+// approval) are kept, while reply-only COMMENTED reviews are omitted since
+// their replies already appear under the thread's opening review.
 
 interface EventBase {
     /** Unique across the timeline, for React. */
@@ -62,8 +54,6 @@ export interface ReviewEvent extends EventBase {
     reactions?: Reaction[];
     /** Threads this review opened, oldest first, with all their replies. */
     threads: ThreadSummary[];
-    /** Replies this review made in threads opened elsewhere. */
-    replies: TimelineReply[];
 }
 
 export interface MergedEvent extends EventBase {
@@ -109,10 +99,10 @@ export interface TimelineInput {
  * Every event on the PR, oldest first, its opening always leading.
  *
  * Conversation comments (no file, no review) stand alone. Review comments are
- * grouped into threads, each shown with the review that opened it; a reply
- * submitted with a later review is also shown with that review, at its time,
- * so a back-and-forth reads in order. Unsubmitted local comments are left
- * out: they aren't on the PR yet.
+ * grouped into threads, each shown with the review that opened it, including
+ * all replies. Reply-only COMMENTED reviews (no body and no threads opened)
+ * are omitted so replies are not duplicated in the timeline. Unsubmitted local
+ * comments are left out: they aren't on the PR yet.
  */
 export function buildPRTimeline({
     metadata,
@@ -139,7 +129,6 @@ export function buildPRTimeline({
                 body: '',
                 htmlUrl: '',
                 threads: [],
-                replies: [],
             };
             reviewEvents.set(id, e);
         }
@@ -156,7 +145,6 @@ export function buildPRTimeline({
             htmlUrl: r.html_url || '',
             reactions: r.reactions,
             threads: [],
-            replies: [],
         });
     }
 
@@ -191,18 +179,18 @@ export function buildPRTimeline({
         const opener = reviewEvent(rootReview || -parseInt(root.id, 10), root.author);
         opener.threads.push(t);
         noteDate(opener, root);
-
-        const byId = new Map(t.comments.map(c => [parseInt(c.id, 10), c]));
-        for (const c of t.comments.slice(1)) {
-            const rid = c.review_id || 0;
-            if (rid === 0 || rid === rootReview) continue;
-            const e = reviewEvent(rid, c.author);
-            e.replies.push({ comment: c, parent: byId.get(c.in_reply_to), thread: t });
-            noteDate(e, c);
-        }
     }
 
     for (const e of reviewEvents.values()) {
+        // GitHub wraps standalone thread replies in a bodyless COMMENTED review;
+        // those replies already live with the thread head, so drop the shell.
+        if (
+            e.state === 'COMMENTED' &&
+            !stripHtmlComments(e.body).trim() &&
+            e.threads.length === 0
+        ) {
+            continue;
+        }
         if (!e.timestamp) e.timestamp = earliest((datedBy.get(e) || []).map(c => c.created_at));
         events.push(e);
     }

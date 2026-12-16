@@ -124,9 +124,9 @@ describe('buildPRTimeline', () => {
         expect(events[0]).toMatchObject({ kind: 'review', state: 'APPROVED', author: 'bob' });
     });
 
-    // Replying to a thread on GitHub makes a review of its own holding just
-    // the reply; it used to vanish from the timeline.
-    test('shows a reply with the later review that made it, and in its thread', () => {
+    // Replying to a thread on GitHub makes a bodyless COMMENTED review of its
+    // own; keep the reply under its thread head without a duplicate entry.
+    test('keeps a reply under its thread head and omits its reply-only review', () => {
         const events = buildPRTimeline({
             metadata: null,
             reviews: [
@@ -145,30 +145,43 @@ describe('buildPRTimeline', () => {
                 }),
             ],
         });
+        expect(events.map(e => e.key)).toEqual(['review-1']);
+        const [opener] = events as ReviewEvent[];
+        expect(opener.threads[0].comments.map(c => c.id)).toEqual(['10', '11']);
+    });
+
+    test('keeps a substantive review that also replied to an earlier thread', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [
+                review({ id: 1, user: 'bob', submitted_at: '2026-01-02T00:00:00Z' }),
+                review({
+                    id: 2,
+                    user: 'alice',
+                    body: 'Addressed feedback',
+                    submitted_at: '2026-01-03T00:00:00Z',
+                }),
+            ],
+            comments: [
+                comment({ id: '10', author: 'bob', review_id: 1, body: 'why?' }),
+                comment({
+                    id: '11',
+                    author: 'alice',
+                    review_id: 2,
+                    in_reply_to: 10,
+                    body: 'because',
+                    created_at: '2026-01-03T00:00:00Z',
+                }),
+            ],
+        });
         expect(events.map(e => e.key)).toEqual(['review-1', 'review-2']);
         const [opener, replier] = events as ReviewEvent[];
         expect(opener.threads[0].comments.map(c => c.id)).toEqual(['10', '11']);
         expect(replier.threads).toEqual([]);
-        expect(replier.replies).toHaveLength(1);
-        expect(replier.replies[0].comment.body).toBe('because');
-        expect(replier.replies[0].parent?.id).toBe('10');
-        expect(replier.replies[0].thread.rootId).toBe('10');
+        expect(replier.body).toBe('Addressed feedback');
     });
 
-    test('a reply in the review that opened its thread stays only in the thread', () => {
-        const events = buildPRTimeline({
-            metadata: null,
-            reviews: [review({ id: 1 })],
-            comments: [
-                comment({ id: '10', review_id: 1 }),
-                comment({ id: '11', review_id: 1, in_reply_to: 10 }),
-            ],
-        });
-        expect(events).toHaveLength(1);
-        expect((events[0] as ReviewEvent).replies).toEqual([]);
-    });
-
-    test('gives a reply whose review never came back a slot of its own', () => {
+    test('does not create a timeline entry for a reply whose review never came back', () => {
         const events = buildPRTimeline({
             metadata: null,
             reviews: [review({ id: 1 })],
@@ -183,8 +196,17 @@ describe('buildPRTimeline', () => {
                 }),
             ],
         });
-        expect(events.map(e => e.key)).toEqual(['review-1', 'review-99']);
-        expect(events[1]).toMatchObject({ author: 'dana', timestamp: '2026-01-05T00:00:00Z' });
+        expect(events.map(e => e.key)).toEqual(['review-1']);
+        expect((events[0] as ReviewEvent).threads[0].comments.map(c => c.id)).toEqual(['10', '11']);
+    });
+
+    test('omits a COMMENTED review with only HTML comments and no threads', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [review({ id: 1, body: '<!-- hidden -->' })],
+            comments: [],
+        });
+        expect(events).toEqual([]);
     });
 
     test('shows every conversation comment on its own', () => {

@@ -4287,16 +4287,6 @@ a.tl-sha:hover {
     user-select: none;
 }
 
-.tl-reply-to {
-    padding: 6px 12px;
-    border-top: 1px solid var(--border);
-    color: var(--text-secondary);
-    font-size: 12px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 .tl-thread-comments {
     display: flex;
     flex-direction: column;

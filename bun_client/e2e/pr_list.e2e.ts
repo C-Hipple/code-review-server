@@ -11,12 +11,18 @@ test.describe('PR list', () => {
         // default "Open" bucket: two open PRs in two sections.
         const nav = page.getByRole('navigation', { name: 'Filter by state' });
         await expect(nav.getByRole('button', { name: /Open\s*2/ })).toHaveAttribute(
-            'aria-current',
+            'aria-pressed',
             'true'
         );
-        await expect(nav.getByRole('button', { name: /Draft\s*1/ })).toBeVisible();
+        await expect(nav.getByRole('button', { name: /Draft\s*1/ })).toHaveAttribute(
+            'aria-pressed',
+            'false'
+        );
         await expect(nav.getByRole('button', { name: /Merged\s*1/ })).toBeVisible();
-        await expect(nav.getByRole('button', { name: /Everything\s*4/ })).toBeVisible();
+        await expect(nav.getByRole('button', { name: /Everything\s*4/ })).toHaveAttribute(
+            'aria-pressed',
+            'false'
+        );
 
         await expect(page.getByRole('button', { name: /Needs Review\s*1/ })).toBeVisible();
         await expect(page.getByRole('button', { name: /My PRs\s*1/ })).toBeVisible();
@@ -31,27 +37,55 @@ test.describe('PR list', () => {
             .toBeGreaterThanOrEqual(4);
     });
 
-    test('filters by lifecycle state', async ({ page }) => {
+    test('filters by one or multiple lifecycle states', async ({ page }) => {
         await page.goto('/');
         const nav = page.getByRole('navigation', { name: 'Filter by state' });
+        const openBtn = nav.getByRole('button', { name: /Open/ });
+        const draftBtn = nav.getByRole('button', { name: /Draft/ });
+        const mergedBtn = nav.getByRole('button', { name: /Merged/ });
+        const everythingBtn = nav.getByRole('button', { name: /Everything/ });
 
-        await nav.getByRole('button', { name: /Draft/ }).click();
+        // Clicking Draft adds it alongside Open so both open and draft PRs show.
+        await draftBtn.click();
+        await expect(openBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(draftBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(everythingBtn).toHaveAttribute('aria-pressed', 'false');
+        await expect(page.getByText('3 of 4')).toBeVisible();
+        await expect(page.getByText('Add greeting helper')).toBeVisible();
+        await expect(page.getByText('Refactor build scripts')).toBeVisible();
+        await expect(page.getByText('Bump dependencies')).toHaveCount(0);
+
+        // Multi-state selection survives a reload.
+        await page.reload();
+        await expect(openBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(draftBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.getByText('3 of 4')).toBeVisible();
+
+        // Toggling Open off leaves only Draft selected.
+        await openBtn.click();
+        await expect(openBtn).toHaveAttribute('aria-pressed', 'false');
+        await expect(draftBtn).toHaveAttribute('aria-pressed', 'true');
         await expect(page.getByText('Refactor build scripts')).toBeVisible();
         await expect(page.getByText('Add greeting helper')).toHaveCount(0);
 
-        await nav.getByRole('button', { name: /Merged/ }).click();
+        // Deselecting the last state falls back to Everything.
+        await draftBtn.click();
+        await expect(everythingBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.getByText('4 of 4')).toBeVisible();
+
+        // Clicking Merged from Everything narrows to just Merged.
+        await mergedBtn.click();
+        await expect(mergedBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(everythingBtn).toHaveAttribute('aria-pressed', 'false');
         await expect(page.getByText('Bump dependencies')).toBeVisible();
         await expect(page.getByRole('button', { name: /Recently Merged/ })).toBeVisible();
 
-        await nav.getByRole('button', { name: /Everything/ }).click();
+        await everythingBtn.click();
         await expect(page.getByText('4 of 4')).toBeVisible();
 
-        // The choice survives a reload.
+        // Everything survives a reload too.
         await page.reload();
-        await expect(nav.getByRole('button', { name: /Everything/ })).toHaveAttribute(
-            'aria-current',
-            'true'
-        );
+        await expect(everythingBtn).toHaveAttribute('aria-pressed', 'true');
     });
 
     test('narrows by text, repo and author', async ({ page }) => {

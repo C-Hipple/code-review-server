@@ -6,15 +6,20 @@ import {
     countByState,
     facetsByOpenCount,
     formatRelativeTime,
+    formatStateFilterLabel,
     groupBySection,
     itemMatchesQuery,
     itemMatchesReviewEase,
+    itemMatchesStates,
     parseGitHubPRUrl,
+    parseStateFilter,
     parseTags,
     prState,
     reviewEaseFacets,
     reviewEaseLevel,
     repoUrls,
+    serializeStateFilter,
+    toggleStateFilter,
     uniqueValues,
 } from './pr_list_utils';
 import type { ReviewItem } from './pr_list_utils';
@@ -119,6 +124,75 @@ describe('countByState', () => {
 
     test('is all zeroes for no items', () => {
         expect(countByState([])).toEqual({ open: 0, draft: 0, merged: 0, closed: 0 });
+    });
+});
+
+describe('state filter helpers', () => {
+    const labels = { open: 'Open', draft: 'Draft', merged: 'Merged', closed: 'Closed' };
+
+    test('parseStateFilter defaults to open and accepts legacy and multi-state values', () => {
+        expect(parseStateFilter(null)).toEqual(new Set(['open']));
+        expect(parseStateFilter('all')).toEqual(new Set());
+        expect(parseStateFilter('draft')).toEqual(new Set(['draft']));
+        expect(parseStateFilter('open,draft')).toEqual(new Set(['open', 'draft']));
+        expect(parseStateFilter(' draft , closed ')).toEqual(new Set(['draft', 'closed']));
+        expect(parseStateFilter('open,draft,merged,closed')).toEqual(new Set());
+        expect(parseStateFilter('bogus')).toEqual(new Set(['open']));
+        expect(parseStateFilter('')).toEqual(new Set(['open']));
+        expect(parseStateFilter('open,bogus')).toEqual(new Set(['open']));
+    });
+
+    test('serializeStateFilter uses canonical order and "all" for empty or full sets', () => {
+        expect(serializeStateFilter(new Set())).toBe('all');
+        expect(serializeStateFilter(new Set(['open']))).toBe('open');
+        expect(serializeStateFilter(new Set(['draft', 'open']))).toBe('open,draft');
+        expect(serializeStateFilter(new Set(['open', 'draft', 'merged', 'closed']))).toBe('all');
+    });
+
+    test('toggleStateFilter adds, removes, and collapses empty or full sets to Everything', () => {
+        const openAndDraft = toggleStateFilter(new Set(['open']), 'draft');
+        expect(openAndDraft).toEqual(new Set(['open', 'draft']));
+
+        const draftOnly = toggleStateFilter(openAndDraft, 'open');
+        expect(draftOnly).toEqual(new Set(['draft']));
+
+        // Deselecting the last state falls back to Everything (empty set).
+        expect(toggleStateFilter(draftOnly, 'draft')).toEqual(new Set());
+
+        // Selecting from Everything narrows to just that state.
+        expect(toggleStateFilter(new Set(), 'merged')).toEqual(new Set(['merged']));
+
+        // Selecting all four states collapses to Everything.
+        expect(toggleStateFilter(new Set(['open', 'draft', 'merged']), 'closed')).toEqual(
+            new Set()
+        );
+    });
+
+    test('itemMatchesStates matches everything when empty and any selected state otherwise', () => {
+        const open = item({ status: 'TODO' });
+        const draft = item({ status: 'WAITING' });
+        const merged = item({ status: 'DONE', tags: 'repo,merged' });
+
+        expect(itemMatchesStates(open, new Set())).toBe(true);
+        expect(itemMatchesStates(draft, new Set())).toBe(true);
+        expect(itemMatchesStates(merged, new Set())).toBe(true);
+
+        const openOrDraft = new Set<'open' | 'draft' | 'merged' | 'closed'>(['open', 'draft']);
+        expect(itemMatchesStates(open, openOrDraft)).toBe(true);
+        expect(itemMatchesStates(draft, openOrDraft)).toBe(true);
+        expect(itemMatchesStates(merged, openOrDraft)).toBe(false);
+    });
+
+    test('formatStateFilterLabel formats zero, one, two, and three selected states', () => {
+        expect(formatStateFilterLabel(new Set(), labels)).toBe('');
+        expect(formatStateFilterLabel(new Set(['open']), labels)).toBe('Open');
+        expect(formatStateFilterLabel(new Set(['draft', 'open']), labels)).toBe('Open or Draft');
+        expect(formatStateFilterLabel(new Set(['closed', 'open', 'draft']), labels)).toBe(
+            'Open, Draft, or Closed'
+        );
+        expect(formatStateFilterLabel(new Set(['open', 'draft', 'merged', 'closed']), labels)).toBe(
+            ''
+        );
     });
 });
 

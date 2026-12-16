@@ -27,14 +27,19 @@ import {
     facetsByOpenCount,
     formatAbsoluteTime,
     formatRelativeTime,
+    formatStateFilterLabel,
     groupBySection,
     itemMatchesQuery,
     itemMatchesReviewEase,
+    itemMatchesStates,
     parseGitHubPRUrl,
+    parseStateFilter,
     prState,
     reviewEaseFacets,
     reviewEaseLevel,
     repoUrls,
+    serializeStateFilter,
+    toggleStateFilter,
     uniqueValues,
 } from '../pr_list_utils';
 import type { Facet, PRState, ReviewItem } from '../pr_list_utils';
@@ -329,11 +334,11 @@ export default function PRList({
     const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
 
     // The list opens on the PRs that still need a review; the choice sticks so
-    // someone who lives in "Everything" isn't reset on every visit.
-    const [stateFilter, setStateFilter] = useState<StateFilter>(() => {
-        const saved = localStorage.getItem(STATE_FILTER_KEY) as StateFilter | null;
-        return saved && saved in STATE_LABELS ? saved : 'open';
-    });
+    // someone who lives in "Everything" or "Open + Draft" isn't reset on every
+    // visit. An empty set means "Everything" (no lifecycle filter).
+    const [stateFilters, setStateFilters] = useState<Set<PRState>>(() =>
+        parseStateFilter(localStorage.getItem(STATE_FILTER_KEY))
+    );
 
     // Manual "go to PR" form
     const [owner, setOwner] = useState('C-Hipple');
@@ -341,8 +346,8 @@ export default function PRList({
     const [prNumber, setPrNumber] = useState('');
 
     useEffect(() => {
-        localStorage.setItem(STATE_FILTER_KEY, stateFilter);
-    }, [stateFilter]);
+        localStorage.setItem(STATE_FILTER_KEY, serializeStateFilter(stateFilters));
+    }, [stateFilters]);
 
     useEffect(() => {
         loadList();
@@ -517,11 +522,8 @@ export default function PRList({
     const counts = useMemo(() => countByState(narrowed), [narrowed]);
 
     const visible = useMemo(
-        () =>
-            stateFilter === 'all'
-                ? narrowed
-                : narrowed.filter(item => prState(item) === stateFilter),
-        [narrowed, stateFilter]
+        () => narrowed.filter(item => itemMatchesStates(item, stateFilters)),
+        [narrowed, stateFilters]
     );
 
     const sections = useMemo(() => groupBySection(visible), [visible]);
@@ -573,19 +575,26 @@ export default function PRList({
         }
     };
 
-    const navItem = (filter: StateFilter, count: number) => (
-        <button
-            key={filter}
-            type="button"
-            className="crs-nav-item"
-            aria-current={stateFilter === filter}
-            onClick={() => setStateFilter(filter)}
-        >
-            {STATE_ICONS[filter]}
-            <span>{STATE_LABELS[filter]}</span>
-            <span className="crs-nav-count">{count}</span>
-        </button>
-    );
+    const navItem = (filter: StateFilter, count: number) => {
+        const active = filter === 'all' ? stateFilters.size === 0 : stateFilters.has(filter);
+        return (
+            <button
+                key={filter}
+                type="button"
+                className="crs-nav-item"
+                aria-pressed={active}
+                onClick={() =>
+                    setStateFilters(prev =>
+                        filter === 'all' ? new Set() : toggleStateFilter(prev, filter)
+                    )
+                }
+            >
+                {STATE_ICONS[filter]}
+                <span>{STATE_LABELS[filter]}</span>
+                <span className="crs-nav-count">{count}</span>
+            </button>
+        );
+    };
 
     const gotoForm = (
         <form onSubmit={handleSubmit} className="crs-goto-form">
@@ -800,8 +809,15 @@ export default function PRList({
                         ) : (
                             <>
                                 <div>
-                                    No {stateFilter === 'all' ? '' : STATE_LABELS[stateFilter]} PRs
-                                    match{hasNarrowFilters ? ' the current filters' : ''}.
+                                    No{' '}
+                                    {(() => {
+                                        const label = formatStateFilterLabel(
+                                            stateFilters,
+                                            STATE_LABELS
+                                        );
+                                        return label ? `${label} ` : '';
+                                    })()}
+                                    PRs match{hasNarrowFilters ? ' the current filters' : ''}.
                                 </div>
                                 <div className="crs-empty-actions">
                                     {hasNarrowFilters && (
@@ -813,11 +829,11 @@ export default function PRList({
                                             Clear filters
                                         </Button>
                                     )}
-                                    {stateFilter !== 'all' && narrowed.length > visible.length && (
+                                    {stateFilters.size > 0 && narrowed.length > visible.length && (
                                         <Button
                                             size="sm"
                                             variant="secondary"
-                                            onClick={() => setStateFilter('all')}
+                                            onClick={() => setStateFilters(new Set())}
                                         >
                                             Show everything ({narrowed.length})
                                         </Button>

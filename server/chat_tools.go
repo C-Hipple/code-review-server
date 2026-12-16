@@ -14,7 +14,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"crs/workflows"
@@ -44,7 +43,7 @@ func chatReviewTools(_ context.Context, pr chat.PRContext) []pluginkit.Tool {
 	if config.C().DB == nil {
 		return nil
 	}
-	c := chatPR{owner: pr.Owner, repo: pr.Repo, number: pr.Number, diff: pr.Diff, runs: &pluginRuns{ran: map[string]bool{}}}
+	c := chatPR{owner: pr.Owner, repo: pr.Repo, number: pr.Number, diff: pr.Diff}
 	return []pluginkit.Tool{
 		c.listPluginsTool(), c.pluginOutputTool(), c.runPluginTool(),
 		c.listAIFeaturesTool(), c.aiOutputTool(),
@@ -53,40 +52,11 @@ func chatReviewTools(_ context.Context, pr chat.PRContext) []pluginkit.Tool {
 }
 
 // chatPR is the PR a chat's tools are about. diff is its diff as the turn
-// started, which stands in when the cache has none. The tools are made
-// afresh for each turn, so runs counts the plugins this turn ran.
+// started, which stands in when the cache has none.
 type chatPR struct {
 	owner, repo string
 	number      int
 	diff        string
-	runs        *pluginRuns
-}
-
-// pluginRuns are the plugins one turn ran. A plugin can cost the reviewer
-// money and the agent reads text anyone can write (the PR, its diff, plugin
-// output), so a turn runs each plugin once and at most chatPluginRunsPerTurn
-// of them, however often the model asks.
-type pluginRuns struct {
-	mu  sync.Mutex
-	ran map[string]bool
-}
-
-// chatPluginRunsPerTurn is how many plugin runs one turn of the chat may start.
-const chatPluginRunsPerTurn = 3
-
-// claim says whether the turn may run the plugin name, recording it if so;
-// again is true when the turn has run it already.
-func (r *pluginRuns) claim(name string) (ok, again bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ran[name] {
-		return false, true
-	}
-	if len(r.ran) >= chatPluginRunsPerTurn {
-		return false, false
-	}
-	r.ran[name] = true
-	return true, false
 }
 
 // ChatLocalCommentEvent is the event a Server.PRUpdated names when the chat's
@@ -296,13 +266,44 @@ func (c chatPR) pluginOutputTool() pluginkit.Tool {
 	}
 }
 
+// resultAtHead is run_plugin's answer when the plugin has a result at the
+// PR's head already, which is when ok is true: results are kept per PR and
+// head, so the agent reads that one rather than running the plugin again. A
+// run still going there (a long job included) counts, unless its process was
+// lost; a failed run, a deferred placeholder, a result for an older head or
+// none at all doesn't, and the plugin runs.
+func (c chatPR) resultAtHead(name string) (report string, ok bool, err error) {
+	row, found, err := config.C().DB.GetPluginResultRow(c.owner, c.repo, c.number, name)
+	if err != nil {
+		return "", false, fmt.Errorf("reading %s's result: %v", name, err)
+	}
+	head := c.headSHA()
+	if !found || head == "" || row.SHA != head {
+		return "", false, nil
+	}
+	var why string
+	switch {
+	case row.Status == pluginStatusSuccess:
+		why = fmt.Sprintf("%s already has a result at this head (%s), so it wasn't run again.", name, shortSHA(head))
+	case row.Status == pluginStatusPending && !pendingRunLost(row):
+		why = fmt.Sprintf("%s is already running at this head (%s), so it wasn't started again.", name, shortSHA(head))
+	default:
+		return "", false, nil
+	}
+	report, err = c.pluginReport(name)
+	if err != nil {
+		return "", false, err
+	}
+	return why + "\n\n" + report, true, nil
+}
+
 func (c chatPR) runPluginTool() pluginkit.Tool {
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name: "run_plugin",
-			Description: fmt.Sprintf("Run a plugin on this PR again, at its current head, and read its output. "+
-				"It waits up to %s for the plugin to answer; one still running then lands in get_plugin_output later. "+
-				"A plugin can take a while and cost the reviewer money: run one when they ask, or when its output is missing or out of date.",
+			Description: fmt.Sprintf("Run a plugin on this PR at its current head and read its output. "+
+				"Results are kept per head: a plugin that already has one at this head, or is running there, isn't run again, and you get what it has. "+
+				"It waits up to %s for the plugin to answer; one still running then lands in get_plugin_output later.",
 				chatPluginWait),
 			Parameters: pluginParameters,
 		},
@@ -317,12 +318,8 @@ func (c chatPR) runPluginTool() pluginkit.Tool {
 			if err != nil {
 				return "", err
 			}
-			switch ok, again := c.runs.claim(p.Name); {
-			case again:
-				report, err := c.pluginReport(p.Name)
-				return "This turn has run " + p.Name + " already, so it wasn't run again; its output:\n\n" + report, err
-			case !ok:
-				return "", fmt.Errorf("this turn has run %d plugins already, the most one may; ask the reviewer before running more", chatPluginRunsPerTurn)
+			if report, ok, err := c.resultAtHead(p.Name); err != nil || ok {
+				return report, err
 			}
 			// The run carries on whatever becomes of this call: a client
 			// showing the plugin hears of its result as it lands.

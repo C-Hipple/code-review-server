@@ -565,7 +565,7 @@ The review chat (in the web client, and the Emacs client's `crs-chat`) lets a re
 | It can | With |
 |--------|------|
 | Read the PR's diff, and the repository at its head (the PR's worktree, else your local clone) | `list_pr_files`, `read_pr_diff`, `read_file`, `list_directory`, `find_files`, `search_code`, `git_log`, `git_show`, `git_diff`, `git_blame` |
-| List the PR's plugins, read their output and annotations, and run one again (each at most once a turn, and three a turn) | `list_plugins`, `get_plugin_output`, `run_plugin` |
+| List the PR's plugins, read their output and annotations, and run one at the PR's head (a plugin with a result there already isn't run again: results are kept per head) | `list_plugins`, `get_plugin_output`, `run_plugin` |
 | Read what the [AI features](ai_features.md) found | `list_ai_features`, `get_ai_feature_output` |
 | Read your pending review comments, and add one on a line of the diff when you ask it to | `list_local_comments`, `add_local_comment` |
 

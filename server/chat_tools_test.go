@@ -6,6 +6,7 @@ import (
 	"crs/config"
 	"crs/internal/pluginkit"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -163,7 +164,7 @@ echo '{"body": {"body_type": "markdown", "body_content": "Looks tidy."}, "annota
 	}
 }
 
-func TestChatRunPluginRunsEachPluginOnceAndAFewATurn(t *testing.T) {
+func TestChatRunPluginReadsTheResultAtTheHeadRatherThanRunningAgain(t *testing.T) {
 	db := aiTestSetup(t, nil)
 	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
 	dir := t.TempDir()
@@ -171,7 +172,7 @@ func TestChatRunPluginRunsEachPluginOnceAndAFewATurn(t *testing.T) {
 	script := filepath.Join(dir, "check.sh")
 	os.WriteFile(script, []byte("#!/bin/sh\necho run >> "+runs+"\necho 'Fine.'\n"), 0o755)
 	cfg := config.C()
-	for _, name := range []string{"one", "two", "three", "four"} {
+	for _, name := range []string{"one", "two", "three", "four", "five"} {
 		cfg.Plugins = append(cfg.Plugins, config.Plugin{Name: name, Command: script})
 	}
 	config.SetC(cfg)
@@ -179,29 +180,60 @@ func TestChatRunPluginRunsEachPluginOnceAndAFewATurn(t *testing.T) {
 		raw, _ := os.ReadFile(runs)
 		return strings.Count(string(raw), "run")
 	}
-
+	store := func(name, status, sha string) {
+		t.Helper()
+		if _, err := db.UpsertPluginResult(aiOwner, aiRepo, aiNumber, name, "Stored.", status, sha, "explicit"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	turn := chatTools(t)
-	if _, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "one"}); err != nil {
-		t.Fatal(err)
-	}
-	out, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "one"})
-	if err != nil || ran() != 1 {
-		t.Fatalf("a second run of one in a turn: %d runs, %v", ran(), err)
-	}
-	mustContain(t, "a plugin asked for again", out, "wasn't run again", "Fine.")
-	for _, name := range []string{"two", "three"} {
+
+	// No cap: a turn runs as many plugins as it asks for.
+	for _, name := range []string{"one", "two", "three", "four", "five"} {
 		if _, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": name}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "four"}); err == nil ||
-		!strings.Contains(err.Error(), "ask the reviewer") || ran() != 3 {
-		t.Errorf("a fourth plugin in a turn: %d runs, err = %v", ran(), err)
+	if ran() != 5 {
+		t.Fatalf("five plugins asked for: %d runs", ran())
 	}
 
-	// The next turn may run them again.
-	if _, err := callChatTool(t, chatTools(t), "run_plugin", map[string]string{"plugin": "one"}); err != nil || ran() != 4 {
-		t.Errorf("the next turn: %d runs, %v", ran(), err)
+	// A result at the head is read, this turn or the next, not run again.
+	out, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "one"})
+	if err != nil || ran() != 5 {
+		t.Fatalf("one again at the same head: %d runs, %v", ran(), err)
+	}
+	mustContain(t, "a plugin asked for again", out, "already has a result at this head (sha-1)", "wasn't run again", "Fine.")
+	if _, err := callChatTool(t, chatTools(t), "run_plugin", map[string]string{"plugin": "one"}); err != nil || ran() != 5 {
+		t.Errorf("one in the next turn: %d runs, %v", ran(), err)
+	}
+
+	// So is a run still going there.
+	store("two", "pending", "sha-1")
+	out, err = callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "two"})
+	if err != nil || ran() != 5 {
+		t.Fatalf("two while it runs: %d runs, %v", ran(), err)
+	}
+	mustContain(t, "a plugin running at the head", out, "already running at this head", "still running")
+
+	// A failure, a run whose process was lost and a result for an older head
+	// run again.
+	store("three", "error", "sha-1")
+	store("four", "pending", "sha-1")
+	lost := fmt.Sprintf("-%d seconds", int((2 * lostPendingAfter).Seconds()))
+	if _, err := db.Exec(`UPDATE PluginResults SET updated_at = datetime('now', ?) WHERE plugin_name = 'four'`, lost); err != nil {
+		t.Fatal(err)
+	}
+	store("five", "success", "sha-0")
+	for _, name := range []string{"three", "four", "five"} {
+		out, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustContain(t, name+" run again", out, name+": success", "Fine.")
+	}
+	if ran() != 8 {
+		t.Errorf("a failed, a lost and an older result: %d runs, want 8", ran())
 	}
 }
 

@@ -32,13 +32,15 @@ import {
     itemMatchesQuery,
     itemMatchesReviewEase,
     itemMatchesStates,
+    loadPRListViewState,
+    loadStateFilter,
     parseGitHubPRUrl,
-    parseStateFilter,
     prState,
     reviewEaseFacets,
     reviewEaseLevel,
     repoUrls,
-    serializeStateFilter,
+    savePRListViewState,
+    saveStateFilter,
     toggleStateFilter,
     uniqueValues,
 } from '../pr_list_utils';
@@ -80,8 +82,6 @@ const prKeyOf = (owner: string, repo: string, number: number) =>
 
 /** The sidebar's lifecycle buckets, plus the catch-all. */
 type StateFilter = PRState | 'all';
-
-const STATE_FILTER_KEY = 'prListStateFilter';
 
 const STATE_LABELS: Record<StateFilter, string> = {
     open: 'Open',
@@ -322,23 +322,27 @@ export default function PRList({
     // The AI features the server has switched on; rows offer the AI view
     // only when there is at least one.
     const [aiFeatures, setAIFeatures] = useState<AIFeatureInfo[]>([]);
-    const [query, setQuery] = useState('');
+    // Narrowing filters and collapsed sections stick across reloads and PR
+    // navigation so returning to the list picks up right where the reviewer
+    // left off.
+    const [initialViewState] = useState(loadPRListViewState);
+    const [query, setQuery] = useState(initialViewState.query);
     // Repo / author narrowing is a set: the checkable facet lists select several,
     // and the dropdowns above them are single-value shortcuts into the same set,
     // so the two controls can never disagree about what is filtered.
-    const [repoFilters, setRepoFilters] = useState<Set<string>>(new Set());
-    const [authorFilters, setAuthorFilters] = useState<Set<string>>(new Set());
+    const [repoFilters, setRepoFilters] = useState<Set<string>>(initialViewState.repos);
+    const [authorFilters, setAuthorFilters] = useState<Set<string>>(initialViewState.authors);
     // Review-ease levels, checked the same way: easy and medium together hide
     // just the hard ones.
-    const [easeFilters, setEaseFilters] = useState<Set<string>>(new Set());
-    const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
+    const [easeFilters, setEaseFilters] = useState<Set<string>>(initialViewState.ease);
+    const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
+        initialViewState.collapsedSections
+    );
 
     // The list opens on the PRs that still need a review; the choice sticks so
     // someone who lives in "Everything" or "Open + Draft" isn't reset on every
     // visit. An empty set means "Everything" (no lifecycle filter).
-    const [stateFilters, setStateFilters] = useState<Set<PRState>>(() =>
-        parseStateFilter(localStorage.getItem(STATE_FILTER_KEY))
-    );
+    const [stateFilters, setStateFilters] = useState<Set<PRState>>(loadStateFilter);
 
     // Manual "go to PR" form
     const [owner, setOwner] = useState('C-Hipple');
@@ -346,8 +350,18 @@ export default function PRList({
     const [prNumber, setPrNumber] = useState('');
 
     useEffect(() => {
-        localStorage.setItem(STATE_FILTER_KEY, serializeStateFilter(stateFilters));
+        saveStateFilter(stateFilters);
     }, [stateFilters]);
+
+    useEffect(() => {
+        savePRListViewState({
+            query,
+            repos: repoFilters,
+            authors: authorFilters,
+            ease: easeFilters,
+            collapsedSections,
+        });
+    }, [query, repoFilters, authorFilters, easeFilters, collapsedSections]);
 
     useEffect(() => {
         loadList();
@@ -481,13 +495,22 @@ export default function PRList({
         }
     };
 
-    const repoOptions = useMemo(() => uniqueValues(items, 'repo'), [items]);
+    const repoOptions = useMemo(
+        () =>
+            Array.from(new Set([...uniqueValues(items, 'repo'), ...repoFilters])).sort((a, b) =>
+                a.toLowerCase().localeCompare(b.toLowerCase())
+            ),
+        [items, repoFilters]
+    );
     const authorOptions = useMemo(
         () =>
-            Array.from(new Set(items.map(i => authorLogin(i.author)).filter(Boolean))).sort(
-                (a, b) => a.toLowerCase().localeCompare(b.toLowerCase())
-            ),
-        [items]
+            Array.from(
+                new Set([
+                    ...items.map(i => authorLogin(i.author)).filter(Boolean),
+                    ...authorFilters,
+                ])
+            ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())),
+        [items, authorFilters]
     );
     const repoFacets = useMemo(() => facetsByOpenCount(items, i => i.repo), [items]);
     const repoLinks = useMemo(() => repoUrls(items), [items]);
@@ -533,7 +556,8 @@ export default function PRList({
         repoFilters.size > 0 ||
         authorFilters.size > 0 ||
         easeFilters.size > 0;
-    const allCollapsed = sections.length > 0 && collapsedSections.size >= sections.length;
+    const allCollapsed =
+        sections.length > 0 && sections.every(section => collapsedSections.has(section.name));
 
     const clearFilters = () => {
         setQuery('');
@@ -564,7 +588,15 @@ export default function PRList({
     };
 
     const toggleAllSections = () => {
-        setCollapsedSections(allCollapsed ? new Set() : new Set(sections.map(s => s.name)));
+        setCollapsedSections(prev => {
+            const next = new Set(prev);
+            if (allCollapsed) {
+                for (const section of sections) next.delete(section.name);
+            } else {
+                for (const section of sections) next.add(section.name);
+            }
+            return next;
+        });
     };
 
     const handleSubmit = (e: React.FormEvent) => {

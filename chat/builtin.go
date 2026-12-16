@@ -353,7 +353,15 @@ func (b *BuiltinBackend) Turn(ctx context.Context, t Turn, emit func(Event)) (Tu
 				"chat", filepath.Base(t.WorkDir), "error", err)
 			result.Resumed = false
 		}
+		if t.Resume && result.Answered {
+			forgetTranscript(path, filepath.Base(t.WorkDir))
+		}
 		return result, fmt.Errorf("%s: %w", model, err)
+	}
+	if result.SessionID == "" {
+		// The model never took the conversation's first message, so nothing
+		// will resume it: the next turn starts a new one.
+		return result, nil
 	}
 	if err := saveTranscript(path, conv); err != nil {
 		// The next turn starts a new conversation carrying the chat's
@@ -380,6 +388,19 @@ func (b *BuiltinBackend) tools(ctx context.Context, pr PRContext) ([]pluginkit.T
 		tools = append(tools, b.Tools(ctx, pr)...)
 	}
 	return tools, workspace
+}
+
+// forgetTranscript drops the saved conversation of a resumed turn that failed
+// once the model had answered: cut off, stopped, or a request failing partway.
+// What it saved ends before that turn, which the reviewer still sees, along
+// with what the agent did in it (comments added, plugins run); carried on from
+// there, the agent would have forgotten all of that, and might do it again.
+// Without it the next turn starts a new conversation carrying the chat's
+// history, this turn's included.
+func forgetTranscript(path, chat string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("Could not drop the built-in chat agent's conversation after a failed turn", "chat", chat, "error", err)
+	}
 }
 
 // saveTranscript writes the conversation to path, whole or not at all.

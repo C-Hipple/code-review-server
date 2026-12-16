@@ -428,6 +428,71 @@ func TestBuiltinAgentStartsOverWhenTheProviderRefusesTheConversation(t *testing.
 	}
 }
 
+func TestBuiltinAgentStartsOverAfterATurnThatFailedPartway(t *testing.T) {
+	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{{Text: "Hello."}}}
+	h, _, _ := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+
+	// The model answers, calls a tool, and the next request fails: the saved
+	// conversation would end before this turn, which the reviewer still sees.
+	llm.mu.Lock()
+	llm.replies = []pluginkit.ChatTurn{
+		{Text: "Checking the plugins.", ToolCalls: []pluginkit.ToolCall{llmCall("list_plugins", `{}`)}},
+	}
+	llm.mu.Unlock()
+	if err := h.m.Send(context.Background(), session.ID, "Did the lint pass?"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if got := roles(h.view(t, session.ID).Messages); got != "user,assistant,user,assistant,tool,error" {
+		t.Fatalf("roles = %s", got)
+	}
+
+	// So the next turn starts a new conversation carrying the chat's history,
+	// that turn's included, rather than carrying on from before it.
+	llm.mu.Lock()
+	llm.replies = []pluginkit.ChatTurn{{Text: "It passed."}}
+	llm.mu.Unlock()
+	if err := h.m.Send(context.Background(), session.ID, "Go on."); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if len(llm.started) != 2 || len(llm.resumed) != 1 {
+		t.Fatalf("started %d, resumed %d conversations: %+v", len(llm.started), len(llm.resumed), h.view(t, session.ID).Messages)
+	}
+	opening := llm.started[1].users()[0]
+	for _, want := range []string{"Did the lint pass?", "Checking the plugins.", "Go on."} {
+		if !strings.Contains(opening, want) {
+			t.Errorf("the new conversation's opening doesn't carry %q:\n%s", want, opening)
+		}
+	}
+	if got := roles(h.view(t, session.ID).Messages); !strings.HasSuffix(got, ",user,assistant") {
+		t.Errorf("roles = %s", got)
+	}
+}
+
+func TestBuiltinAgentSavesNoConversationTheModelNeverTook(t *testing.T) {
+	// A reply with nothing in it: the model never took the conversation, so
+	// nothing would ever resume it.
+	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{{Text: " "}}}
+	h, _, _ := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if v := h.view(t, session.ID); v.Session.BackendSessionID != "" {
+		t.Errorf("a conversation the model never took shouldn't be recorded: %q", v.Session.BackendSessionID)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(h.dir, session.ID, TranscriptDir)); len(entries) != 0 {
+		t.Errorf("nothing should be saved: %v", entries)
+	}
+}
+
 func TestBuiltinAgentFailureSaysWhyAndSavesNothing(t *testing.T) {
 	llm := &fakeLLM{name: "flash"}
 	h, _, _ := newBuiltinHarness(t, llm)

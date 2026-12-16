@@ -988,12 +988,12 @@ func UpdateWorktree(repoDir, branch, worktreePath string, number int, headRef st
 		// fast-forward; reset to the PR head then, but never throw away
 		// commits someone made locally in the worktree.
 		if out, err := runGit(worktreePath, "merge", "--ff-only", ref); err != nil {
-			ahead, aheadErr := runGit(worktreePath, "rev-list", "--count", ref+"..HEAD")
-			if aheadErr != nil {
-				return fmt.Errorf("cannot compare worktree %s with %s: %s: %w", worktreePath, ref, ahead, aheadErr)
+			local, localErr := localCommitsAhead(worktreePath, ref, branch)
+			if localErr != nil {
+				return fmt.Errorf("cannot compare worktree %s with %s: %w", worktreePath, ref, localErr)
 			}
-			if ahead != "0" {
-				slog.Info("Worktree has local commits, skipping update", "path", worktreePath, "branch", branch, "ahead", ahead)
+			if local != "0" {
+				slog.Info("Worktree has local commits, skipping update", "path", worktreePath, "branch", branch, "local", local)
 				return nil
 			}
 			slog.Info("Fast-forward failed (force push?), resetting worktree to PR head", "path", worktreePath, "branch", branch, "output", out)
@@ -1004,6 +1004,45 @@ func UpdateWorktree(repoDir, branch, worktreePath string, number int, headRef st
 	}
 	slog.Info("Updated worktree", "path", worktreePath, "branch", branch)
 	return nil
+}
+
+// localCommitsAhead counts the commits on the worktree's branch that the PR
+// head ref doesn't have and that were never on the remote either. After the
+// author force-pushes (a rebase, Renovate rebasing its branch), the branch
+// still holds the PR's old commits, which the new head no longer contains:
+// they aren't local work, and mustn't pin the worktree to the old head. A
+// commit counts as having been on the remote when some position the
+// remote-tracking ref has held (its reflog, which fetch writes) contains it.
+func localCommitsAhead(worktreePath, ref, branch string) (string, error) {
+	revs := []string{"HEAD", "^" + ref}
+	seen := map[string]bool{}
+	for _, tracking := range []string{ref, "origin/" + branch} {
+		if seen[tracking] {
+			continue
+		}
+		seen[tracking] = true
+		// No reflog (logAllRefUpdates off, or expired) just means no
+		// evidence: the commits then count as local.
+		out, err := runGit(worktreePath, "reflog", "show", "--format=%H", "refs/remotes/"+tracking, "--")
+		if err != nil {
+			continue
+		}
+		for _, sha := range strings.Fields(out) {
+			if !seen[sha] {
+				seen[sha] = true
+				revs = append(revs, "^"+sha)
+			}
+		}
+	}
+	// On stdin: a long-lived branch's reflog can be long.
+	cmd := exec.Command("git", "rev-list", "--count", "--ignore-missing", "--stdin")
+	cmd.Dir = worktreePath
+	cmd.Stdin = strings.NewReader(strings.Join(revs, "\n") + "\n")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git rev-list: %s: %w", strings.TrimSpace(string(output)), err)
+	}
+	return strings.TrimSpace(string(output)), nil
 }
 
 func RemoveWorktree(repoDir, worktreePath string) error {

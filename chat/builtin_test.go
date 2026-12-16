@@ -24,6 +24,8 @@ type fakeLLM struct {
 	mu      sync.Mutex
 	name    string
 	replies []pluginkit.ChatTurn
+	// failNext, when set, is what the next request fails with.
+	failNext error
 	started []*fakeConv
 	resumed []*fakeConv
 }
@@ -97,6 +99,10 @@ func (c *fakeConv) AddToolResults(results []pluginkit.ToolResult) {
 func (c *fakeConv) Next(context.Context, string) (pluginkit.ChatTurn, error) {
 	c.llm.mu.Lock()
 	defer c.llm.mu.Unlock()
+	if err := c.llm.failNext; err != nil {
+		c.llm.failNext = nil
+		return pluginkit.ChatTurn{}, err
+	}
 	if len(c.llm.replies) == 0 {
 		return pluginkit.ChatTurn{}, errors.New("the API is down")
 	}
@@ -317,6 +323,108 @@ func TestBuiltinAgentStartsOverWithoutItsConversation(t *testing.T) {
 	}
 	if got := roles(h.view(t, session.ID).Messages); got != "user,assistant,user,assistant" {
 		t.Errorf("roles = %s", got)
+	}
+}
+
+// savedTranscript is the path of the one conversation the built-in agent
+// saved for the chat.
+func savedTranscript(t *testing.T, h *harness, chatID string) string {
+	t.Helper()
+	paths, _ := filepath.Glob(filepath.Join(h.dir, chatID, TranscriptDir, "*.json"))
+	if len(paths) != 1 {
+		t.Fatalf("saved conversations = %v, want one", paths)
+	}
+	return paths[0]
+}
+
+func TestBuiltinAgentStartsOverWhenTheConversationOutgrowsItsBudget(t *testing.T) {
+	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{{Text: "Hello."}, {Text: "Hello again."}}}
+	h, _, _ := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	// A conversation that read a great deal: the tool results are resent with
+	// every request.
+	path := savedTranscript(t, h, session.ID)
+	var saved map[string]any
+	raw, _ := os.ReadFile(path)
+	json.Unmarshal(raw, &saved)
+	saved["history"] = append(saved["history"].([]any), map[string]any{"role": "tool", "text": strings.Repeat("func Greet() {}\n", transcriptBudget/16)})
+	raw, _ = json.Marshal(saved)
+	os.WriteFile(path, raw, 0o600)
+
+	if err := h.m.Send(context.Background(), session.ID, "Still there?"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if len(llm.started) != 2 || len(llm.resumed) != 0 {
+		t.Fatalf("started %d, resumed %d conversations", len(llm.started), len(llm.resumed))
+	}
+	if opening := llm.started[1].users()[0]; !strings.Contains(opening, "**You:** Hello.") || !strings.Contains(opening, "Still there?") {
+		t.Errorf("a new conversation should carry what was said:\n%s", opening)
+	}
+	if got := roles(h.view(t, session.ID).Messages); got != "user,assistant,user,assistant" {
+		t.Errorf("roles = %s", got)
+	}
+}
+
+func TestTranscriptWeightCountsAnImageForAFewTokens(t *testing.T) {
+	image := strings.Repeat("iVBORw0KGgo+/AAA", 64<<10) // 1 MB of base64
+	gemini := []byte(`{"gemini": [{"role": "user", "parts": [{"text": "What is this?"}, {"inlineData": {"mimeType": "image/png", "data": "` + image + `=="}}]}]}`)
+	if w := transcriptWeight(gemini); w > imageWeight+200 {
+		t.Errorf("Gemini image weighs %d bytes", w)
+	}
+	openrouter := []byte(`{"openrouter": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,` + image + `"}}]}]}`)
+	if w := transcriptWeight(openrouter); w > imageWeight+200 {
+		t.Errorf("OpenRouter image weighs %d bytes", w)
+	}
+	text := []byte(strings.Repeat("a plain line of code, with spaces;\n", 1000))
+	if w := transcriptWeight(text); w != len(text) {
+		t.Errorf("text weighs %d bytes, want %d", w, len(text))
+	}
+}
+
+func TestBuiltinAgentStartsOverWhenTheProviderRefusesTheConversation(t *testing.T) {
+	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{{Text: "Hello."}}}
+	h, _, _ := newBuiltinHarness(t, llm)
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Message: "Hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+
+	// Refused as it stands (too long for the model, say): a new one carries on.
+	llm.mu.Lock()
+	llm.failNext = &pluginkit.APIError{StatusCode: 400, Message: "The input token count exceeds the maximum number of tokens allowed."}
+	llm.replies = []pluginkit.ChatTurn{{Text: "Hello again."}}
+	llm.mu.Unlock()
+	if err := h.m.Send(context.Background(), session.ID, "Still there?"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if len(llm.started) != 2 || len(llm.resumed) != 1 {
+		t.Fatalf("started %d, resumed %d conversations: %+v", len(llm.started), len(llm.resumed), h.view(t, session.ID).Messages)
+	}
+	if got := roles(h.view(t, session.ID).Messages); got != "user,assistant,user,assistant" {
+		t.Errorf("roles = %s", got)
+	}
+
+	// A failure asking again may get past keeps the conversation.
+	llm.mu.Lock()
+	llm.failNext = &pluginkit.APIError{StatusCode: 429, Message: "Resource exhausted."}
+	llm.mu.Unlock()
+	if err := h.m.Send(context.Background(), session.ID, "And now?"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+	if len(llm.started) != 2 || len(llm.resumed) != 2 {
+		t.Errorf("started %d, resumed %d conversations", len(llm.started), len(llm.resumed))
+	}
+	v := h.view(t, session.ID)
+	if got := roles(v.Messages); got != "user,assistant,user,assistant,user,error" || !strings.Contains(v.Messages[5].Content, "Resource exhausted") {
+		t.Errorf("messages = %+v", v.Messages)
 	}
 }
 

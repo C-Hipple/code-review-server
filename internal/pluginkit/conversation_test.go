@@ -5,6 +5,8 @@ import (
 	"crs/openrouter"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -266,5 +268,37 @@ func TestOpenRouterTranscriptResumesWithoutItsSystemMessage(t *testing.T) {
 	gemini := &Model{provider: ProviderGemini, name: "vendor/model"}
 	if _, err := gemini.ResumeChat("", nil, saved); err == nil {
 		t.Error("another backend shouldn't carry on the conversation")
+	}
+}
+
+func TestRequestRejectedTellsARefusedRequestFromAFailedOne(t *testing.T) {
+	status := http.StatusBadRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		w.Write([]byte(`{"error": {"message": "The input token count exceeds the maximum number of tokens allowed."}}`))
+	}))
+	defer srv.Close()
+	gemini := &Model{provider: ProviderGemini, name: "gemini-x", geminiEndpoint: srv.URL, geminiKey: "k"}
+	or := &Model{provider: ProviderOpenRouter, name: "vendor/model", openrouter: &openrouter.Client{
+		APIKey: "k", Model: "vendor/model", BaseURL: srv.URL, HTTP: srv.Client(),
+	}}
+	for _, c := range []struct {
+		status int
+		want   bool
+	}{{http.StatusBadRequest, true}, {http.StatusRequestEntityTooLarge, true}, {http.StatusTooManyRequests, false}, {http.StatusServiceUnavailable, false}} {
+		status = c.status
+		for _, m := range []*Model{gemini, or} {
+			_, err := m.NewChat("", nil).Next(context.Background(), "")
+			if err == nil {
+				t.Fatalf("%s answered %d without an error", m.provider, c.status)
+			}
+			// As the agent hands it back, wrapped.
+			if got := RequestRejected(fmt.Errorf("turn 1: %w", err)); got != c.want {
+				t.Errorf("%s, status %d: RequestRejected = %v, want %v (%v)", m.provider, c.status, got, c.want, err)
+			}
+		}
+	}
+	if RequestRejected(errors.New("connection refused")) || RequestRejected(nil) {
+		t.Error("an error without a status was taken for a rejected request")
 	}
 }

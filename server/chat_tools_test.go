@@ -163,6 +163,48 @@ echo '{"body": {"body_type": "markdown", "body_content": "Looks tidy."}, "annota
 	}
 }
 
+func TestChatRunPluginRunsEachPluginOnceAndAFewATurn(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	dir := t.TempDir()
+	runs := filepath.Join(dir, "runs")
+	script := filepath.Join(dir, "check.sh")
+	os.WriteFile(script, []byte("#!/bin/sh\necho run >> "+runs+"\necho 'Fine.'\n"), 0o755)
+	cfg := config.C()
+	for _, name := range []string{"one", "two", "three", "four"} {
+		cfg.Plugins = append(cfg.Plugins, config.Plugin{Name: name, Command: script})
+	}
+	config.SetC(cfg)
+	ran := func() int {
+		raw, _ := os.ReadFile(runs)
+		return strings.Count(string(raw), "run")
+	}
+
+	turn := chatTools(t)
+	if _, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "one"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "one"})
+	if err != nil || ran() != 1 {
+		t.Fatalf("a second run of one in a turn: %d runs, %v", ran(), err)
+	}
+	mustContain(t, "a plugin asked for again", out, "wasn't run again", "Fine.")
+	for _, name := range []string{"two", "three"} {
+		if _, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := callChatTool(t, turn, "run_plugin", map[string]string{"plugin": "four"}); err == nil ||
+		!strings.Contains(err.Error(), "ask the reviewer") || ran() != 3 {
+		t.Errorf("a fourth plugin in a turn: %d runs, err = %v", ran(), err)
+	}
+
+	// The next turn may run them again.
+	if _, err := callChatTool(t, chatTools(t), "run_plugin", map[string]string{"plugin": "one"}); err != nil || ran() != 4 {
+		t.Errorf("the next turn: %d runs, %v", ran(), err)
+	}
+}
+
 func TestChatAIFeatureToolsReadWhatEachFeatureFound(t *testing.T) {
 	db := aiTestSetup(t, []config.AIFeature{{ID: "stub", Enabled: true}})
 	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))

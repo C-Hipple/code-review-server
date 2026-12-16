@@ -34,9 +34,10 @@ import (
 // (TranscriptDir) and resumes on the next, so a chat survives the server
 // restarting. A turn that fails saves nothing: the next carries on from the
 // last turn that finished. A transcript that can't be carried on — missing,
-// or written by another provider or model — fails the turn before it
-// answers, and the Manager starts a new conversation that carries the chat's
-// history.
+// written by another provider or model, grown past transcriptBudget, or
+// refused by the provider (RequestRejected, as one longer than the model's
+// context is) — fails the turn before it answers, and the Manager starts a
+// new conversation that carries the chat's history.
 type BuiltinBackend struct {
 	// AgentID is the agent's ID; empty means config.ChatBackendBuiltin.
 	AgentID string
@@ -233,8 +234,37 @@ func transcriptPath(workDir, id string) (string, error) {
 }
 
 // ErrNoConversation means the built-in agent has no saved conversation to
-// carry on: the Manager then starts a new one carrying the chat's history.
+// carry on, or none it should: the Manager then starts a new one carrying the
+// chat's history.
 var ErrNoConversation = errors.New("the built-in agent's conversation isn't saved")
+
+// transcriptBudget is how big a saved conversation may grow, less its images
+// (transcriptWeight), before the next turn starts a new one carrying the
+// chat's history rather than resending it all: about 64k tokens, which leaves
+// a model with a 128k context room for the system prompt, the tools and a
+// turn's own reading. Every request resends the whole conversation, tool
+// results included, so one that kept growing would end up refused on every
+// turn.
+const transcriptBudget = 256 << 10
+
+// imageWeight is what an image in a saved conversation counts for against
+// transcriptBudget, in place of its encoded bytes: about the thousand tokens
+// a model takes one for.
+const imageWeight = 4 << 10
+
+// encodedImage matches an image's bytes in a saved conversation: a long run of
+// base64, as Gemini's inlineData and OpenRouter's data URLs carry them.
+var encodedImage = regexp.MustCompile(`[A-Za-z0-9+/]{1000,}={0,2}`)
+
+// transcriptWeight is how much of a model's context a saved conversation
+// takes, in bytes: its size with each image counted as imageWeight.
+func transcriptWeight(transcript []byte) int {
+	weight := len(transcript)
+	for _, m := range encodedImage.FindAllIndex(transcript, -1) {
+		weight += imageWeight - (m[1] - m[0])
+	}
+	return weight
+}
 
 func (b *BuiltinBackend) Turn(ctx context.Context, t Turn, emit func(Event)) (TurnResult, error) {
 	s := b.settings()
@@ -275,6 +305,11 @@ func (b *BuiltinBackend) Turn(ctx context.Context, t Turn, emit func(Event)) (Tu
 		if err != nil {
 			return result, fmt.Errorf("reading the built-in agent's conversation: %w", err)
 		}
+		if weight := transcriptWeight(saved); weight > transcriptBudget {
+			slog.Info("The built-in chat agent's conversation is too long to carry on; starting a new one",
+				"chat", filepath.Base(t.WorkDir), "bytes", weight)
+			return result, fmt.Errorf("%w: it outgrew %d KB", ErrNoConversation, transcriptBudget>>10)
+		}
 		conv, err = model.ResumeChat(agent.System, agent.ToolSpecs(), saved)
 		if err != nil {
 			return result, fmt.Errorf("carrying on the built-in agent's conversation: %w", err)
@@ -309,6 +344,14 @@ func (b *BuiltinBackend) Turn(ctx context.Context, t Turn, emit func(Event)) (Tu
 		}
 	}
 	if _, err := agent.Converse(ctx, conv, pluginkit.Task{Prompt: t.Prompt, Images: images}); err != nil {
+		if t.Resume && !result.Answered && pluginkit.RequestRejected(err) {
+			// The provider refused the conversation itself before the model
+			// said anything (most likely it outgrew the model's context), so
+			// it would refuse it on every turn: start a new one instead.
+			slog.Info("The built-in chat agent's conversation was refused; starting a new one",
+				"chat", filepath.Base(t.WorkDir), "error", err)
+			result.Resumed = false
+		}
 		return result, fmt.Errorf("%s: %w", model, err)
 	}
 	if err := saveTranscript(path, conv); err != nil {

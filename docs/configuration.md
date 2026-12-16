@@ -565,7 +565,7 @@ The review chat (in the web client, and the Emacs client's `crs-chat`) lets a re
 | It can | With |
 |--------|------|
 | Read the PR's diff, and the repository at its head (the PR's worktree, else your local clone) | `list_pr_files`, `read_pr_diff`, `read_file`, `list_directory`, `find_files`, `search_code`, `git_log`, `git_show`, `git_diff`, `git_blame` |
-| List the PR's plugins, read their output and annotations, and run one again | `list_plugins`, `get_plugin_output`, `run_plugin` |
+| List the PR's plugins, read their output and annotations, and run one again (each at most once a turn, and three a turn) | `list_plugins`, `get_plugin_output`, `run_plugin` |
 | Read what the [AI features](ai_features.md) found | `list_ai_features`, `get_ai_feature_output` |
 | Read your pending review comments, and add one on a line of the diff when you ask it to | `list_local_comments`, `add_local_comment` |
 
@@ -582,7 +582,7 @@ Nothing needs configuring when `GEMINI_API_KEY` is set. `[Chat.Builtin]` picks t
 # Disabled = true                       # don't offer it
 ```
 
-Each conversation is kept in the chat's working directory (`agent/` under `$CRS_HOME/chats/<chat>/`) after every turn, so a chat picks up where it left off after the server restarts; a session switched to another provider or model starts a new conversation carrying what was said. A turn runs at most 40 model calls and asks the model for one last answer before it would run out. `Command` and `Env` don't apply: it runs in the server, with the server's environment.
+Each conversation is kept in the chat's working directory (`agent/` under `$CRS_HOME/chats/<chat>/`) after every turn, so a chat picks up where it left off after the server restarts. A session switched to another provider or model starts a new conversation carrying what was said, and so does one that has grown past about 64k tokens (every request resends the whole conversation, what the tools read included) or that the API refuses, as it does one longer than the model's context. A turn runs at most 40 model calls and asks the model for one last answer before it would run out. `Command` and `Env` don't apply: it runs in the server, with the server's environment.
 
 ### Fallbacks: agents installed on this machine
 

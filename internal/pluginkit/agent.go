@@ -369,8 +369,11 @@ func (a Agent) next(ctx context.Context, conv Conversation, task Task, last bool
 	if !last {
 		turnCtx, cancel := untilReserve(ctx, reserve)
 		reply, err := conv.Next(turnCtx, "")
+		// Read before cancel, which would end turnCtx whatever happened: only
+		// a turn the reserve cut short is asked again.
+		cutShort := turnCtx.Err() != nil
 		cancel()
-		if err == nil || ctx.Err() != nil || turnCtx.Err() == nil {
+		if err == nil || ctx.Err() != nil || !cutShort {
 			return reply, false, err
 		}
 		a.logf("the deadline is near and the model hasn't answered; asking it to")

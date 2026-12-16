@@ -33,6 +33,34 @@ type ToolResult struct {
 	Content string
 }
 
+// APIError is a status other than 200 that Gemini answered a chat request
+// with. OpenRouter's are *openrouter.APIError.
+type APIError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("API request failed with status %d: %s", e.StatusCode, e.Message)
+}
+
+// RequestRejected reports whether err is the provider refusing a chat
+// request as it stands (a 400 or 413), as both APIs answer a conversation
+// longer than the model's context, rather than failing to answer it: a rate
+// limit, a server error or the network, which asking again may get past.
+func RequestRejected(err error) bool {
+	status := 0
+	var gemini *APIError
+	var or *openrouter.APIError
+	switch {
+	case errors.As(err, &gemini):
+		status = gemini.StatusCode
+	case errors.As(err, &or):
+		status = or.StatusCode
+	}
+	return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
+}
+
 // ChatTurn is the model's turn: text, tool calls, or both.
 type ChatTurn struct {
 	Text      string
@@ -327,7 +355,7 @@ func (c *Chat) nextGemini(ctx context.Context, require string) (ChatTurn, error)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(resp.Body)
-		return ChatTurn{}, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(raw))
+		return ChatTurn{}, &APIError{StatusCode: resp.StatusCode, Message: string(raw)}
 	}
 
 	var parsed geminiChatResponse

@@ -395,3 +395,24 @@ func TestSubmitJSONRejectsArgumentsThatDontDecode(t *testing.T) {
 		t.Errorf("Accept = %v, out %+v", err, out)
 	}
 }
+
+// TestAgentAsksOnceWhenTheModelFails checks that a request the model failed
+// is not asked again as the last turn: only one the reserve cut short is.
+func TestAgentAsksOnceWhenTheModelFails(t *testing.T) {
+	for _, withDeadline := range []bool{false, true} {
+		conv := &scripted{}
+		ctx := context.Background()
+		if withDeadline {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Hour)
+			defer cancel()
+		}
+		_, err := Agent{Model: &scriptedModel{convs: []*scripted{conv}}}.Run(ctx, Task{Prompt: "hi"})
+		if err == nil || !strings.Contains(err.Error(), "the API is down") {
+			t.Errorf("deadline %v: err = %v", withDeadline, err)
+		}
+		if len(conv.requires) != 1 {
+			t.Errorf("deadline %v: asked %d times (%q), want once", withDeadline, len(conv.requires), conv.requires)
+		}
+	}
+}

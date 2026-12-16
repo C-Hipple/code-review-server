@@ -26,8 +26,8 @@ type fakeLLM struct {
 	replies []pluginkit.ChatTurn
 	// failNext, when set, is what the next request fails with.
 	failNext error
-	started []*fakeConv
-	resumed []*fakeConv
+	started  []*fakeConv
+	resumed  []*fakeConv
 }
 
 type fakeEntry struct {

@@ -242,3 +242,73 @@ func TestCreateWorktreeErrorsWhenPRHeadIsUnreachable(t *testing.T) {
 		t.Fatal("a failed CreateWorktree left a directory behind")
 	}
 }
+
+// forcePushFeature rewrites feature/thing on origin from a fresh clone: the
+// PR's commit is amended, as a rebase or Renovate's rebasing would.
+func forcePushFeature(t *testing.T, origin, base string) string {
+	t.Helper()
+	pusher := filepath.Join(base, "force_pusher")
+	gitOrFail(t, base, "clone", "--branch", "feature/thing", origin, pusher)
+	gitOrFail(t, pusher, "config", "user.email", "test@test")
+	gitOrFail(t, pusher, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(pusher, "f.txt"), []byte("a\nB\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gitOrFail(t, pusher, "commit", "-a", "--amend", "-m", "feat, rewritten")
+	gitOrFail(t, pusher, "push", "--force", "origin", "feature/thing")
+	return headOf(t, pusher, "HEAD")
+}
+
+// createBranchWorktree checks the PR out on a local branch, as CreateWorktree
+// does in a full clone; the single-branch test clone's refspec would leave it
+// detached.
+func createBranchWorktree(t *testing.T, local, wt string) {
+	t.Helper()
+	gitOrFail(t, local, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	if err := CreateWorktree(local, "feature/thing", wt, 1, gitHubPRHeadRef(1)); err != nil {
+		t.Fatalf("CreateWorktree failed: %v", err)
+	}
+	if branch := gitOrFail(t, wt, "symbolic-ref", "--short", "HEAD"); branch != "feature/thing" {
+		t.Fatalf("worktree is on %q, not the PR branch", branch)
+	}
+}
+
+// The PR's old commits, left on the worktree's branch by a force-push, were
+// the author's, not local work: the worktree moves to the new head.
+func TestUpdateWorktreeFollowsForcePush(t *testing.T) {
+	origin, local := setupOriginAndClone(t)
+
+	wt := filepath.Join(filepath.Dir(local), "wt_force")
+	createBranchWorktree(t, local, wt)
+	head := forcePushFeature(t, origin, filepath.Dir(local))
+
+	if err := UpdateWorktree(local, "feature/thing", wt, 1, gitHubPRHeadRef(1)); err != nil {
+		t.Fatalf("UpdateWorktree failed: %v", err)
+	}
+	if headOf(t, wt, "HEAD") != head {
+		t.Fatal("worktree was not moved to the force-pushed PR head")
+	}
+}
+
+// A commit made in the worktree itself was never on origin: a force-push
+// mustn't throw it away.
+func TestUpdateWorktreeKeepsLocalCommitsOverForcePush(t *testing.T) {
+	origin, local := setupOriginAndClone(t)
+
+	wt := filepath.Join(filepath.Dir(local), "wt_local_commit")
+	createBranchWorktree(t, local, wt)
+	if err := os.WriteFile(filepath.Join(wt, "mine.txt"), []byte("mine\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gitOrFail(t, wt, "add", "mine.txt")
+	gitOrFail(t, wt, "commit", "-m", "local work")
+	mine := headOf(t, wt, "HEAD")
+	forcePushFeature(t, origin, filepath.Dir(local))
+
+	if err := UpdateWorktree(local, "feature/thing", wt, 1, gitHubPRHeadRef(1)); err != nil {
+		t.Fatalf("UpdateWorktree failed: %v", err)
+	}
+	if headOf(t, wt, "HEAD") != mine {
+		t.Fatal("a local commit was thrown away by the force-push reset")
+	}
+}

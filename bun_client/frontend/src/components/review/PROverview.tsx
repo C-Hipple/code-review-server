@@ -20,7 +20,6 @@ import {
     type ReviewEvent,
     type TeamStanding,
     type TimelineEvent,
-    type TimelineReply,
 } from '../../pr_timeline';
 import GitHubMarkdown from '../GitHubMarkdown';
 import Reactions from './Reactions';
@@ -441,32 +440,6 @@ function TimelineThread({
     );
 }
 
-// A reply made in this review to a thread opened earlier: what it answered,
-// then the reply.
-function ReplyCard({
-    reply,
-    onOpenThread,
-}: {
-    reply: TimelineReply;
-    onOpenThread: (rootId: string, path: string) => void;
-}) {
-    const { comment, parent, thread } = reply;
-    const quoted = parent && stripHtmlComments(parent.body).replace(/\s+/g, ' ').trim();
-    return (
-        <div className={'tl-thread' + (thread.resolved ? ' is-resolved' : '')}>
-            <ThreadHead thread={thread} onOpenThread={onOpenThread} />
-            {parent && (
-                <div className="tl-reply-to" title={quoted}>
-                    in reply to <span className="tl-author">{parent.author}</span>: {quoted}
-                </div>
-            )}
-            <div className="tl-thread-comments">
-                <ThreadComment comment={comment} depth={0} />
-            </div>
-        </div>
-    );
-}
-
 const REVIEW_VERB: Record<string, { verb: string; icon: string; tone: string }> = {
     APPROVED: { verb: 'approved these changes', icon: '✓', tone: 'success' },
     CHANGES_REQUESTED: { verb: 'requested changes', icon: '±', tone: 'danger' },
@@ -475,20 +448,6 @@ const REVIEW_VERB: Record<string, { verb: string; icon: string; tone: string }> 
     COMMENTED: { verb: 'reviewed', icon: '👁', tone: 'muted' },
 };
 
-function reviewVerb(event: ReviewEvent) {
-    const v = REVIEW_VERB[event.state] ?? REVIEW_VERB.COMMENTED;
-    // A review that only answered other threads reads as a reply.
-    if (
-        event.state === 'COMMENTED' &&
-        !event.body.trim() &&
-        event.threads.length === 0 &&
-        event.replies.length > 0
-    ) {
-        return { ...v, verb: 'replied', icon: '↩' };
-    }
-    return v;
-}
-
 function ReviewItem({
     event,
     onOpenThread,
@@ -496,9 +455,9 @@ function ReviewItem({
     event: ReviewEvent;
     onOpenThread: (rootId: string, path: string) => void;
 }) {
-    const v = reviewVerb(event);
+    const v = REVIEW_VERB[event.state] ?? REVIEW_VERB.COMMENTED;
     const body = stripHtmlComments(event.body).trim();
-    const hasContent = body || event.threads.length > 0 || event.replies.length > 0;
+    const hasContent = body || event.threads.length > 0;
     return (
         <li className={'tl-item tl-event' + (hasContent ? ' has-content' : '')}>
             <span className="tl-marker">
@@ -533,9 +492,6 @@ function ReviewItem({
                 )}
                 {event.threads.map(t => (
                     <TimelineThread key={t.rootId} thread={t} onOpenThread={onOpenThread} />
-                ))}
-                {event.replies.map(r => (
-                    <ReplyCard key={r.comment.id} reply={r} onOpenThread={onOpenThread} />
                 ))}
             </div>
         </li>

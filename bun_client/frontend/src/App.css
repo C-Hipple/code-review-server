@@ -117,7 +117,7 @@
     color: var(--text-primary);
 }
 
-.crs-nav-item[aria-current='true'] {
+.crs-nav-item[aria-pressed='true'] {
     background: var(--bg-tertiary);
     border-left-color: var(--accent);
     border-radius: 0 6px 6px 0;
@@ -709,7 +709,7 @@ details[open] > summary.crs-sidebar-label::after {
         border-radius: 6px;
     }
 
-    .crs-nav-item[aria-current='true'] {
+    .crs-nav-item[aria-pressed='true'] {
         border-left: none;
         border-bottom-color: var(--accent);
         border-radius: 6px;

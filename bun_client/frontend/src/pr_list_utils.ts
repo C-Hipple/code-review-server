@@ -100,6 +100,83 @@ export function countByState(items: ReviewItem[]): StateCounts {
     return counts;
 }
 
+const VALID_PR_STATES = new Set<string>(PR_STATES);
+
+/**
+ * Parse a persisted state filter from localStorage into the active state set.
+ * An empty set means "Everything" (no lifecycle filter). Accepts both the
+ * legacy single-state strings ("open", "all", …) and comma-joined multi-state
+ * selections ("open,draft"). Unrecognized or empty non-"all" values fall back
+ * to the default ("open").
+ */
+export function parseStateFilter(saved: string | null): Set<PRState> {
+    if (saved === null) return new Set<PRState>(['open']);
+    const trimmed = saved.trim();
+    if (trimmed === 'all') return new Set<PRState>();
+
+    const states = new Set<PRState>();
+    for (const part of trimmed.split(',')) {
+        const state = part.trim();
+        if (VALID_PR_STATES.has(state)) {
+            states.add(state as PRState);
+        }
+    }
+    if (states.size === 0) return new Set<PRState>(['open']);
+    if (states.size === PR_STATES.length) return new Set<PRState>();
+    return states;
+}
+
+/**
+ * Serialize the active state set for localStorage in canonical PR_STATES order.
+ * An empty set (or all states) persists as "all".
+ */
+export function serializeStateFilter(states: ReadonlySet<PRState>): string {
+    const active = PR_STATES.filter(state => states.has(state));
+    if (active.length === 0 || active.length === PR_STATES.length) return 'all';
+    return active.join(',');
+}
+
+/**
+ * Toggle one lifecycle state in the active filter set. Selecting every state
+ * collapses to "Everything" (empty set), and deselecting the last active state
+ * does the same so the user never lands on an empty-by-construction filter.
+ */
+export function toggleStateFilter(current: ReadonlySet<PRState>, state: PRState): Set<PRState> {
+    const next = new Set(current);
+    if (next.has(state)) {
+        next.delete(state);
+    } else {
+        next.add(state);
+    }
+    if (next.size === PR_STATES.length) return new Set<PRState>();
+    return next;
+}
+
+/**
+ * Whether an item passes the lifecycle state filter. An empty set ("Everything")
+ * matches every item; otherwise the item's state must be one of the selected
+ * states.
+ */
+export function itemMatchesStates(item: ReviewItem, states: ReadonlySet<PRState>): boolean {
+    return states.size === 0 || states.has(prState(item));
+}
+
+/**
+ * Format the selected state labels for the empty-state message:
+ * "" for Everything, "Open" for one, "Open or Draft" for two,
+ * "Open, Draft, or Merged" for three.
+ */
+export function formatStateFilterLabel(
+    states: ReadonlySet<PRState>,
+    labels: Record<PRState, string>
+): string {
+    const active = PR_STATES.filter(state => states.has(state)).map(state => labels[state]);
+    if (active.length === 0 || active.length === PR_STATES.length) return '';
+    if (active.length === 1) return active[0];
+    if (active.length === 2) return `${active[0]} or ${active[1]}`;
+    return `${active.slice(0, -1).join(', ')}, or ${active[active.length - 1]}`;
+}
+
 /**
  * The backend renders authors as `login` or `login (Full Name)`. Rows are dense,
  * so show just the login and keep the full string for the tooltip.

@@ -101,6 +101,10 @@ export function countByState(items: ReviewItem[]): StateCounts {
 }
 
 const VALID_PR_STATES = new Set<string>(PR_STATES);
+const VALID_REVIEW_EASE_LEVELS = new Set<string>(REVIEW_EASE_LEVELS);
+
+export const STATE_FILTER_KEY = 'prListStateFilter';
+export const PR_LIST_VIEW_STATE_KEY = 'crs.prListViewState';
 
 /**
  * Parse a persisted state filter from localStorage into the active state set.
@@ -134,6 +138,108 @@ export function serializeStateFilter(states: ReadonlySet<PRState>): string {
     const active = PR_STATES.filter(state => states.has(state));
     if (active.length === 0 || active.length === PR_STATES.length) return 'all';
     return active.join(',');
+}
+
+/** Load the persisted lifecycle state filter, falling back to "open" if storage is unavailable. */
+export function loadStateFilter(): Set<PRState> {
+    try {
+        return parseStateFilter(localStorage.getItem(STATE_FILTER_KEY));
+    } catch {
+        return new Set<PRState>(['open']);
+    }
+}
+
+/** Persist the lifecycle state filter to localStorage, ignoring storage errors. */
+export function saveStateFilter(states: ReadonlySet<PRState>): void {
+    try {
+        localStorage.setItem(STATE_FILTER_KEY, serializeStateFilter(states));
+    } catch {
+        // Private mode or blocked storage: the list still works, just without remembering.
+    }
+}
+
+/** Persisted narrowing filters and section collapse state for the PR list. */
+export interface PRListViewState {
+    query: string;
+    repos: Set<string>;
+    authors: Set<string>;
+    ease: Set<string>;
+    collapsedSections: Set<string>;
+}
+
+function emptyPRListViewState(): PRListViewState {
+    return {
+        query: '',
+        repos: new Set(),
+        authors: new Set(),
+        ease: new Set(),
+        collapsedSections: new Set(),
+    };
+}
+
+function parseStringSet(value: unknown, allowed?: ReadonlySet<string>): Set<string> {
+    const out = new Set<string>();
+    if (!Array.isArray(value)) return out;
+    for (const entry of value) {
+        if (typeof entry !== 'string' || !entry) continue;
+        if (allowed && !allowed.has(entry)) continue;
+        out.add(entry);
+    }
+    return out;
+}
+
+/**
+ * Parse the persisted PR list filters and collapsed sections from localStorage.
+ * Malformed or partial payloads fall back field-by-field to empty defaults so a
+ * corrupt entry never locks the list.
+ */
+export function parsePRListViewState(saved: string | null): PRListViewState {
+    if (!saved) return emptyPRListViewState();
+    try {
+        const parsed: unknown = JSON.parse(saved);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return emptyPRListViewState();
+        }
+        const record = parsed as Record<string, unknown>;
+        return {
+            query: typeof record.query === 'string' ? record.query : '',
+            repos: parseStringSet(record.repos),
+            authors: parseStringSet(record.authors),
+            ease: parseStringSet(record.ease, VALID_REVIEW_EASE_LEVELS),
+            collapsedSections: parseStringSet(record.collapsedSections),
+        };
+    } catch {
+        return emptyPRListViewState();
+    }
+}
+
+/** Serialize the PR list filters and collapsed sections for localStorage. */
+export function serializePRListViewState(state: PRListViewState): string {
+    return JSON.stringify({
+        query: state.query,
+        repos: Array.from(state.repos),
+        authors: Array.from(state.authors),
+        ease: Array.from(state.ease),
+        collapsedSections: Array.from(state.collapsedSections),
+    });
+}
+
+/** Load the persisted PR list view state, falling back to defaults if storage is unavailable. */
+export function loadPRListViewState(): PRListViewState {
+    try {
+        return parsePRListViewState(localStorage.getItem(PR_LIST_VIEW_STATE_KEY));
+    } catch {
+        return emptyPRListViewState();
+    }
+}
+
+/** Persist the PR list view state to localStorage, ignoring storage errors. */
+export function savePRListViewState(state: PRListViewState): void {
+    try {
+        localStorage.setItem(PR_LIST_VIEW_STATE_KEY, serializePRListViewState(state));
+    } catch {
+        // Private mode or blocked storage: the list still works, just without remembering.
+    }
 }
 
 /**

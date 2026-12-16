@@ -260,6 +260,54 @@ test.describe('PR list', () => {
         await expect(page.getByText('Fix gadget overflow')).toBeVisible();
     });
 
+    test('persists filters and collapsed sections across navigation and reloads', async ({
+        page,
+    }) => {
+        await page.goto('/');
+
+        // Collapse one section, narrow by repo + review ease + search query.
+        const myPRs = page.getByRole('button', { name: /My PRs/ });
+        await myPRs.click();
+        await expect(myPRs).toHaveAttribute('aria-expanded', 'false');
+
+        await page.getByRole('combobox', { name: 'Filter by repo' }).selectOption('widgets');
+        await page.getByRole('checkbox', { name: /^EASY/ }).check();
+        await page.getByRole('textbox', { name: 'Filter reviews' }).fill('greeting');
+        await expect(page.getByText('1 of 4')).toBeVisible();
+        await expect(page.getByText('Add greeting helper')).toBeVisible();
+
+        // Opening a PR and returning keeps the filters intact.
+        await page.getByText('Add greeting helper').click();
+        await expect(page.getByRole('heading', { name: 'Add greeting helper' })).toBeVisible();
+        await page.getByRole('button', { name: '← Back to List' }).click();
+
+        await expect(page.getByRole('textbox', { name: 'Filter reviews' })).toHaveValue('greeting');
+        await expect(page.getByRole('combobox', { name: 'Filter by repo' })).toHaveValue('widgets');
+        await expect(page.getByRole('checkbox', { name: /^EASY/ })).toBeChecked();
+        await expect(page.getByText('1 of 4')).toBeVisible();
+
+        // Reloading the page also preserves both filters and collapsed sections.
+        await page.reload();
+        await expect(page.getByRole('textbox', { name: 'Filter reviews' })).toHaveValue('greeting');
+        await expect(page.getByRole('combobox', { name: 'Filter by repo' })).toHaveValue('widgets');
+        await expect(page.getByRole('checkbox', { name: /^EASY/ })).toBeChecked();
+        await expect(page.getByText('1 of 4')).toBeVisible();
+
+        // Clearing filters restores all open PRs, while the previously collapsed
+        // section remains collapsed across reload.
+        await page.getByRole('button', { name: 'clear' }).first().click();
+        await expect(page.getByText('2 of 4')).toBeVisible();
+        await expect(myPRs).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByText('Fix gadget overflow')).toHaveCount(0);
+
+        await page.reload();
+        await expect(page.getByRole('textbox', { name: 'Filter reviews' })).toHaveValue('');
+        await expect(page.getByRole('combobox', { name: 'Filter by repo' })).toHaveValue('');
+        await expect(page.getByRole('checkbox', { name: /^EASY/ })).not.toBeChecked();
+        await expect(myPRs).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByText('Fix gadget overflow')).toHaveCount(0);
+    });
+
     test('shows an error with a working retry when the backend fails', async ({
         page,
         backend,

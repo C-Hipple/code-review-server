@@ -11,13 +11,19 @@ import {
     itemMatchesQuery,
     itemMatchesReviewEase,
     itemMatchesStates,
+    loadPRListViewState,
+    loadStateFilter,
     parseGitHubPRUrl,
+    parsePRListViewState,
     parseStateFilter,
     parseTags,
     prState,
     reviewEaseFacets,
     reviewEaseLevel,
     repoUrls,
+    savePRListViewState,
+    saveStateFilter,
+    serializePRListViewState,
     serializeStateFilter,
     toggleStateFilter,
     uniqueValues,
@@ -462,5 +468,120 @@ describe('ciFailingTitle', () => {
         expect(ciFailingTitle(item({ ci_status: 'failure', ci_failed_checks: checks }))).toBe(
             'CI failing: a, b, c, d, e and 2 more'
         );
+    });
+});
+
+describe('PR list view state persistence', () => {
+    test('parsePRListViewState returns empty defaults for missing or malformed input', () => {
+        const empty = {
+            query: '',
+            repos: new Set<string>(),
+            authors: new Set<string>(),
+            ease: new Set<string>(),
+            collapsedSections: new Set<string>(),
+        };
+        expect(parsePRListViewState(null)).toEqual(empty);
+        expect(parsePRListViewState('')).toEqual(empty);
+        expect(parsePRListViewState('{not json')).toEqual(empty);
+        expect(parsePRListViewState('[]')).toEqual(empty);
+        expect(parsePRListViewState('"hello"')).toEqual(empty);
+    });
+
+    test('round-trips query, filters, and collapsed sections including values with commas', () => {
+        const state = {
+            query: 'refactor, build',
+            repos: new Set(['widgets', 'repo,with,comma']),
+            authors: new Set(['alice', 'bob']),
+            ease: new Set(['easy', 'hard']),
+            collapsedSections: new Set(['Needs Review', 'Waiting, On Author']),
+        };
+        const serialized = serializePRListViewState(state);
+        expect(parsePRListViewState(serialized)).toEqual(state);
+    });
+
+    test('filters out invalid types, empty strings, and unknown review-ease levels', () => {
+        const parsed = parsePRListViewState(
+            JSON.stringify({
+                query: 123,
+                repos: ['widgets', '', 42, null],
+                authors: 'not-an-array',
+                ease: ['easy', 'impossible', '', 99],
+                collapsedSections: ['Needs Review', ''],
+            })
+        );
+        expect(parsed).toEqual({
+            query: '',
+            repos: new Set(['widgets']),
+            authors: new Set(),
+            ease: new Set(['easy']),
+            collapsedSections: new Set(['Needs Review']),
+        });
+    });
+
+    test('load/save helpers persist to localStorage and ignore storage errors', () => {
+        const store = new Map<string, string>();
+        const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            value: {
+                getItem: (key: string) => store.get(key) ?? null,
+                setItem: (key: string, value: string) => {
+                    store.set(key, value);
+                },
+            },
+        });
+        try {
+            const state = {
+                query: 'gadget',
+                repos: new Set(['gadgets']),
+                authors: new Set(['dave']),
+                ease: new Set(['medium']),
+                collapsedSections: new Set(['My PRs']),
+            };
+            savePRListViewState(state);
+            expect(loadPRListViewState()).toEqual(state);
+
+            saveStateFilter(new Set(['open', 'draft']));
+            expect(loadStateFilter()).toEqual(new Set(['open', 'draft']));
+        } finally {
+            if (original) Object.defineProperty(globalThis, 'localStorage', original);
+            else delete (globalThis as { localStorage?: unknown }).localStorage;
+        }
+
+        // Blocked storage falls back cleanly instead of throwing.
+        Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            value: {
+                getItem: () => {
+                    throw new Error('blocked');
+                },
+                setItem: () => {
+                    throw new Error('blocked');
+                },
+            },
+        });
+        try {
+            expect(loadPRListViewState()).toEqual({
+                query: '',
+                repos: new Set(),
+                authors: new Set(),
+                ease: new Set(),
+                collapsedSections: new Set(),
+            });
+            expect(loadStateFilter()).toEqual(new Set(['open']));
+            expect(() =>
+                savePRListViewState({
+                    query: 'x',
+                    repos: new Set(),
+                    authors: new Set(),
+                    ease: new Set(),
+                    collapsedSections: new Set(),
+                })
+            ).not.toThrow();
+            expect(() => saveStateFilter(new Set(['open']))).not.toThrow();
+        } finally {
+            if (original) Object.defineProperty(globalThis, 'localStorage', original);
+            else delete (globalThis as { localStorage?: unknown }).localStorage;
+        }
     });
 });

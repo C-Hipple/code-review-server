@@ -1164,6 +1164,7 @@ Agents are configured in the optional [`[Chat]`](configuration.md#review-chat) t
 | `builtin`       | bool   | True for the server's built-in agent, the preferred one; false (or omitted, from an older server) for the fallbacks. Clients mark it recommended |
 | `available`     | bool   | False when it can't run here: the program isn't installed, the built-in agent's API key isn't set, or config disables it |
 | `reason`        | string | Why it isn't available; omitted when it is |
+| `disabled`      | bool   | True when the config turned the agent off (its table's `Disabled`); omitted otherwise. The reviewer chose not to use it, so clients stop recommending a disabled built-in agent |
 | `models`        | `ChatModel[]` | `{id, name}` pairs to offer, the agent's own default first (`id` empty). Claude's are its aliases `opus`, `sonnet`, `haiku` unless `[Chat.Claude] Models` lists others; an ACP agent's (Antigravity's too) are the ones its table's `Models` lists, else those it offered when a session last opened; the built-in agent's are its default (named for the model it runs, `Default (gemini-flash-latest)`) then `[Chat.Builtin] Models` |
 | `default_model` | string | The model to preselect (`DefaultModel`); empty for the agent's default |
 

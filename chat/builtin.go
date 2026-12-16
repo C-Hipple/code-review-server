@@ -156,6 +156,7 @@ func (b *BuiltinBackend) Info() BackendInfo {
 	switch {
 	case s.Disabled:
 		info.Reason = "it is disabled in the config (" + table + " Disabled)"
+		info.Disabled = true
 	case !known:
 		info.Reason = fmt.Sprintf("its provider %q is none it can call (%s Provider: %q or %q)",
 			p, table, config.AIProviderGemini, config.AIProviderOpenRouter)

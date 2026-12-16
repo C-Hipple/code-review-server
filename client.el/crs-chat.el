@@ -112,9 +112,14 @@ agents installed on the machine are fallbacks."
   "What the buffer says when BACKEND is a fallback, or nil.
 A fallback is any agent but the built-in one, when the server lists that:
 the note says the built-in agent is recommended, and why it can't run
-when it can't."
+when it can't.  None when the reviewer chose the fallback in the server's
+config: the built-in agent turned off there (its `disabled'), or BACKEND
+named the default agent although the built-in one can run."
   (let ((builtin (crs--chat-builtin-backend)))
-    (when (and builtin backend (not (crs--chat-builtin-p backend)))
+    (when (and builtin backend (not (crs--chat-builtin-p backend))
+               (not (eq (cdr (assq 'disabled builtin)) t))
+               (not (and (crs--chat-available-p builtin)
+                         (equal (cdr (assq 'id backend)) (crs--chat-default-agent-id)))))
       (let ((name (cdr (assq 'name backend)))
             (reason (replace-regexp-in-string
                     "\\.\\'" "" (string-trim (or (cdr (assq 'reason builtin)) "")))))

@@ -98,6 +98,7 @@ func (b *ClaudeBackend) Info() BackendInfo {
 	switch argv, err := b.argv(); {
 	case s.Disabled:
 		info.Reason = "it is disabled in the config (" + table + " Disabled)"
+		info.Disabled = true
 	case err != nil:
 		info.Reason = "its command can't be read: " + err.Error()
 	default:

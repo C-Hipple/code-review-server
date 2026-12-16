@@ -296,7 +296,9 @@ defines (`C-c C-a`). The preferred one is the server's
 plugins and AI features, can run a plugin, and adds pending comments when you ask
 it to, which show in the review buffer once you sync it (`g`), for you to submit.
 Agents installed on the machine (Claude Code, Antigravity, any ACP agent) are
-marked "(fallback)", and the chat says so when a new session would use one. The
+marked "(fallback)", and the chat says so when a new session would use one, unless
+the server's config chose it: the built-in agent disabled there, or the fallback
+named as `[Chat] Agent` while the built-in agent can run. The
 chat opens in a window split off the bottom of the review's, which keeps the top
 three quarters (`crs-chat-window-height`), and shows the PR's most recent session,
 or a new one. The agent gets the PR's description and diff with your first

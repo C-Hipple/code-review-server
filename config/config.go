@@ -659,6 +659,19 @@ func IsPresetChatAgent(id string) bool {
 // OpenRouter its DefaultModel, from [AI] DefaultModel when it sets none. An
 // unknown id gets the zero settings.
 func (c Config) ChatBackend(id string) ChatBackendSettings {
+	s := c.chatTable(id)
+	if s.Protocol == ChatProtocolBuiltin {
+		s.Provider = c.ChatProvider(s)
+		if s.Provider == AIProviderOpenRouter && strings.TrimSpace(s.DefaultModel) == "" && len(s.Models) == 0 {
+			s.DefaultModel = strings.TrimSpace(c.AI.DefaultModel)
+		}
+	}
+	return s
+}
+
+// chatTable is the agent id's table as the config writes it, with only its
+// protocol filled in; nothing for an agent the config doesn't define.
+func (c Config) chatTable(id string) ChatBackendSettings {
 	var s ChatBackendSettings
 	switch id {
 	case ChatBackendBuiltin:
@@ -679,12 +692,6 @@ func (c Config) ChatBackend(id string) ChatBackendSettings {
 		s.Protocol = strings.TrimSpace(s.Protocol)
 		if s.Protocol == "" {
 			s.Protocol = ChatProtocolACP
-		}
-	}
-	if s.Protocol == ChatProtocolBuiltin {
-		s.Provider = c.ChatProvider(s)
-		if s.Provider == AIProviderOpenRouter && strings.TrimSpace(s.DefaultModel) == "" && len(s.Models) == 0 {
-			s.DefaultModel = strings.TrimSpace(c.AI.DefaultModel)
 		}
 	}
 	return s

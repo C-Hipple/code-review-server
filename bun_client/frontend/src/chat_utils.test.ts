@@ -179,6 +179,19 @@ describe('agentBackend and pickModel', () => {
         expect(fallbackNote([claude, hermes], claude)).toBeNull();
         expect(fallbackNote(null, claude)).toBeNull();
         expect(fallbackNote([builtin, claude], null)).toBeNull();
+        // Nor when the reviewer chose the fallback in the config: the built-in
+        // agent turned off, or the fallback named the default while the
+        // built-in one could run.
+        const off = { ...down, reason: 'it is disabled in the config', disabled: true };
+        expect(fallbackNote([off, claude], claude, 'claude')).toBeNull();
+        expect(fallbackNote([off, claude], claude)).toBeNull();
+        expect(fallbackNote([builtin, claude], claude, 'claude')).toBeNull();
+        // Picking a fallback that isn't the default still gets the note, as
+        // does the default when the built-in agent can't run.
+        expect(fallbackNote([builtin, claude, hermes], hermes, 'claude')).toContain(
+            'Hermes is a fallback: the built-in agent is recommended.'
+        );
+        expect(fallbackNote([down, claude], claude, 'claude')).toContain("isn't available");
     });
 
     test('carry a session over only to another agent that can run', () => {

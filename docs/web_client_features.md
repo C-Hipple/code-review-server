@@ -889,7 +889,9 @@ or × closes it. On a touch screen the button toggles it.
   *(recommended)*, the rest under *Fallbacks: agents on this machine*; the default
   is marked *(default)* and one that can't run *(unavailable)* — picking that one
   says why, and it can't be written to. A new session with a fallback says so under
-  the intro, and why the built-in agent isn't used when it can't run (`fallbackNote`). The pick
+  the intro, and why the built-in agent isn't used when it can't run (`fallbackNote`),
+  unless the server's config chose the fallback: the built-in agent disabled there
+  (`disabled`), or the fallback named as the default while the built-in one can run. The pick
   holds for the new sessions started while the PR is open; the next PR starts at the
   default again. The agent's models are offered when it has more than its default,
   the one picked remembered per browser and per agent. The first message (Enter

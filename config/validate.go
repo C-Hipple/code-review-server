@@ -167,7 +167,11 @@ func validateChat(cfg *Config) []ValidationError {
 // field, against what its protocol reads: an agent on the built-in protocol
 // runs in the server, so it has no command or environment of its own, and
 // calls an LLM API it can reach; any other runs a command, and has no
-// Provider.
+// Provider. What an agent on the built-in protocol only inherits from [AI] -
+// the built-in agent needs no table - isn't held against the config: a
+// config whose [AI] DefaultProvider is OpenRouter with no DefaultModel, its
+// features each naming their own, is fine, and the agent then says it can't
+// run (BuiltinBackend.Info). Nor is a disabled agent's provider checked.
 func validateChatAgent(cfg *Config, id, field string) []ValidationError {
 	s := cfg.ChatBackend(id)
 	if s.Protocol != ChatProtocolBuiltin {
@@ -185,6 +189,9 @@ func validateChatAgent(cfg *Config, id, field string) []ValidationError {
 	if len(s.Env) > 0 {
 		problems = append(problems, rootError(field+".Env",
 			"the built-in agent runs in the server and reads its API key from the server's environment (GEMINI_API_KEY, OPENROUTER_API_KEY)"))
+	}
+	if s.Disabled || strings.TrimSpace(cfg.chatTable(id).Provider) == "" {
+		return problems
 	}
 	switch s.Provider {
 	case AIProviderGemini:

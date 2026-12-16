@@ -295,6 +295,30 @@ func TestValidateChecksTheChatAgents(t *testing.T) {
 	if problems := Validate(cfg); len(problems) != 0 {
 		t.Errorf("problems = %v", problems)
 	}
+	// What the built-in agent only inherits from [AI] isn't held against
+	// the config: OpenRouter there with no model, each feature naming its
+	// own, was fine before the agent and still is.
+	for _, chat := range []ChatSettings{
+		{},
+		{Builtin: ChatBackendSettings{Name: "Reviewer"}},
+		{Agents: map[string]ChatBackendSettings{"x": {Protocol: ChatProtocolBuiltin}}},
+	} {
+		cfg := withChat(chat)
+		cfg.AI.DefaultProvider = AIProviderOpenRouter
+		cfg.AIFeatures = []AIFeature{{ID: "review-ease", Enabled: true, Model: "vendor/m"}}
+		if problems := Validate(cfg); len(problems) != 0 {
+			t.Errorf("an agent inheriting OpenRouter from [AI] (%+v): problems = %v", chat, problems)
+		}
+	}
+	// Nor is a disabled agent's provider.
+	for _, builtin := range []ChatBackendSettings{
+		{Disabled: true, Provider: AIProviderOpenRouter},
+		{Disabled: true, Provider: "command"},
+	} {
+		if problems := Validate(withChat(ChatSettings{Builtin: builtin})); len(problems) != 0 {
+			t.Errorf("a disabled agent (%+v): problems = %v", builtin, problems)
+		}
+	}
 }
 
 func TestUpdateRenderKeepsChatAgents(t *testing.T) {

@@ -74,6 +74,10 @@ type BackendInfo struct {
 	// installed, or config disables it — and Reason says why.
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// Disabled is true when the config turned the agent off (its table's
+	// Disabled): the reviewer chose not to use it, so clients needn't keep
+	// suggesting it.
+	Disabled bool `json:"disabled,omitempty"`
 	// Models are the models to offer, the backend's own default first (its ID
 	// empty). DefaultModel is the one to pick when a chat names none.
 	Models       []Model `json:"models"`

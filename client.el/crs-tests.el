@@ -3299,9 +3299,26 @@ known to begin with, and the chat buffers are killed after."
     (should (equal (crs--chat-fallback-note claude)
                    (concat "Claude Code is a fallback: the built-in agent, which is recommended, "
                            "isn't available: GEMINI_API_KEY isn't set in the server's environment.")))
+    ;; The default when the built-in agent can't run still gets the note.
+    (let ((crs-chat-agent "claude"))
+      (should (crs--chat-fallback-note claude)))
     ;; A server without the built-in agent has no fallbacks.
     (setq crs-chat-backends crs-test--chat-agents)
-    (should-not (crs--chat-fallback-note claude))))
+    (should-not (crs--chat-fallback-note claude))
+    ;; Nor is there one when the reviewer chose the fallback in the config:
+    ;; the built-in agent turned off, or the fallback named the default
+    ;; while the built-in one could run.
+    (setq crs-chat-backends
+          (vconcat [((id . "builtin") (name . "Built-in agent") (available . :json-false) (builtin . t)
+                     (disabled . t) (reason . "it is disabled in the config ([Chat.Builtin] Disabled)")
+                     (models . []) (default_model . ""))]
+                   crs-test--chat-agents))
+    (should-not (crs--chat-fallback-note claude))
+    (setq crs-chat-backends crs-test--chat-agents-with-builtin)
+    (let ((crs-chat-agent "claude"))
+      (should-not (crs--chat-fallback-note claude))
+      ;; Picking another fallback still gets it.
+      (should (crs--chat-fallback-note (aref crs-chat-backends 2))))))
 
 (ert-deftest crs-test-chat-select-agent-forks-a-started-session ()
   "Picking another agent in a started session forks it to that agent, when asked to."

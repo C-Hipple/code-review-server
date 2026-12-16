@@ -608,7 +608,7 @@ function Conversation({
 }: ConversationProps) {
     const { chat } = state;
     const running = chat?.status === 'running';
-    const fallback = fallbackNote(state.backends, selected ?? null);
+    const fallback = fallbackNote(state.backends, selected ?? null, state.defaultAgent);
 
     // Follow the conversation as it grows, unless the reviewer scrolled up to read.
     const listRef = useRef<HTMLDivElement>(null);

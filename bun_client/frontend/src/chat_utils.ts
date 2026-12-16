@@ -39,6 +39,8 @@ export interface ChatBackendInfo {
      * fallbacks. Absent from a server older than it.
      */
     builtin?: boolean;
+    /** True when the server's config turned it off: the reviewer chose not to use it. */
+    disabled?: boolean;
 }
 
 export type ChatStatus = 'idle' | 'running';
@@ -218,14 +220,19 @@ export function builtinAgent(backends: ChatBackendInfo[] | null): ChatBackendInf
 /**
  * What the panel says when a new session would talk to a fallback agent
  * while the server has a built-in one: that the built-in one is recommended,
- * and why it can't run when it can't. Null otherwise.
+ * and why it can't run when it can't. Null otherwise, and when the reviewer
+ * chose the fallback in the server's config: the built-in agent turned off
+ * there, or the fallback named as the default (`defaultAgent`) although the
+ * built-in one could run.
  */
 export function fallbackNote(
     backends: ChatBackendInfo[] | null,
-    selected: ChatBackendInfo | null
+    selected: ChatBackendInfo | null,
+    defaultAgent = ''
 ): string | null {
     const builtin = builtinAgent(backends);
-    if (!builtin || !selected || selected.builtin) return null;
+    if (!builtin || !selected || selected.builtin || builtin.disabled) return null;
+    if (builtin.available && selected.id === defaultAgent) return null;
     if (!builtin.available) {
         const reason = (builtin.reason ?? '').trim().replace(/\.$/, '');
         return `${selected.name} is a fallback: the built-in agent, which is recommended, isn't available${reason ? `: ${reason}` : ''}.`;

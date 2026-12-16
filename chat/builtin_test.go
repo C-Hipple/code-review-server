@@ -219,11 +219,11 @@ func TestBuiltinInfo(t *testing.T) {
 	}
 
 	settings.Disabled = true
-	if info := b.Info(); info.Available || !strings.Contains(info.Reason, "[Chat.Builtin] Disabled") {
+	if info := b.Info(); info.Available || !info.Disabled || !strings.Contains(info.Reason, "[Chat.Builtin] Disabled") {
 		t.Errorf("disabled: %+v", info)
 	}
 	settings = config.ChatBackendSettings{Provider: "command"}
-	if info := b.Info(); info.Available || !strings.Contains(info.Reason, `its provider "command"`) {
+	if info := b.Info(); info.Available || info.Disabled || !strings.Contains(info.Reason, `its provider "command"`) {
 		t.Errorf("an unknown provider: %+v", info)
 	}
 }

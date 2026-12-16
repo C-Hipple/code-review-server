@@ -110,6 +110,179 @@ export function isChangeFor(change: PRRef, pr: PRRef): boolean {
     );
 }
 
+/**
+ * Sent when the review list GetAllReviews serves is no longer the one it last
+ * served: a workflow cycle added or dropped PRs, or a row reads differently
+ * (CI, review ease, ...). A page showing the list reads it again.
+ */
+export const REVIEWS_CHANGED_EVENT = 'Server.ReviewsChanged';
+
+/** One row of the review list: a PR under one section. */
+export interface ReviewListPR extends PRRef {
+    title: string;
+    section: string;
+}
+
+export interface ReviewsChanged {
+    /** Rows the list has now that it didn't. */
+    added: ReviewListPR[];
+    /** Rows it had that are gone. */
+    removed: ReviewListPR[];
+    /** Rows on both that read differently. */
+    changed: ReviewListPR[];
+    /** How many rows the list has now. */
+    count: number;
+}
+
+function parseListRows(value: unknown): ReviewListPR[] {
+    if (!Array.isArray(value)) return [];
+    const rows: ReviewListPR[] = [];
+    for (const entry of value) {
+        const pr = parsePRRef(entry);
+        if (!pr) continue;
+        rows.push({
+            owner: pr.owner,
+            repo: pr.repo,
+            number: pr.number,
+            title: text(pr.title),
+            section: text(pr.section),
+        });
+    }
+    return rows;
+}
+
+export function parseReviewsChanged(data: unknown): ReviewsChanged | null {
+    if (typeof data !== 'object' || data === null) return null;
+    const { added, removed, changed, count } = data as Record<string, unknown>;
+    return {
+        added: parseListRows(added),
+        removed: parseListRows(removed),
+        changed: parseListRows(changed),
+        count: typeof count === 'number' ? count : 0,
+    };
+}
+
+/** The PRs in `rows`, each once however many sections list it. */
+function distinctPRs(rows: ReviewListPR[]): ReviewListPR[] {
+    const seen: ReviewListPR[] = [];
+    for (const row of rows) {
+        if (!seen.some(pr => isChangeFor(pr, row))) seen.push(row);
+    }
+    return seen;
+}
+
+/**
+ * What a toast says about a change to the list: the PRs that joined it and
+ * the ones that left it, by PR rather than row, so a PR moving between
+ * sections is neither. Null when no PR came or went — a row reading
+ * differently only refreshes the page.
+ */
+export function reviewsChangedMessage(change: ReviewsChanged): string | null {
+    const added = distinctPRs(change.added);
+    const removed = distinctPRs(change.removed);
+    const joined = added.filter(pr => !removed.some(r => isChangeFor(r, pr)));
+    const left = removed.filter(pr => !added.some(a => isChangeFor(a, pr)));
+    const lines: string[] = [];
+    const describe = (prs: ReviewListPR[], one: string, many: string) => {
+        if (prs.length === 0) return;
+        if (prs.length > SHOWN_UPDATES) {
+            lines.push(`${prs.length} ${many}`);
+            return;
+        }
+        for (const pr of prs) {
+            lines.push(`${one} ${pr.repo}#${pr.number}${pr.title ? `: ${pr.title}` : ''}`);
+        }
+    };
+    describe(joined, 'New:', 'new PRs in the list');
+    describe(left, 'Gone:', 'PRs left the list');
+    return lines.length > 0 ? lines.join('\n') : null;
+}
+
+/**
+ * Several list changes as one, oldest first: a row that came and then went
+ * (or went and came back) cancels out, and the count is the newest's. Null
+ * for none.
+ */
+export function mergeReviewsChanged(changes: ReviewsChanged[]): ReviewsChanged | null {
+    if (changes.length === 0) return null;
+    const rowKey = (row: ReviewListPR) =>
+        `${row.section}\u0000${row.owner.toLowerCase()}/${row.repo.toLowerCase()}#${row.number}`;
+    const added = new Map<string, ReviewListPR>();
+    const removed = new Map<string, ReviewListPR>();
+    const changed = new Map<string, ReviewListPR>();
+    for (const change of changes) {
+        for (const row of change.removed) {
+            const key = rowKey(row);
+            changed.delete(key);
+            if (added.has(key)) added.delete(key);
+            else removed.set(key, row);
+        }
+        for (const row of change.added) {
+            const key = rowKey(row);
+            if (removed.has(key)) {
+                removed.delete(key);
+                changed.set(key, row);
+            } else added.set(key, row);
+        }
+        for (const row of change.changed) {
+            const key = rowKey(row);
+            if (added.has(key)) added.set(key, row);
+            else changed.set(key, row);
+        }
+    }
+    return {
+        added: [...added.values()],
+        removed: [...removed.values()],
+        changed: [...changed.values()],
+        count: changes[changes.length - 1].count,
+    };
+}
+
+/**
+ * What `change` means to a page that showed `before` and now shows `after`.
+ * The server measures from the list it last announced, so it may name a PR
+ * the page already had (its read was newer) or miss one it didn't: the rows
+ * that came and went are the page's own, and only the changed rows still on
+ * it, and not new to it, are kept.
+ */
+export function listChangeSeen(
+    before: ReviewListPR[],
+    after: ReviewListPR[],
+    change: ReviewsChanged
+): ReviewsChanged {
+    const rowKey = (row: ReviewListPR) =>
+        `${row.section}\u0000${row.owner.toLowerCase()}/${row.repo.toLowerCase()}#${row.number}`;
+    const asRow = ({ owner, repo, number, title, section }: ReviewListPR): ReviewListPR => ({
+        owner,
+        repo,
+        number,
+        title,
+        section,
+    });
+    const had = new Set(before.map(rowKey));
+    const has = new Set(after.map(rowKey));
+    return {
+        added: after.filter(row => !had.has(rowKey(row))).map(asRow),
+        removed: before.filter(row => !has.has(rowKey(row))).map(asRow),
+        changed: change.changed.filter(row => had.has(rowKey(row)) && has.has(rowKey(row))),
+        count: after.length,
+    };
+}
+
+/**
+ * Calls `listener` with each review-list change the server announces.
+ * Returns the unsubscribe.
+ */
+export function onReviewsChanged(
+    events: ServerEvents,
+    listener: (change: ReviewsChanged) => void
+): () => void {
+    return events.on(REVIEWS_CHANGED_EVENT, data => {
+        const change = parseReviewsChanged(data);
+        if (change) listener(change);
+    });
+}
+
 /** Heartbeats that can go missing before the server is taken for gone. */
 export const MISSED_HEARTBEATS = 3;
 

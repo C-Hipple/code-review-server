@@ -109,6 +109,24 @@ The notification says what changed, not what it changed to: a client showing the
 
 Deliveries come in bursts — a push sets off one per check, then the section change — so expect several of these close together for one PR, and refetch once per burst rather than once per notification.
 
+### `Server.ReviewsChanged`
+
+Sent when the review list [`GetAllReviews`](#rpchandlergetallreviews) serves is no longer the one it last served: a workflow cycle added or dropped PRs or rewrote their rows (title, tags, CI, merge conflicts, ranking), or an applied AI feature (review-ease) rated a PR. The server keeps a digest of the list (its items and its org text, as served without diffs or comments) as it last announced it, or as first read before that, and checks again, a second after things quieten, at the end of each workflow cycle, as an AI result lands and after a `SyncPR` that pulled in something new; when the list differs it sends this and keeps the new list as the baseline. Nothing is sent before a client has read the list at all. The baseline is shared by every client of the process (every tab behind the web bridge), so a client's read (without `Peek`) doesn't move it: another client may still show the older list. A read that finds the list other than the baseline only makes the next check announce, even if the list has come back to the baseline since (with empty lists, then). So a client may be told of a change it already read: work out what it means from your own list, as the web client does for its toast. A check that another check's announcement overtakes while it renders is dropped and made again, so a change is never announced backwards. A client showing the list reads it again with `GetAllReviews`.
+
+```json
+{"method": "Server.ReviewsChanged", "params": [{"added": [{"owner": "acme", "repo": "widgets", "number": 42, "title": "Add greeting helper", "section": "Needs Review"}], "removed": [], "changed": [{"owner": "acme", "repo": "gadgets", "number": 7, "title": "Fix gadget overflow", "section": "Needs Review"}], "count": 12, "time": "2026-12-15T14:02:11Z"}], "id": null}
+```
+
+| Field     | Type     | Description |
+|-----------|----------|-------------|
+| `added`   | object[] | Rows the list has now that it didn't: each `owner`, `repo`, `number`, `title` and `section`. A PR listed in two sections is two rows, so one moving between sections is in both `added` and `removed` |
+| `removed` | object[] | Rows it had that are gone, as `added` |
+| `changed` | object[] | Rows on both that read differently, as `added` |
+| `count`   | int      | How many rows the list has now |
+| `time`    | string   | The server's clock when it was sent (RFC 3339) |
+
+All three lists can be empty when only the org text's details or the order changed.
+
 ### `Server.ChatChanged`
 
 Sent each time what [`GetChat`](#rpchandlergetchat) returns for a [review chat](#review-chat) changes: the reviewer's message is stored and the agent starts (`running`), each step of its turn lands (a tool call, a finished block of the reply, the reply being written growing — that last at most five times a second), and the turn ends, is stopped, or the chat is deleted (`idle`); also when a chat is forked (naming the new chat) or renamed. A client showing the chat reads `GetChat` again when one names it, instead of polling, and one listing the PR's sessions lists them again (`ListChats`). Like the others it names what changed, never the messages.
@@ -150,7 +168,7 @@ A simple health check / test method.
 
 ### `RPCHandler.Subscribe`
 
-Turns on [server notifications](#server-notifications) for this connection: a `Server.Heartbeat` every interval, and any event the server sends — [`Server.PluginOutputChanged`](#serverpluginoutputchanged) and [`Server.AIOutputChanged`](#serveraioutputchanged) as plugin and AI runs start and land, and a [`Server.PRUpdated`](#serverprupdated) for each PR a webhook delivery or a submitted review changes. Calling it again changes the interval.
+Turns on [server notifications](#server-notifications) for this connection: a `Server.Heartbeat` every interval, and any event the server sends — [`Server.PluginOutputChanged`](#serverpluginoutputchanged) and [`Server.AIOutputChanged`](#serveraioutputchanged) as plugin and AI runs start and land, a [`Server.PRUpdated`](#serverprupdated) for each PR a webhook delivery or a submitted review changes, and a [`Server.ReviewsChanged`](#serverreviewschanged) when the review list changes. Calling it again changes the interval.
 
 **Arguments** (`SubscribeArgs`):
 | Field             | Type | Required | Description                                                          |
@@ -182,6 +200,12 @@ Fetches all review sections from the local database, rendered as org-mode format
 ```json
 {}
 ```
+
+| Field             | Type | Description |
+|-------------------|------|-------------|
+| `IncludeDiff`     | bool | Put each PR's diff in `content` |
+| `IncludeComments` | bool | Put each PR's comments in `content` |
+| `Peek`            | bool | Read the list without counting as a client showing it, so the read can't make [`Server.ReviewsChanged`](#serverreviewschanged) announce. For a tool reading the list beside a client that shows it |
 
 **Reply** (`GetReviewsReply`):
 | Field     | Type         | Description                                       |

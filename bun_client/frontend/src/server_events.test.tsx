@@ -8,8 +8,11 @@ import {
     heartbeatReducer,
     INITIAL_HEARTBEAT_STATE,
     isChangeFor,
+    listChangeSeen,
+    mergeReviewsChanged,
     onPRUpdates,
     onReconnect,
+    onReviewsChanged,
     parseAIOutputChanged,
     parseHeartbeat,
     parsePluginOutputChanged,
@@ -17,7 +20,11 @@ import {
     PLUGIN_OUTPUT_CHANGED_EVENT,
     PR_UPDATED_EVENT,
     prUpdateMessage,
+    parseReviewsChanged,
+    REVIEWS_CHANGED_EVENT,
+    reviewsChangedMessage,
     ServerEvents,
+    type ReviewsChanged,
     type EventStream,
     type Heartbeat,
     type PRUpdate,
@@ -459,5 +466,110 @@ describe('onPRUpdates', () => {
         expect(pending.size).toBe(0);
         expect(flushed).toBe(0);
         expect(opened[0].closed).toBe(true);
+    });
+});
+
+describe('review list changes', () => {
+    const row = (repo: string, number: number, title = '', section = 'Mine') => ({
+        owner: 'acme',
+        repo,
+        number,
+        title,
+        section,
+    });
+
+    test('parses a notification, dropping rows that name no PR', () => {
+        expect(
+            parseReviewsChanged({
+                added: [row('app', 1, 'Fix'), { repo: 'app' }],
+                removed: 'nope',
+                changed: [row('lib', 2)],
+                count: 4,
+            })
+        ).toEqual({
+            added: [row('app', 1, 'Fix')],
+            removed: [],
+            changed: [row('lib', 2)],
+            count: 4,
+        });
+        expect(parseReviewsChanged(null)).toBeNull();
+    });
+
+    test('names the PRs that came and went, not those that moved section', () => {
+        const change: ReviewsChanged = {
+            added: [
+                row('app', 1, 'Fix'),
+                row('app', 2, 'Move', 'Team'),
+                row('app', 1, 'Fix', 'Team'),
+            ],
+            removed: [row('lib', 3, 'Old'), row('app', 2, 'Move')],
+            changed: [],
+            count: 3,
+        };
+        expect(reviewsChangedMessage(change)).toBe('New: app#1: Fix\nGone: lib#3: Old');
+    });
+
+    test('sums up many PRs, and says nothing when only rows changed', () => {
+        const many = [1, 2, 3, 4].map(n => row('app', n));
+        expect(reviewsChangedMessage({ added: many, removed: [], changed: [], count: 4 })).toBe(
+            '4 new PRs in the list'
+        );
+        expect(
+            reviewsChangedMessage({ added: [], removed: [], changed: [row('app', 1)], count: 1 })
+        ).toBeNull();
+    });
+
+    test('hands each notification to the listener', () => {
+        const { events, opened } = hub();
+        const seen: ReviewsChanged[] = [];
+        const off = onReviewsChanged(events, change => seen.push(change));
+        opened[0].emit(REVIEWS_CHANGED_EVENT, JSON.stringify({ added: [row('app', 1)], count: 1 }));
+        off();
+        opened[0].emit(REVIEWS_CHANGED_EVENT, JSON.stringify({ count: 0 }));
+        expect(seen).toEqual([{ added: [row('app', 1)], removed: [], changed: [], count: 1 }]);
+    });
+
+    test('merges changes that piled up, a row that came and went cancelling out', () => {
+        expect(mergeReviewsChanged([])).toBeNull();
+        expect(
+            mergeReviewsChanged([
+                {
+                    added: [row('app', 1), row('app', 2)],
+                    removed: [row('lib', 3)],
+                    changed: [],
+                    count: 5,
+                },
+                {
+                    added: [row('lib', 3)],
+                    removed: [row('app', 2)],
+                    changed: [row('app', 1, 'Renamed')],
+                    count: 5,
+                },
+            ])
+        ).toEqual({
+            added: [row('app', 1, 'Renamed')],
+            removed: [],
+            changed: [row('lib', 3)],
+            count: 5,
+        });
+    });
+
+    test("names what came and went from the page's own list", () => {
+        const before = [row('app', 1, 'Fix'), row('app', 2, 'Old')];
+        const after = [row('app', 1, 'Fix'), row('app', 3, 'Mine')];
+        // The server, measuring from an older list, names #2 and #3 as both
+        // new and #1 as changed; this page already had #1 and #2.
+        const change: ReviewsChanged = {
+            added: [row('app', 2, 'Old'), row('app', 3, 'Mine')],
+            removed: [],
+            changed: [row('app', 1, 'Fix')],
+            count: 2,
+        };
+        expect(listChangeSeen(before, after, change)).toEqual({
+            added: [row('app', 3, 'Mine')],
+            removed: [row('app', 2, 'Old')],
+            changed: [row('app', 1, 'Fix')],
+            count: 2,
+        });
     });
 });

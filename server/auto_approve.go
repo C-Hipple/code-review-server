@@ -234,6 +234,8 @@ func onAIOutputChanged(owner, repo string, number int, feature, status string) {
 		}
 		return
 	}
+	// A result may change a row of the list: review-ease's rating, say.
+	NoteReviewListMayHaveChanged()
 	switch feature {
 	case ai.ReviewEaseID:
 		go checkAutoApprove(owner, repo, number)

@@ -369,8 +369,10 @@ test.describe('PR list', () => {
             title: 'Add greeting helper',
             url: expect.stringContaining('/acme/widgets/pull/42'),
         });
+        // A peek: a tool's read doesn't move the baseline the server measures
+        // Server.ReviewsChanged from for a page showing the list.
         expect(await backend.calls('GetAllReviews')).toEqual([
-            { method: 'RPCHandler.GetAllReviews', params: {} },
+            { method: 'RPCHandler.GetAllReviews', params: { Peek: true } },
         ]);
     });
 

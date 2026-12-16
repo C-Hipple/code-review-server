@@ -367,7 +367,9 @@ Bun.serve<{
         // a `crs` of their own: `curl localhost:5172/api/prs`. Just the items,
         // as `{ "items": [...] }`, without the org-mode rendering.
         if (url.pathname === '/api/prs' && req.method === 'GET') {
-            return handleRpc('RPCHandler.GetAllReviews', [{}], result => ({
+            // Peek: a tool reading the list isn't a page showing it, so it
+            // mustn't stop the server announcing changes to that page.
+            return handleRpc('RPCHandler.GetAllReviews', [{ Peek: true }], result => ({
                 items: (result as { items: unknown[] }).items,
             }));
         }

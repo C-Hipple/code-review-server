@@ -27,8 +27,11 @@
 (require 'parse-time)
 (require 'hl-line)
 (require 'text-property-search)
+(require 'seq)
+(require 'subr-x)
 
 (declare-function crs-get-reviews "crs-list-mode")
+(declare-function crs--get-reviews-org "crs-list-mode" (&optional quiet after))
 (declare-function crs-start-review-at-point "crs-review")
 
 ;;; --- Options ---
@@ -44,11 +47,13 @@ by hand (TAB on its heading) stays so as the list is read again."
   :group 'crs)
 
 (defcustom crs-dashboard-auto-refresh t
-  "Non-nil: read the list again when the server says a PR changed.
+  "Non-nil: read the list again when the server says it changed.
 The server announces each PR a webhook delivery or a submitted review
-changed (Server.PRUpdated); the list is read again
+changed (Server.PRUpdated), and a review list a workflow cycle changed
+\(Server.ReviewsChanged); the list is read again
 `crs-dashboard-refresh-delay' seconds after the last of a burst, keeping
-each window's place."
+each window's place.  It covers the org outline (`crs-list-style' `org')
+too."
   :type 'boolean
   :group 'crs)
 
@@ -213,6 +218,10 @@ A section not in it is folded as `crs-dashboard-folded-sections' says.")
 
 (defvar-local crs-dashboard--width nil
   "The width, in columns, the buffer was last drawn for.")
+
+(defvar crs-dashboard--announce nil
+  "Non-nil when a Server.ReviewsChanged awaits the next quiet read.
+That read says which PRs came and went from what the buffer showed.")
 
 (defvar crs-dashboard--refresh-timer nil
   "The timer that reads the list again after a burst of PR changes.")
@@ -964,8 +973,9 @@ BUFFER keeps what was folded, opened and filtered in it before."
     (crs-dashboard--redraw))
   buffer)
 
-(defun crs-dashboard--fetch (buffer &optional show)
-  "Read the list from the server into BUFFER, displaying it when SHOW."
+(defun crs-dashboard--fetch (buffer &optional show after)
+  "Read the list from the server into BUFFER, displaying it when SHOW.
+AFTER, when given, is called with no arguments once it is drawn."
   (crs--send-request
    "RPCHandler.GetAllReviews"
    ;; The dashboard reads the items; the org text only for the details
@@ -985,6 +995,7 @@ BUFFER keeps what was folded, opened and filtered in it before."
          ;; Displayed first, so it is drawn for its window's width.
          (when show (display-buffer buffer))
          (crs-dashboard-show result buffer)
+         (when after (funcall after))
          (when show
            (message "%d PRs in '%s'" (length (cdr (assq 'items result)))
                     (buffer-name buffer)))))))))
@@ -1002,18 +1013,86 @@ BUFFER keeps what was folded, opened and filtered in it before."
          (eq (buffer-local-value 'major-mode buffer) 'crs-dashboard-mode)
          buffer)))
 
+(defun crs--reviews-list-buffer ()
+  "The live reviews buffer, as a dashboard or the org outline, or nil."
+  (let ((buffer (get-buffer crs-reviews-buffer-name)))
+    (and buffer
+         (memq (buffer-local-value 'major-mode buffer)
+               '(crs-dashboard-mode crs-list-mode))
+         buffer)))
+
 (defun crs-dashboard--refresh-quietly ()
-  "Read the list again into the dashboard, if it is still open."
+  "Read the list again into the reviews buffer, if it is still open.
+A dashboard redraws keeping its place; the org outline is read again
+keeping its folds and place (`crs--get-reviews-org')."
   (setq crs-dashboard--refresh-timer nil)
-  (let ((buffer (crs-dashboard--buffer)))
+  (let ((buffer (crs--reviews-list-buffer)))
     (when (and buffer crs--process (process-live-p crs--process))
-      (crs-dashboard--fetch buffer))))
+      (let ((after
+             (when crs-dashboard--announce
+               (setq crs-dashboard--announce nil)
+               (let ((before (crs--reviews-buffer-pr-keys buffer)))
+                 (lambda ()
+                   (let ((text (crs--reviews-changed-message
+                                before (crs--reviews-buffer-pr-keys buffer))))
+                     (when text (message "%s" text))))))))
+        (if (eq (buffer-local-value 'major-mode buffer) 'crs-dashboard-mode)
+            (crs-dashboard--fetch buffer nil after)
+          (crs--get-reviews-org t after))))))
+
+(defconst crs-dashboard--refresh-methods
+  '("Server.PRUpdated" "Server.ReviewsChanged")
+  "The notifications after which the reviews buffer reads the list again.")
+
+(defun crs--reviews-buffer-pr-keys (buffer)
+  "The PRs BUFFER lists, as \"owner/repo#number\" strings, each once.
+A dashboard's from its items; the org outline's from the PR URLs in it."
+  (with-current-buffer buffer
+    (delete-dups
+     (if (derived-mode-p 'crs-dashboard-mode)
+         (mapcar (lambda (item)
+                   (format "%s/%s#%s" (cdr (assq 'owner item)) (cdr (assq 'repo item))
+                           (cdr (assq 'number item))))
+                 crs-dashboard--items)
+       (let (keys)
+         (save-excursion
+           (goto-char (point-min))
+           (while (re-search-forward
+                   "https?://[^/ \t\n]+/\\([^/ \t\n]+\\)/\\([^/ \t\n]+\\)/pull/\\([0-9]+\\)"
+                   nil t)
+             (push (format "%s/%s#%s" (match-string-no-properties 1)
+                           (match-string-no-properties 2)
+                           (match-string-no-properties 3))
+                   keys)))
+         (nreverse keys))))))
+
+(defun crs--reviews-changed-message (before after)
+  "What to say about the list going from BEFORE to AFTER, or nil.
+Both are PR keys (`crs--reviews-buffer-pr-keys'): what the buffer showed
+and shows now.  The server's own added and removed rows are measured
+from the list it last announced, so may name a PR this buffer already
+had; this names only what came and went here."
+  (let ((joined (seq-difference after before))
+        (left (seq-difference before after))
+        (parts nil))
+    (when joined
+      (push (format "new: %s" (string-join joined ", ")) parts))
+    (when left
+      (push (format "gone: %s" (string-join left ", ")) parts))
+    (when parts
+      (format "Review list changed — %s" (string-join (nreverse parts) "; ")))))
 
 (defun crs-dashboard--on-notification (method _data)
-  "Read the list again after a burst of Server.PRUpdated (METHOD) notifications."
+  "Read the reviews buffer's list again after a burst of list changes.
+METHOD is a notification's method: Server.PRUpdated or
+Server.ReviewsChanged start or restart the wait, the latter also saying,
+once read, which PRs came and went; any other is ignored.  Covers the dashboard and the org
+outline alike."
   (when (and crs-dashboard-auto-refresh
-             (equal method "Server.PRUpdated")
-             (crs-dashboard--buffer))
+             (member method crs-dashboard--refresh-methods)
+             (crs--reviews-list-buffer))
+    (when (equal method "Server.ReviewsChanged")
+      (setq crs-dashboard--announce t))
     (when (timerp crs-dashboard--refresh-timer)
       (cancel-timer crs-dashboard--refresh-timer))
     (setq crs-dashboard--refresh-timer

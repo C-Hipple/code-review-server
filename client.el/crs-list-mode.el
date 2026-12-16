@@ -9,6 +9,7 @@
 (require 'crs-vars)
 (require 'crs-html)
 (require 'crs-rpc)
+(require 'seq)
 
 (declare-function crs-start-review-at-point "crs-review")
 (declare-function crs-get-review "crs-review")
@@ -314,8 +315,146 @@ and quick enough now that reusing a stale list costs more than re-fetching.
       (crs--get-reviews-org)
     (crs-dashboard--fetch (get-buffer-create crs-reviews-buffer-name) t)))
 
-(defun crs--get-reviews-org ()
-  "Read the review list and show the server's org outline of it."
+;;; --- Reading the outline again in place ---
+
+(defun crs-list--heading-key ()
+  "A key naming the heading on point's line across a new read of the list.
+The first URL in the heading's own body (a PR's), else the headline with
+its TODO keyword, statistics cookie and tags taken off, which change as
+the PR does; either with the heading's level."
+  (save-excursion
+    (beginning-of-line)
+    (let* ((level (crs-list--heading-level))
+           (body-end (crs-list--next-heading-pos))
+           (url (save-excursion
+                  (forward-line 1)
+                  (and (< (point) body-end)
+                       (re-search-forward "https?://[^]> \t\n]+" body-end t)
+                       (match-string-no-properties 0))))
+           (text (buffer-substring-no-properties
+                  (line-beginning-position) (line-end-position))))
+      (setq text (replace-regexp-in-string "^\\*+ +" "" text))
+      (setq text (replace-regexp-in-string
+                  "^\\(?:TODO\\|DONE\\|WAITING\\|PROGRESS\\|BLOCKED\\|CANCELLED\\) +"
+                  "" text))
+      (setq text (replace-regexp-in-string
+                  "[ \t]+\\(?::[[:alnum:]_@#%:]+:\\)?[ \t]*$" "" text))
+      (setq text (replace-regexp-in-string " *\\[[0-9]*/[0-9]*\\]" "" text))
+      (cons level (or url text)))))
+
+(defun crs-list--heading-folded-p ()
+  "Non-nil when the heading on point's line has its body folded."
+  (let ((beg (save-excursion (forward-line 1) (point))))
+    (seq-some (lambda (ov) (and (overlay-get ov 'crs-list-fold)
+                                (= (overlay-start ov) beg)))
+              (overlays-at beg))))
+
+(defun crs-list--unfolded-headings ()
+  "The keys (`crs-list--heading-key') of the headings shown unfolded."
+  (let (keys)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward crs-list--heading-regexp nil t)
+        (unless (crs-list--heading-folded-p)
+          (push (crs-list--heading-key) keys))
+        (end-of-line)))
+    keys))
+
+(defun crs-list--key-occurrence (key)
+  "How many headings above point's line have KEY: 0 for its first copy.
+A PR listed in two sections has the same key under each."
+  (let ((n 0) (here (line-beginning-position)))
+    (save-excursion
+      (goto-char (point-min))
+      (while (and (re-search-forward crs-list--heading-regexp nil t)
+                  (< (line-beginning-position) here))
+        (when (equal (crs-list--heading-key) key)
+          (setq n (1+ n)))
+        (end-of-line)))
+    n))
+
+(defun crs-list--place (pos)
+  "Where POS is: the key of the heading at or above it, the lines below it,
+POS's line number, and which copy of the key the heading is."
+  (save-excursion
+    (goto-char pos)
+    (let ((line (line-number-at-pos)))
+      (if (or (crs-list--heading-level)
+              (re-search-backward crs-list--heading-regexp nil t))
+          (let ((key (crs-list--heading-key)))
+            (list key (- line (line-number-at-pos)) line
+                  (crs-list--key-occurrence key)))
+        (list nil 0 line 0)))))
+
+(defun crs-list--find-heading (key &optional nth)
+  "The start of the NTH (from 0) heading whose key is KEY, or of its last
+copy when there are fewer, or nil when none has it."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((n (or nth 0)) found)
+      (catch 'done
+        (while (re-search-forward crs-list--heading-regexp nil t)
+          (when (equal (crs-list--heading-key) key)
+            (setq found (line-beginning-position))
+            (when (= n 0) (throw 'done nil))
+            (setq n (1- n)))
+          (end-of-line)))
+      found)))
+
+(defun crs-list--position-of (place)
+  "The position PLACE (`crs-list--place') names in the outline as it is now.
+The same heading's line, or failing that the same line number."
+  (save-excursion
+    (let ((heading (and (car place)
+                        (crs-list--find-heading (car place) (nth 3 place)))))
+      (if heading
+          (progn (goto-char heading)
+                 (forward-line (nth 1 place)))
+        (goto-char (point-min))
+        (forward-line (1- (nth 2 place))))
+      (point))))
+
+(defun crs-list--show-quietly (buffer rendered)
+  "Replace BUFFER's outline with RENDERED, keeping its folds and place.
+Headings unfolded before stay so, matched by `crs-list--heading-key';
+point and each window's point and start stay on the heading they were on."
+  (with-current-buffer buffer
+    (let ((unfolded (crs-list--unfolded-headings))
+          (point-place (crs-list--place (point)))
+          (windows (mapcar (lambda (w)
+                             (list w (crs-list--place (window-point w))
+                                   (crs-list--place (window-start w))))
+                           (get-buffer-window-list buffer nil t))))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (or rendered ""))
+        (crs--process-html-placeholders))
+      (crs-list-collapse-all)
+      (save-excursion
+        (goto-char (point-min))
+        (while (re-search-forward crs-list--heading-regexp nil t)
+          (when (member (crs-list--heading-key) unfolded)
+            (let ((beg (save-excursion (forward-line 1) (point))))
+              (dolist (ov (overlays-at beg))
+                (when (and (overlay-get ov 'crs-list-fold)
+                           (= (overlay-start ov) beg))
+                  (delete-overlay ov)))))
+          (end-of-line)))
+      (goto-char (crs-list--position-of point-place))
+      (dolist (entry windows)
+        (let ((w (nth 0 entry)))
+          (set-window-start w (save-excursion
+                                (goto-char (crs-list--position-of (nth 2 entry)))
+                                (line-beginning-position))
+                            t)
+          (set-window-point w (crs-list--position-of (nth 1 entry))))))))
+
+(defun crs--get-reviews-org (&optional quiet after)
+  "Read the review list and show the server's org outline of it.
+QUIET reads it again into the outline already shown, keeping its folds
+and place, without displaying it or saying so; it does nothing if the
+buffer has gone over to something else meanwhile.  AFTER, when given, is
+called with no arguments once a quiet read is drawn."
   (crs--send-request
    "RPCHandler.GetAllReviews"
    ;; Ask the server to leave out the per-PR subtrees this buffer never
@@ -330,18 +469,24 @@ and quick enough now that reusing a stale list costs more than re-fetching.
             (rendered (crs--strip-empty-sections
                        (if crs-include-comments-tree
                            content
-                         (crs--strip-comments-tree content))))
-            (buffer (get-buffer-create crs-reviews-buffer-name)))
-       (with-current-buffer buffer
-         (let ((inhibit-read-only t))
-           (erase-buffer)
-           (insert (or rendered ""))
-           (crs--process-html-placeholders)
-           (goto-char (point-min)))
-         (crs-list-mode)
-         (crs-list-collapse-all))
-       (display-buffer buffer)
-       (message "Reviews loaded into '%s' buffer" crs-reviews-buffer-name)))))
+                         (crs--strip-comments-tree content)))))
+       (if quiet
+           (let ((buffer (get-buffer crs-reviews-buffer-name)))
+             (when (and buffer content
+                        (eq (buffer-local-value 'major-mode buffer) 'crs-list-mode))
+               (crs-list--show-quietly buffer rendered)
+               (when after (funcall after))))
+         (let ((buffer (get-buffer-create crs-reviews-buffer-name)))
+           (with-current-buffer buffer
+             (let ((inhibit-read-only t))
+               (erase-buffer)
+               (insert (or rendered ""))
+               (crs--process-html-placeholders)
+               (goto-char (point-min)))
+             (crs-list-mode)
+             (crs-list-collapse-all))
+           (display-buffer buffer)
+           (message "Reviews loaded into '%s' buffer" crs-reviews-buffer-name)))))))
 
 (provide 'crs-list-mode)
 ;;; crs-list-mode.el ends here

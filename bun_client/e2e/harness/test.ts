@@ -140,6 +140,14 @@ class Backend {
             ...update,
         });
     }
+
+    /**
+     * Drop a PR from the list as a workflow cycle would, and push the
+     * Server.ReviewsChanged notification the server sends for it.
+     */
+    dropPR(pr: { owner: string; repo: string; number: number }) {
+        return this.rpc('E2E.DropPR', { Owner: pr.owner, Repo: pr.repo, Number: pr.number });
+    }
 }
 
 export interface PRUpdateFields {

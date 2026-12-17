@@ -56,6 +56,43 @@ test.describe('Review chat', () => {
         await expect(panel(page)).toHaveCount(0);
     });
 
+    test('Escape hides the chat even without focus inside, and lets a working session finish in the background', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+
+        // Hover-opened with focus outside the chat: Escape still hides it.
+        await hoverOpen(page);
+        await page.keyboard.press('Escape');
+        await expect(panel(page)).toHaveCount(0);
+
+        // Start a session and hold it mid-turn, then click outside so focus leaves the panel.
+        await chatButton(page).click();
+        await expect(panel(page)).toBeVisible();
+        await backend.holdRuns(true);
+        await messageBox(page).fill('Keep working in the background');
+        await messageBox(page).press('Enter');
+        await expect(panel(page).getByRole('button', { name: 'Stop' })).toBeVisible();
+        await expect(chatButton(page).locator('.crs-chat-button-dot')).toHaveCount(1);
+
+        await page.getByRole('heading', { name: 'Add greeting helper' }).click();
+        await expect(panel(page)).toBeVisible();
+
+        // Escape hides the panel, does not stop the session, and the running dot stays lit.
+        await page.keyboard.press('Escape');
+        await expect(panel(page)).toHaveCount(0);
+        expect(await backend.calls('StopChat')).toHaveLength(0);
+        await expect(chatButton(page).locator('.crs-chat-button-dot')).toHaveCount(1);
+
+        // The session finishes in the background; reopening shows the completed answer.
+        await backend.holdRuns(false);
+        await expect(chatButton(page).locator('.crs-chat-button-dot')).toHaveCount(0);
+        await chatButton(page).click();
+        await expect(panel(page)).toContainText('to: Keep working in the background');
+        await expect(panel(page).getByRole('button', { name: 'Send' })).toBeVisible();
+    });
+
     test('starts a chat with the picked model, and the answer streams in', async ({
         page,
         backend,

@@ -214,12 +214,6 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
                 // closes it, as the pointer leaving would have.
                 setTimeout(maybeClose, 0);
             }}
-            onKeyDown={e => {
-                if (e.key === 'Escape' && open) {
-                    e.stopPropagation();
-                    close();
-                }
-            }}
         >
             {open && (
                 <ChatPanel
@@ -344,6 +338,24 @@ export function ChatPanel({
 
     // The list of the PR's sessions, shown in place of the conversation.
     const [listOpen, setListOpen] = useState(false);
+
+    // Pressing Escape anywhere while the chat is open hides it (closing the
+    // session list first when it is open), without stopping a running session.
+    const escapeRef = useRef({ listOpen, onClose });
+    escapeRef.current = { listOpen, onClose };
+    useEffect(() => {
+        const onEscape = (e: globalThis.KeyboardEvent) => {
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
+            e.stopPropagation();
+            if (escapeRef.current.listOpen) {
+                setListOpen(false);
+            } else {
+                escapeRef.current.onClose();
+            }
+        };
+        document.addEventListener('keydown', onEscape);
+        return () => document.removeEventListener('keydown', onEscape);
+    }, []);
     const newSession = () => {
         setListOpen(false);
         state.newChat();

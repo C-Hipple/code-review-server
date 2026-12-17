@@ -32,6 +32,7 @@ import {
     type FilteredDiffResult,
 } from '../diff_filter_utils';
 import { useAIBackgroundRuns } from '../hooks/useAIBackgroundRuns';
+import { useEscape } from '../hooks/useEscape';
 import { useLsp } from '../hooks/useLsp';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { usePluginOutputs } from '../hooks/usePluginOutputs';
@@ -459,20 +460,14 @@ export default function Review({
         };
     }, [submitting, githubUsername]);
 
-    useEffect(() => {
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                setShowPlugins(false);
-                setSubmitting(false);
-                setActiveLineIndex(null);
-                setActiveLspIndex(null);
-                lsp.clearData();
-                setActiveOutdatedFile(null);
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, []);
+    useEscape(() => {
+        setShowPlugins(false);
+        setSubmitting(false);
+        setActiveLineIndex(null);
+        setActiveLspIndex(null);
+        lsp.clearData();
+        setActiveOutdatedFile(null);
+    });
 
     // The AI features are optional: none are enabled by default, and an older
     // server has no AI RPCs at all. Either way the toolbar simply shows no AI

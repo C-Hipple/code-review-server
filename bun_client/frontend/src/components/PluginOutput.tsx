@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
 import { Button, Badge, Card, mapStatusToVariant, Theme } from '../design';
+import { useEscape } from '../hooks/useEscape';
 import { usePluginCollapse } from '../hooks/usePluginCollapse';
 import { usePluginOutputs } from '../hooks/usePluginOutputs';
 import {
@@ -38,16 +38,7 @@ export default function PluginOutput({
     } = usePluginOutputs(owner, repo, number);
     const { isCollapsed, toggle } = usePluginCollapse(pluginOutput);
 
-    useEffect(() => {
-        if (!onClose) return;
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                onClose();
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [onClose]);
+    useEscape(() => onClose?.(), Boolean(onClose));
 
     const pluginNames = Object.keys(pluginOutput);
 

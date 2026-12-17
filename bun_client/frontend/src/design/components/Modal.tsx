@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React from 'react';
+import { useEscape } from '../../hooks/useEscape';
 import { colors, borderRadius, spacing, shadows } from '../styles/tokens';
 import { fontSize, fontWeight } from '../styles/typography';
 
@@ -25,18 +26,7 @@ export interface ModalProps {
  */
 export function Modal({ isOpen, onClose, title, children, footer, size = 'md' }: ModalProps) {
     // ESC key handler
-    useEffect(() => {
-        if (!isOpen) return;
-
-        const handleEscape = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                onClose();
-            }
-        };
-
-        window.addEventListener('keydown', handleEscape);
-        return () => window.removeEventListener('keydown', handleEscape);
-    }, [isOpen, onClose]);
+    useEscape(() => onClose(), isOpen);
 
     if (!isOpen) return null;
 

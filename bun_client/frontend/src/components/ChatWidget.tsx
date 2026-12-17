@@ -36,6 +36,7 @@ import {
     type PendingImage,
 } from '../chat_utils';
 import { useChat, type ChatState } from '../hooks/useChat';
+import { isEditableElement, useEscape } from '../hooks/useEscape';
 import GitHubMarkdown from './GitHubMarkdown';
 
 interface ChatWidgetProps {
@@ -214,12 +215,6 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
                 // closes it, as the pointer leaving would have.
                 setTimeout(maybeClose, 0);
             }}
-            onKeyDown={e => {
-                if (e.key === 'Escape' && open) {
-                    e.stopPropagation();
-                    close();
-                }
-            }}
         >
             {open && (
                 <ChatPanel
@@ -344,6 +339,29 @@ export function ChatPanel({
 
     // The list of the PR's sessions, shown in place of the conversation.
     const [listOpen, setListOpen] = useState(false);
+    const panelRef = useRef<HTMLDivElement>(null);
+
+    // Pressing Escape while the chat is open hides it (closing the session
+    // list first when it is open) without stopping a running session. Uses the
+    // shared LIFO Escape stack so modals/overlays opened above a pinned chat
+    // take Escape first, and declines Escape when focus is in an editable
+    // control or another dialog outside the chat.
+    useEscape(e => {
+        const target = e.target instanceof Element ? e.target : null;
+        const insideChat = !!target && !!panelRef.current?.contains(target);
+        if (
+            target &&
+            !insideChat &&
+            (isEditableElement(target) || !!target.closest('[role="dialog"]'))
+        ) {
+            return false;
+        }
+        if (listOpen) {
+            setListOpen(false);
+        } else {
+            onClose();
+        }
+    });
     const newSession = () => {
         setListOpen(false);
         state.newChat();
@@ -357,6 +375,7 @@ export function ChatPanel({
 
     return (
         <div
+            ref={panelRef}
             className={`crs-chat-panel${dropping ? ' crs-chat-panel--dropping' : ''}`}
             role="dialog"
             aria-label="Review chat"

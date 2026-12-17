@@ -1,4 +1,5 @@
 import { Button, colors, shadows } from '../../design';
+import { useEscape } from '../../hooks/useEscape';
 import { usePluginCollapse } from '../../hooks/usePluginCollapse';
 import {
     canRerunPlugin,
@@ -30,6 +31,7 @@ export default function PluginsPanel({
     onClose,
 }: PluginsPanelProps) {
     const { isCollapsed, toggle } = usePluginCollapse(pluginOutputs);
+    useEscape(onClose);
 
     return (
         <div

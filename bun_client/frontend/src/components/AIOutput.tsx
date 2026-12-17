@@ -8,6 +8,7 @@ import {
 } from '../ai_utils';
 import { Button, Card } from '../design';
 import { useAIReport } from '../hooks/useAIReport';
+import { useEscape } from '../hooks/useEscape';
 import AIReportView, { AIRerunButton } from './AIReportView';
 
 interface AIOutputProps {
@@ -63,16 +64,7 @@ export default function AIOutput({ owner, repo, number, onOpenReview, onClose }:
         loadFeatures();
     }, []);
 
-    useEffect(() => {
-        if (!onClose) return;
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                onClose();
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [onClose]);
+    useEscape(() => onClose?.(), Boolean(onClose));
 
     const refresh = () => {
         setGeneration(g => g + 1);

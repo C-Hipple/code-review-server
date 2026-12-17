@@ -93,6 +93,28 @@ test.describe('Review chat', () => {
         await expect(panel(page).getByRole('button', { name: 'Send' })).toBeVisible();
     });
 
+    test('Escape closes a modal opened above a pinned chat before hiding the chat', async ({
+        page,
+    }) => {
+        await openReview(page);
+
+        // Pin the chat open, then open the Submit Review modal on top of it.
+        await chatButton(page).click();
+        await expect(panel(page)).toBeVisible();
+        await page.getByRole('button', { name: 'Submit Review', exact: true }).click();
+        const modalHeading = page.getByRole('heading', { name: 'Submit Review' });
+        await expect(modalHeading).toBeVisible();
+
+        // First Escape closes the modal and leaves the pinned chat open.
+        await page.keyboard.press('Escape');
+        await expect(modalHeading).toHaveCount(0);
+        await expect(panel(page)).toBeVisible();
+
+        // Second Escape hides the chat.
+        await page.keyboard.press('Escape');
+        await expect(panel(page)).toHaveCount(0);
+    });
+
     test('starts a chat with the picked model, and the answer streams in', async ({
         page,
         backend,

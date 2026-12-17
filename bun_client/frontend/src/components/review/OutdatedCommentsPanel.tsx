@@ -1,5 +1,6 @@
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { Button, colors, shadows } from '../../design';
+import { useEscape } from '../../hooks/useEscape';
 import GitHubMarkdown from '../GitHubMarkdown';
 import Reactions from './Reactions';
 import type { DiffTheme } from './diff_theme';
@@ -19,6 +20,7 @@ export default function OutdatedCommentsPanel({
     diffTheme,
     onClose,
 }: OutdatedCommentsPanelProps) {
+    useEscape(onClose);
     return (
         <div
             style={{

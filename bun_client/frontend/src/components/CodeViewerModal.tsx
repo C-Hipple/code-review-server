@@ -3,6 +3,7 @@ import { colors, shadows } from '../design';
 import { getSyntaxTheme } from './review/diff_theme';
 import { readFile, listFiles } from '../api';
 import type { Theme } from '../design';
+import { useEscape } from '../hooks/useEscape';
 import { useFileLsp } from '../hooks/useFileLsp';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import type { LspLocation } from '../lsp';
@@ -419,18 +420,7 @@ export default function CodeViewerModal({
     }, [isOpen, currentFilePath, repoPath]);
 
     // Handle ESC key
-    useEffect(() => {
-        if (!isOpen) return;
-
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                onClose();
-            }
-        };
-
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, onClose]);
+    useEscape(() => onClose(), isOpen);
 
     // Handle dragging with requestAnimationFrame throttling
     useEffect(() => {

@@ -57,6 +57,14 @@ function readViewport(): ViewportSize {
     return { width: window.innerWidth, height: window.innerHeight };
 }
 
+function applyBoundsToDom(el: HTMLDivElement, bounds: ChatBounds): void {
+    el.classList.add('crs-chat-panel--positioned');
+    el.style.left = `${bounds.x}px`;
+    el.style.top = `${bounds.y}px`;
+    el.style.width = `${bounds.width}px`;
+    el.style.height = `${bounds.height}px`;
+}
+
 interface ChatWidgetProps {
     owner: string;
     repo: string;
@@ -265,12 +273,9 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
                     textareaRef={textareaRef}
                     bounds={panelBounds}
                     movable={!isMobile}
-                    onBoundsChange={next => {
+                    onBoundsCommit={(next, pin) => {
                         setBounds(next);
-                        setPinned(true);
-                    }}
-                    onBoundsCommit={next => {
-                        setBounds(next);
+                        if (pin) setPinned(true);
                         saveChatBounds(next);
                     }}
                     onInteractingChange={active => {
@@ -314,8 +319,7 @@ interface ChatPanelProps {
     bounds?: ChatBounds | null;
     /** Whether dragging to move and resizing edges are enabled (disabled on mobile). */
     movable?: boolean;
-    onBoundsChange?: (bounds: ChatBounds) => void;
-    onBoundsCommit?: (bounds: ChatBounds) => void;
+    onBoundsCommit?: (bounds: ChatBounds, pin: boolean) => void;
     onInteractingChange?: (interacting: boolean) => void;
 }
 
@@ -335,7 +339,6 @@ export function ChatPanel({
     textareaRef,
     bounds = null,
     movable = true,
-    onBoundsChange,
     onBoundsCommit,
     onInteractingChange,
 }: ChatPanelProps) {
@@ -400,9 +403,18 @@ export function ChatPanel({
     const panelRef = useRef<HTMLDivElement>(null);
 
     // Dragging the header moves the panel; dragging any edge or corner resizes it.
+    // In-progress bounds are applied directly to the panel DOM node via rAF so
+    // dragging a long Markdown conversation never triggers React re-renders per
+    // pointer event; React state and localStorage update once when the gesture ends.
     const [dragMode, setDragMode] = useState<'move' | ChatResizeEdge | null>(null);
+    const liveBoundsRef = useRef<ChatBounds | null>(null);
     const cleanupDragRef = useRef<(() => void) | null>(null);
     useEffect(() => () => cleanupDragRef.current?.(), []);
+    useLayoutEffect(() => {
+        if (liveBoundsRef.current && panelRef.current) {
+            applyBoundsToDom(panelRef.current, liveBoundsRef.current);
+        }
+    });
 
     const beginInteraction = (
         e: ReactPointerEvent<HTMLDivElement>,
@@ -419,7 +431,8 @@ export function ChatPanel({
         e.preventDefault();
         cleanupDragRef.current?.();
 
-        const rect = panelRef.current.getBoundingClientRect();
+        const panel = panelRef.current;
+        const rect = panel.getBoundingClientRect();
         const origin: ChatBounds = {
             x: rect.left,
             y: rect.top,
@@ -438,6 +451,7 @@ export function ChatPanel({
 
         let moved = false;
         let latest: ChatBounds | null = null;
+        let frameId: number | null = null;
         setDragMode(mode);
         onInteractingChange?.(true);
 
@@ -454,7 +468,15 @@ export function ChatPanel({
                 mode === 'move'
                     ? moveChatBounds(origin, dx, dy, vp)
                     : resizeChatBounds(origin, mode, dx, dy, vp);
-            onBoundsChange?.(latest);
+            liveBoundsRef.current = latest;
+            if (frameId === null) {
+                frameId = requestAnimationFrame(() => {
+                    frameId = null;
+                    if (liveBoundsRef.current && panelRef.current) {
+                        applyBoundsToDom(panelRef.current, liveBoundsRef.current);
+                    }
+                });
+            }
         };
 
         const finish = (commit: boolean) => {
@@ -462,6 +484,11 @@ export function ChatPanel({
             window.removeEventListener('pointerup', onPointerUp);
             window.removeEventListener('pointercancel', onPointerCancel);
             cleanupDragRef.current = null;
+            if (frameId !== null) {
+                cancelAnimationFrame(frameId);
+                frameId = null;
+            }
+            liveBoundsRef.current = null;
             try {
                 if (handle.hasPointerCapture?.(pointerId)) {
                     handle.releasePointerCapture(pointerId);
@@ -469,11 +496,14 @@ export function ChatPanel({
             } catch {
                 // Ignore if already detached or released.
             }
+            if (latest) {
+                if (commit && panelRef.current) {
+                    applyBoundsToDom(panelRef.current, latest);
+                }
+                onBoundsCommit?.(latest, commit);
+            }
             if (commit) {
                 setDragMode(null);
-                if (latest) onBoundsCommit?.(latest);
-            } else if (latest) {
-                saveChatBounds(latest);
             }
             onInteractingChange?.(false);
         };

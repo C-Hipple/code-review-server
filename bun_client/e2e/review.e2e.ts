@@ -186,6 +186,7 @@ test.describe('review view', () => {
         await nav.getByRole('button', { name: 'Next PR' }).click();
         await expect(page.getByRole('heading', { name: 'Refactor build scripts' })).toBeVisible();
         await expect(page).toHaveURL(/number=43/);
+        expect(await page.evaluate(() => window.scrollY)).toBe(0);
         const [adjacent] = await backend.calls('GetAdjacentPR');
         expect(adjacent.params).toEqual({
             Owner: 'acme',
@@ -194,8 +195,10 @@ test.describe('review view', () => {
             Previous: false,
         });
 
+        await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
         await nav.getByRole('button', { name: 'Previous PR' }).click();
         await expect(page.getByRole('heading', { name: 'Add greeting helper' })).toBeVisible();
+        expect(await page.evaluate(() => window.scrollY)).toBe(0);
 
         await nav.getByRole('button', { name: 'Back to the list' }).click();
         await expect(page.getByText('4 reviews tracked')).toBeVisible();

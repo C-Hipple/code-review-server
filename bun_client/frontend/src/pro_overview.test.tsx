@@ -1,0 +1,111 @@
+import { describe, expect, test } from 'bun:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import PROverview from './components/review/PROverview';
+import type { Comment, PRMetadata, ReviewData } from './components/review/types';
+
+const metadata: PRMetadata = {
+    number: 42,
+    title: 'Add greeting helper',
+    author: 'alice',
+    base_ref: 'main',
+    head_ref: 'alice/greet',
+    state: 'open',
+    milestone: '',
+    labels: [],
+    assignees: [],
+    reviewers: [],
+    requested_teams: [],
+    approved_by: [],
+    changes_requested_by: [],
+    commented_by: ['bob'],
+    draft: false,
+    ci_status: '',
+    ci_failures: [],
+    body: 'Adds a helper.',
+    url: 'https://github.com/acme/widgets/pull/42',
+    repo_path: '',
+    worktree_path: '',
+    created_at: '2026-01-01T00:00:00Z',
+};
+
+const review: ReviewData = {
+    id: 1,
+    user: 'bob',
+    body: 'A couple of questions.',
+    state: 'COMMENTED',
+    submitted_at: '2026-01-02T00:00:00Z',
+    html_url: '',
+};
+
+const comment = (over: Partial<Comment> & { id: string }): Comment => ({
+    author: 'bob',
+    body: 'body',
+    path: 'src/greet.ts',
+    position: '3',
+    in_reply_to: 0,
+    created_at: '2026-01-02T00:00:00Z',
+    outdated: false,
+    diff_hunk: '',
+    review_id: 1,
+    ...over,
+});
+
+const render = (comments: Comment[], outdatedComments: Comment[] = []) =>
+    renderToStaticMarkup(
+        <PROverview
+            metadata={metadata}
+            reviews={[review]}
+            comments={comments}
+            outdatedComments={outdatedComments}
+            commits={[]}
+            collapsed={false}
+            onToggleCollapsed={() => {}}
+            onOpenThread={() => {}}
+            onReply={async () => true}
+            onEdit={async () => true}
+            onDelete={() => {}}
+        />
+    );
+
+describe('PROverview discussion replies', () => {
+    test('offers a reply button on open review threads and not on general comments', () => {
+        const html = render([
+            comment({ id: '10', body: 'Should punctuation have a default?' }),
+            comment({ id: '20', path: '', position: '', review_id: 0, body: 'Looks good overall' }),
+        ]);
+        expect(html).toContain('Should punctuation have a default?');
+        expect(html).toContain('Looks good overall');
+        expect(html.match(/Reply…/g)).toHaveLength(1);
+    });
+
+    test('renders pending local replies with You, Pending chip, Edit, and Delete', () => {
+        const html = render([
+            comment({ id: '10', body: 'Why 4?' }),
+            comment({ id: '9001', author: 'local', in_reply_to: 10, body: 'Off by one.' }),
+        ]);
+        expect(html).toContain('Pending');
+        expect(html).toContain('You');
+        expect(html).toContain('Off by one.');
+        expect(html).toContain('Edit');
+        expect(html).toContain('title="Delete local comment"');
+    });
+
+    test('keeps a resolved thread open when it has a pending reply, and folds one without', () => {
+        const folded = render([comment({ id: '10', body: 'Fixed?', resolved: true })]);
+        expect(folded).toContain('Show comment');
+        expect(folded).not.toContain('Reply…');
+
+        const open = render([
+            comment({ id: '10', body: 'Fixed?', resolved: true }),
+            comment({ id: '9001', author: 'local', in_reply_to: 10, body: 'Yep!' }),
+        ]);
+        expect(open).toContain('Yep!');
+        expect(open).toContain('Reply…');
+    });
+
+    test('supports replying to outdated review threads', () => {
+        const html = render([], [comment({ id: '10', body: 'Old line', outdated: true })]);
+        expect(html).toContain('Outdated');
+        expect(html).toContain('Reply…');
+    });
+});

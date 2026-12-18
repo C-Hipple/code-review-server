@@ -101,8 +101,10 @@ export interface TimelineInput {
  * Conversation comments (no file, no review) stand alone. Review comments are
  * grouped into threads, each shown with the review that opened it, including
  * all replies. Reply-only COMMENTED reviews (no body and no threads opened)
- * are omitted so replies are not duplicated in the timeline. Unsubmitted local
- * comments are left out: they aren't on the PR yet.
+ * are omitted so replies are not duplicated in the timeline. Unsubmitted
+ * standalone local comments are left out — they aren't on the PR yet — while
+ * pending local replies to an existing thread stay attached to it so the
+ * reviewer can see and edit them right in the discussion.
  */
 export function buildPRTimeline({
     metadata,
@@ -111,8 +113,10 @@ export function buildPRTimeline({
     outdatedComments = [],
     commits = [],
 }: TimelineInput): TimelineEvent[] {
-    const published = [...comments, ...outdatedComments].filter(c => c.author !== 'local');
-    const threads = groupIntoThreads(published).map(summarizeThread);
+    const all = [...comments, ...outdatedComments];
+    const threads = groupIntoThreads(all)
+        .filter(t => t[0].author !== 'local')
+        .map(summarizeThread);
 
     const reviewEvents = new Map<number, ReviewEvent>();
     const reviewEvent = (id: number, author: string): ReviewEvent => {

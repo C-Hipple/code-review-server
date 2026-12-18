@@ -355,6 +355,58 @@ test.describe('review view', () => {
         });
     });
 
+    test('replies, edits and deletes a comment from the Discussion panel', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await expect(tray(page)).toHaveCount(0);
+
+        const thread = page
+            .getByRole('list', { name: 'Timeline' })
+            .locator('.tl-thread', { hasText: 'Should punctuation have a default?' });
+
+        // Escape closes the composer without sending anything.
+        await thread.getByRole('button', { name: 'Reply…' }).click();
+        const box = thread.getByRole('textbox', { name: 'Write a reply' });
+        await box.fill('Never mind');
+        await box.press('Escape');
+        await expect(box).toHaveCount(0);
+        expect(await backend.calls('AddComment')).toHaveLength(0);
+
+        // Posting a reply keeps it in the Discussion thread without opening the tray.
+        await thread.getByRole('button', { name: 'Reply…' }).click();
+        await thread.getByRole('textbox', { name: 'Write a reply' }).fill('Fair enough.');
+        await thread.getByRole('button', { name: 'Reply', exact: true }).click();
+
+        await expect(thread).toContainText('Fair enough.');
+        await expect(thread).toContainText('You');
+        await expect(thread).toContainText('Pending');
+        await expect(tray(page)).toHaveCount(0);
+
+        const [reply] = await backend.calls('AddComment');
+        expect(reply.params).toMatchObject({
+            Filename: 'src/greet.ts',
+            Position: 3,
+            ReplyToID: 5002,
+            Body: 'Fair enough.',
+        });
+
+        // The pending reply can be edited and deleted right in the Discussion panel.
+        await thread.getByRole('button', { name: 'Edit' }).click();
+        await thread.getByRole('textbox', { name: 'Edit your comment' }).fill('Sounds good.');
+        await thread.getByRole('button', { name: 'Save' }).click();
+        await expect(thread).toContainText('Sounds good.');
+        const [edit] = await backend.calls('EditComment');
+        expect(edit.params).toMatchObject({ ID: 9001, Body: 'Sounds good.' });
+
+        await thread.getByTitle('Delete local comment').click();
+        await expect(thread).not.toContainText('Sounds good.');
+        await expect(thread).not.toContainText('Pending');
+        const [del] = await backend.calls('DeleteComment');
+        expect(del.params).toMatchObject({ ID: 9001 });
+    });
+
     test('cancelling an inline comment sends nothing', async ({ page, backend }) => {
         await openReview(page);
 

@@ -168,6 +168,8 @@ export interface ThreadSummary {
     resolvedBy: string;
     /** True when the thread's lines are no longer in the current diff. */
     outdated: boolean;
+    /** Holds a comment left here that hasn't gone out with a review yet. */
+    pending: boolean;
     /** Participants in first-comment-first order, deduplicated. */
     participants: string[];
 }
@@ -188,6 +190,7 @@ export function summarizeThread(thread: Comment[]): ThreadSummary {
         resolved: Boolean(resolvedComment),
         resolvedBy: resolvedComment?.resolved_by || '',
         outdated: thread.some(c => c.outdated),
+        pending: thread.some(c => c.author === 'local'),
         participants,
     };
 }

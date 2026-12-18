@@ -339,6 +339,56 @@ describe('ChatPanel', () => {
             'role="alert">the agent is still answering'
         );
     });
+
+    test('renders all eight resize handles and draggable header when movable, and omits them on mobile', () => {
+        const html = panel();
+        expect(html).toContain('crs-chat-header--movable');
+        for (const edge of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
+            expect(html).toContain(`data-resize-edge="${edge}"`);
+        }
+
+        const mobileHtml = renderToStaticMarkup(
+            <ChatPanel
+                state={state()}
+                input=""
+                onInput={() => {}}
+                images={[]}
+                onAttach={() => {}}
+                onRemoveImage={() => {}}
+                attachError={null}
+                onSubmit={() => {}}
+                pinned={false}
+                onTogglePin={() => {}}
+                onClose={() => {}}
+                textareaRef={createRef()}
+                movable={false}
+            />
+        );
+        expect(mobileHtml).not.toContain('crs-chat-header--movable');
+        expect(mobileHtml).not.toContain('data-resize-edge=');
+    });
+
+    test('applies custom bounds when positioned', () => {
+        const html = renderToStaticMarkup(
+            <ChatPanel
+                state={state()}
+                input=""
+                onInput={() => {}}
+                images={[]}
+                onAttach={() => {}}
+                onRemoveImage={() => {}}
+                attachError={null}
+                onSubmit={() => {}}
+                pinned={true}
+                onTogglePin={() => {}}
+                onClose={() => {}}
+                textareaRef={createRef()}
+                bounds={{ x: 240, y: 90, width: 620, height: 410 }}
+            />
+        );
+        expect(html).toContain('crs-chat-panel--positioned');
+        expect(html).toContain('left:240px;top:90px;width:620px;height:410px');
+    });
 });
 
 describe('SessionList', () => {

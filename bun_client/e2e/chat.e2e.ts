@@ -430,6 +430,126 @@ test.describe('Review chat', () => {
         );
         expect(atBottom).toBe(true);
     });
+
+    test('can be resized from its edges, moved around the screen, and remembers where it was when hidden', async ({
+        page,
+    }) => {
+        const drag = async (x: number, y: number, dx: number, dy: number) => {
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x + dx, y + dy, { steps: 5 });
+            await page.mouse.up();
+        };
+
+        await openReview(page);
+        await chatButton(page).click();
+        const dialog = panel(page);
+        await expect(dialog).toBeVisible();
+
+        // Wait for the opening animation to settle before reading the initial box.
+        await page.waitForTimeout(200);
+        const initial = (await dialog.boundingBox())!;
+
+        // Resize narrower by dragging the right edge inward by 300px.
+        const east = (await dialog.locator('[data-resize-edge="e"]').boundingBox())!;
+        await drag(east.x + east.width / 2, east.y + east.height / 2, -300, 0);
+        const afterEast = (await dialog.boundingBox())!;
+        expect(afterEast.width).toBeCloseTo(initial.width - 300, 0);
+        expect(afterEast.x).toBeCloseTo(initial.x, 0);
+
+        // Resize shorter by dragging the top edge downward by 120px; bottom stays anchored.
+        const north = (await dialog.locator('[data-resize-edge="n"]').boundingBox())!;
+        await drag(north.x + north.width / 2, north.y + north.height / 2, 0, 120);
+        const afterNorth = (await dialog.boundingBox())!;
+        expect(afterNorth.height).toBeCloseTo(initial.height - 120, 0);
+        expect(afterNorth.y).toBeCloseTo(initial.y + 120, 0);
+        expect(afterNorth.y + afterNorth.height).toBeCloseTo(initial.y + initial.height, 0);
+
+        // Resize from the north-west corner: drag right 100px and up 60px.
+        const nw = (await dialog.locator('[data-resize-edge="nw"]').boundingBox())!;
+        await drag(nw.x + nw.width / 2, nw.y + nw.height / 2, 100, -60);
+        const afterNW = (await dialog.boundingBox())!;
+        expect(afterNW.x).toBeCloseTo(afterNorth.x + 100, 0);
+        expect(afterNW.width).toBeCloseTo(afterNorth.width - 100, 0);
+        expect(afterNW.y).toBeCloseTo(afterNorth.y - 60, 0);
+        expect(afterNW.height).toBeCloseTo(afterNorth.height + 60, 0);
+
+        // Move the panel by dragging the empty spacer in the header.
+        const spacer = (await dialog.locator('.crs-chat-header-spacer').boundingBox())!;
+        await drag(spacer.x + spacer.width / 2, spacer.y + spacer.height / 2, 260, -140);
+        const moved = (await dialog.boundingBox())!;
+        expect(moved.x).toBeCloseTo(afterNW.x + 260, 0);
+        expect(moved.y).toBeCloseTo(afterNW.y - 140, 0);
+        expect(moved.width).toBeCloseTo(afterNW.width, 0);
+        expect(moved.height).toBeCloseTo(afterNW.height, 0);
+
+        // Hide the chat via the Close button and reopen it: position and size are remembered.
+        await dialog.getByRole('button', { name: 'Close chat' }).click();
+        await expect(dialog).toHaveCount(0);
+
+        await chatButton(page).click();
+        await expect(dialog).toBeVisible();
+        await expect
+            .poll(async () => {
+                const box = await dialog.boundingBox();
+                return box
+                    ? {
+                          x: Math.round(box.x),
+                          y: Math.round(box.y),
+                          width: Math.round(box.width),
+                          height: Math.round(box.height),
+                      }
+                    : null;
+            })
+            .toEqual({
+                x: Math.round(moved.x),
+                y: Math.round(moved.y),
+                width: Math.round(moved.width),
+                height: Math.round(moved.height),
+            });
+
+        // Hide with Escape, reload the page, and reopen: position and size survive reload too.
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+
+        await page.reload();
+        await expect(page.getByRole('heading', { name: 'Add greeting helper' })).toBeVisible();
+        await chatButton(page).click();
+        await expect(dialog).toBeVisible();
+        await expect
+            .poll(async () => {
+                const box = await dialog.boundingBox();
+                return box
+                    ? {
+                          x: Math.round(box.x),
+                          y: Math.round(box.y),
+                          width: Math.round(box.width),
+                          height: Math.round(box.height),
+                      }
+                    : null;
+            })
+            .toEqual({
+                x: Math.round(moved.x),
+                y: Math.round(moved.y),
+                width: Math.round(moved.width),
+                height: Math.round(moved.height),
+            });
+
+        // Shrinking the viewport keeps the remembered panel inside the screen.
+        await page.setViewportSize({ width: 900, height: 600 });
+        await expect
+            .poll(async () => {
+                const box = await dialog.boundingBox();
+                return (
+                    !!box &&
+                    box.x >= 0 &&
+                    box.y >= 0 &&
+                    box.x + box.width <= 900 &&
+                    box.y + box.height <= 600
+                );
+            })
+            .toBe(true);
+    });
 });
 
 test.describe('Review chat images', () => {

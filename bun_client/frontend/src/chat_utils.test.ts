@@ -7,9 +7,16 @@ import {
     anySessionRunning,
     attachedLabel,
     byteSize,
+    CHAT_CLOSE_DELAY_MS,
+    CHAT_MIN_HEIGHT,
+    CHAT_MIN_WIDTH,
+    CHAT_MOVED_CLOSE_DELAY_MS,
     CHAT_SCROLL_THRESHOLD_PX,
+    CHAT_VIEWPORT_MARGIN,
     chatImageUrl,
     chatIsStale,
+    clampChatBounds,
+    closeDelayMs,
     elapsedLabel,
     encodeImages,
     fallbackNote,
@@ -19,8 +26,13 @@ import {
     imageLabel,
     imageTypeOf,
     isSendKey,
+    loadChatBounds,
     MAX_CHAT_IMAGE_BYTES,
     MAX_CHAT_IMAGES,
+    moveChatBounds,
+    parseChatBounds,
+    resizeChatBounds,
+    saveChatBounds,
     toBase64,
     transferHasFiles,
     transferHasText,
@@ -295,6 +307,14 @@ describe('panel behavior', () => {
         expect(
             shouldCloseOnLeave({ pinned: false, focusInside: false, draft: '', images: 0 })
         ).toBe(true);
+        // Moving or resizing the panel keeps it open even if the pointer slips outside.
+        expect(
+            shouldCloseOnLeave({ pinned: false, focusInside: false, draft: '', interacting: true })
+        ).toBe(false);
+        // A moved panel gets a longer leave grace period so the pointer can cross from the button.
+        expect(closeDelayMs(false)).toBe(CHAT_CLOSE_DELAY_MS);
+        expect(closeDelayMs(true)).toBe(CHAT_MOVED_CLOSE_DELAY_MS);
+        expect(CHAT_MOVED_CLOSE_DELAY_MS).toBeGreaterThan(CHAT_CLOSE_DELAY_MS);
     });
 
     test('Enter sends; Shift+Enter and composing do not', () => {
@@ -503,5 +523,170 @@ describe('hasChatContentBelow', () => {
         expect(hasChatContentBelow({ scrollHeight: 1000, scrollTop: 0, clientHeight: 400 })).toBe(
             true
         );
+    });
+});
+
+describe('chat panel geometry', () => {
+    const viewport = { width: 1400, height: 900 };
+    const m = CHAT_VIEWPORT_MARGIN;
+
+    test('clampChatBounds enforces minimum size and keeps the panel inside the viewport', () => {
+        expect(clampChatBounds({ x: 200, y: 100, width: 600, height: 400 }, viewport)).toEqual({
+            x: 200,
+            y: 100,
+            width: 600,
+            height: 400,
+        });
+        // Too small and off the top-left edge.
+        expect(clampChatBounds({ x: -50, y: -20, width: 100, height: 100 }, viewport)).toEqual({
+            x: m,
+            y: m,
+            width: CHAT_MIN_WIDTH,
+            height: CHAT_MIN_HEIGHT,
+        });
+        // Saved on a larger display, reopened on a smaller one.
+        expect(
+            clampChatBounds(
+                { x: 1200, y: 700, width: 1500, height: 1000 },
+                { width: 1000, height: 600 }
+            )
+        ).toEqual({
+            x: m,
+            y: m,
+            width: 1000 - m * 2,
+            height: 600 - m * 2,
+        });
+        // Viewport narrower than CHAT_MIN_WIDTH still fits cleanly.
+        expect(
+            clampChatBounds({ x: 50, y: 50, width: 400, height: 400 }, { width: 300, height: 200 })
+        ).toEqual({
+            x: m,
+            y: m,
+            width: 300 - m * 2,
+            height: 200 - m * 2,
+        });
+    });
+
+    test('moveChatBounds shifts the panel and clamps to viewport edges', () => {
+        const origin = { x: 100, y: 200, width: 500, height: 400 };
+        expect(moveChatBounds(origin, 150, -50, viewport)).toEqual({
+            x: 250,
+            y: 150,
+            width: 500,
+            height: 400,
+        });
+        expect(moveChatBounds(origin, -500, -500, viewport)).toEqual({
+            x: m,
+            y: m,
+            width: 500,
+            height: 400,
+        });
+        expect(moveChatBounds(origin, 2000, 2000, viewport)).toEqual({
+            x: viewport.width - 500 - m,
+            y: viewport.height - 400 - m,
+            width: 500,
+            height: 400,
+        });
+    });
+
+    test('resizeChatBounds resizes from every edge and corner while anchoring the opposite side', () => {
+        const origin = { x: 200, y: 150, width: 500, height: 400 };
+
+        // East and south grow/shrink from top-left anchor.
+        expect(resizeChatBounds(origin, 'e', 120, 0, viewport)).toEqual({
+            x: 200,
+            y: 150,
+            width: 620,
+            height: 400,
+        });
+        expect(resizeChatBounds(origin, 's', 0, -80, viewport)).toEqual({
+            x: 200,
+            y: 150,
+            width: 500,
+            height: 320,
+        });
+
+        // West and north keep right (700) and bottom (550) fixed.
+        expect(resizeChatBounds(origin, 'w', -100, 0, viewport)).toEqual({
+            x: 100,
+            y: 150,
+            width: 600,
+            height: 400,
+        });
+        expect(resizeChatBounds(origin, 'n', 0, 50, viewport)).toEqual({
+            x: 200,
+            y: 200,
+            width: 500,
+            height: 350,
+        });
+
+        // Shrinking past min size from west/north snaps cleanly to min size without moving the opposite edge.
+        expect(resizeChatBounds(origin, 'nw', 400, 400, viewport)).toEqual({
+            x: 700 - CHAT_MIN_WIDTH,
+            y: 550 - CHAT_MIN_HEIGHT,
+            width: CHAT_MIN_WIDTH,
+            height: CHAT_MIN_HEIGHT,
+        });
+
+        // Expanding past viewport edges clamps at margin while preserving the opposite edge.
+        expect(resizeChatBounds(origin, 'nw', -1000, -1000, viewport)).toEqual({
+            x: m,
+            y: m,
+            width: 700 - m,
+            height: 550 - m,
+        });
+        expect(resizeChatBounds(origin, 'se', 2000, 2000, viewport)).toEqual({
+            x: 200,
+            y: 150,
+            width: viewport.width - m - 200,
+            height: viewport.height - m - 150,
+        });
+
+        // Remaining diagonal corners.
+        expect(resizeChatBounds(origin, 'ne', 60, -40, viewport)).toEqual({
+            x: 200,
+            y: 110,
+            width: 560,
+            height: 440,
+        });
+        expect(resizeChatBounds(origin, 'sw', -50, 70, viewport)).toEqual({
+            x: 150,
+            y: 150,
+            width: 550,
+            height: 470,
+        });
+    });
+
+    test('parseChatBounds rejects invalid values and load/save persist to localStorage', () => {
+        expect(parseChatBounds(null)).toBeNull();
+        expect(parseChatBounds('not json')).toBeNull();
+        expect(parseChatBounds('{}')).toBeNull();
+        expect(parseChatBounds('{"x":10,"y":20,"width":0,"height":300}')).toBeNull();
+        expect(parseChatBounds('{"x":10,"y":20,"width":400,"height":-5}')).toBeNull();
+        expect(parseChatBounds('{"x":10,"y":20,"width":"400","height":300}')).toBeNull();
+        expect(parseChatBounds('{"x":10,"y":20,"width":400,"height":300}')).toEqual({
+            x: 10,
+            y: 20,
+            width: 400,
+            height: 300,
+        });
+
+        const store = new Map<string, string>();
+        const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', {
+            configurable: true,
+            value: {
+                getItem: (k: string) => store.get(k) ?? null,
+                setItem: (k: string, v: string) => void store.set(k, v),
+            },
+        });
+        try {
+            expect(loadChatBounds()).toBeNull();
+            saveChatBounds({ x: 120.4, y: 80.6, width: 640.2, height: 420.8 });
+            expect(loadChatBounds()).toEqual({ x: 120, y: 81, width: 640, height: 421 });
+        } finally {
+            if (original) Object.defineProperty(globalThis, 'localStorage', original);
+            else delete (globalThis as { localStorage?: unknown }).localStorage;
+        }
     });
 });

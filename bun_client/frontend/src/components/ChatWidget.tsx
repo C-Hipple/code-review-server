@@ -6,6 +6,7 @@ import {
     type ClipboardEvent,
     type DragEvent,
     type KeyboardEvent,
+    type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
     acceptImages,
@@ -14,8 +15,11 @@ import {
     attachedLabel,
     byteSize,
     CHAT_IMAGE_TYPES,
+    CHAT_RESIZE_EDGES,
     chatImageUrl,
     chatIsStale,
+    clampChatBounds,
+    closeDelayMs,
     elapsedLabel,
     fallbackNote,
     formatCost,
@@ -23,8 +27,12 @@ import {
     imageLabel,
     imageTypeOf,
     isSendKey,
+    loadChatBounds,
     modelLabel,
+    moveChatBounds,
     otherAgents,
+    resizeChatBounds,
+    saveChatBounds,
     sessionDetail,
     shouldCloseOnLeave,
     transferHasFiles,
@@ -32,13 +40,30 @@ import {
     transferImages,
     type AgentOption,
     type ChatBackendInfo,
+    type ChatBounds,
     type ChatMessage,
+    type ChatResizeEdge,
     type ChatSummary,
     type PendingImage,
+    type ViewportSize,
 } from '../chat_utils';
 import { useChat, type ChatState } from '../hooks/useChat';
 import { isEditableElement, useEscape } from '../hooks/useEscape';
+import { useIsMobile } from '../hooks/useMediaQuery';
 import GitHubMarkdown from './GitHubMarkdown';
+
+function readViewport(): ViewportSize {
+    if (typeof window === 'undefined') return { width: 1400, height: 900 };
+    return { width: window.innerWidth, height: window.innerHeight };
+}
+
+function applyBoundsToDom(el: HTMLDivElement, bounds: ChatBounds): void {
+    el.classList.add('crs-chat-panel--positioned');
+    el.style.left = `${bounds.x}px`;
+    el.style.top = `${bounds.y}px`;
+    el.style.width = `${bounds.width}px`;
+    el.style.height = `${bounds.height}px`;
+}
 
 interface ChatWidgetProps {
     owner: string;
@@ -48,9 +73,8 @@ interface ChatWidgetProps {
     raised?: boolean;
 }
 
-/** How long the pointer rests on the button before the panel opens, and leaves before it closes. */
+/** How long the pointer rests on the button before the panel opens. */
 const OPEN_DELAY_MS = 120;
-const CLOSE_DELAY_MS = 400;
 
 /**
  * The review chat: a small floating button in the bottom-left corner that
@@ -71,16 +95,31 @@ const CLOSE_DELAY_MS = 400;
  */
 export default function ChatWidget({ owner, repo, number, raised = false }: ChatWidgetProps) {
     const state = useChat({ owner, repo, number });
+    const isMobile = useIsMobile();
     const [open, setOpen] = useState(false);
     const [pinned, setPinned] = useState(false);
+    const [bounds, setBounds] = useState<ChatBounds | null>(loadChatBounds);
+    const [viewport, setViewport] = useState<ViewportSize>(readViewport);
     const [input, setInput] = useState('');
     const [images, setImages] = useState<PendingImage[]>([]);
     const [attachError, setAttachError] = useState<string | null>(null);
     const rootRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const hovering = useRef(false);
+    const interactingRef = useRef(false);
     const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const hasBounds = bounds !== null;
+    useEffect(() => {
+        if (!hasBounds || typeof window === 'undefined') return;
+        const onResize = () => setViewport(readViewport());
+        onResize();
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+    }, [hasBounds]);
+
+    const panelBounds = !isMobile && bounds ? clampChatBounds(bounds, viewport) : null;
 
     const clearTimers = () => {
         if (openTimer.current) clearTimeout(openTimer.current);
@@ -105,6 +144,7 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
                 ...closeState.current,
                 draft: closeState.current.input,
                 focusInside,
+                interacting: interactingRef.current,
             })
         ) {
             setOpen(false);
@@ -128,7 +168,7 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
         openTimer.current = null;
         if (open) {
             if (closeTimer.current) clearTimeout(closeTimer.current);
-            closeTimer.current = setTimeout(maybeClose, CLOSE_DELAY_MS);
+            closeTimer.current = setTimeout(maybeClose, closeDelayMs(panelBounds !== null));
         }
     };
 
@@ -231,6 +271,16 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
                     onTogglePin={() => setPinned(p => !p)}
                     onClose={close}
                     textareaRef={textareaRef}
+                    bounds={panelBounds}
+                    movable={!isMobile}
+                    onBoundsCommit={(next, pin) => {
+                        setBounds(next);
+                        if (pin) setPinned(true);
+                        saveChatBounds(next);
+                    }}
+                    onInteractingChange={active => {
+                        interactingRef.current = active;
+                    }}
                 />
             )}
             <button
@@ -265,6 +315,12 @@ interface ChatPanelProps {
     onTogglePin: () => void;
     onClose: () => void;
     textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+    /** Custom position and size in viewport pixels; null uses the default CSS placement. */
+    bounds?: ChatBounds | null;
+    /** Whether dragging to move and resizing edges are enabled (disabled on mobile). */
+    movable?: boolean;
+    onBoundsCommit?: (bounds: ChatBounds, pin: boolean) => void;
+    onInteractingChange?: (interacting: boolean) => void;
 }
 
 /** The chat itself: its header, the conversation, and the box to write in. */
@@ -281,6 +337,10 @@ export function ChatPanel({
     onTogglePin,
     onClose,
     textareaRef,
+    bounds = null,
+    movable = true,
+    onBoundsCommit,
+    onInteractingChange,
 }: ChatPanelProps) {
     const { chat, backends, chats } = state;
     const running = chat?.status === 'running';
@@ -342,6 +402,121 @@ export function ChatPanel({
     const [listOpen, setListOpen] = useState(false);
     const panelRef = useRef<HTMLDivElement>(null);
 
+    // Dragging the header moves the panel; dragging any edge or corner resizes it.
+    // In-progress bounds are applied directly to the panel DOM node via rAF so
+    // dragging a long Markdown conversation never triggers React re-renders per
+    // pointer event; React state and localStorage update once when the gesture ends.
+    const [dragMode, setDragMode] = useState<'move' | ChatResizeEdge | null>(null);
+    const liveBoundsRef = useRef<ChatBounds | null>(null);
+    const cleanupDragRef = useRef<(() => void) | null>(null);
+    useEffect(() => () => cleanupDragRef.current?.(), []);
+    useLayoutEffect(() => {
+        if (liveBoundsRef.current && panelRef.current) {
+            applyBoundsToDom(panelRef.current, liveBoundsRef.current);
+        }
+    });
+
+    const beginInteraction = (
+        e: ReactPointerEvent<HTMLDivElement>,
+        mode: 'move' | ChatResizeEdge
+    ) => {
+        if (!movable || e.button !== 0 || !panelRef.current) return;
+        if (
+            mode === 'move' &&
+            e.target instanceof Element &&
+            e.target.closest('button, input, select, textarea, a')
+        ) {
+            return;
+        }
+        e.preventDefault();
+        cleanupDragRef.current?.();
+
+        const panel = panelRef.current;
+        const rect = panel.getBoundingClientRect();
+        const origin: ChatBounds = {
+            x: rect.left,
+            y: rect.top,
+            width: rect.width,
+            height: rect.height,
+        };
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const handle = e.currentTarget;
+        const pointerId = e.pointerId;
+        try {
+            handle.setPointerCapture(pointerId);
+        } catch {
+            // Synthetic events in tests may not have an active pointer to capture.
+        }
+
+        let moved = false;
+        let latest: ChatBounds | null = null;
+        let frameId: number | null = null;
+        setDragMode(mode);
+        onInteractingChange?.(true);
+
+        const onPointerMove = (ev: PointerEvent) => {
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            if (!moved) {
+                const threshold = mode === 'move' ? 3 : 1;
+                if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) return;
+                moved = true;
+            }
+            const vp = readViewport();
+            latest =
+                mode === 'move'
+                    ? moveChatBounds(origin, dx, dy, vp)
+                    : resizeChatBounds(origin, mode, dx, dy, vp);
+            liveBoundsRef.current = latest;
+            if (frameId === null) {
+                frameId = requestAnimationFrame(() => {
+                    frameId = null;
+                    if (liveBoundsRef.current && panelRef.current) {
+                        applyBoundsToDom(panelRef.current, liveBoundsRef.current);
+                    }
+                });
+            }
+        };
+
+        const finish = (commit: boolean) => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerCancel);
+            cleanupDragRef.current = null;
+            if (frameId !== null) {
+                cancelAnimationFrame(frameId);
+                frameId = null;
+            }
+            liveBoundsRef.current = null;
+            try {
+                if (handle.hasPointerCapture?.(pointerId)) {
+                    handle.releasePointerCapture(pointerId);
+                }
+            } catch {
+                // Ignore if already detached or released.
+            }
+            if (latest) {
+                if (commit && panelRef.current) {
+                    applyBoundsToDom(panelRef.current, latest);
+                }
+                onBoundsCommit?.(latest, commit);
+            }
+            if (commit) {
+                setDragMode(null);
+            }
+            onInteractingChange?.(false);
+        };
+
+        const onPointerUp = () => finish(true);
+        const onPointerCancel = () => finish(true);
+
+        cleanupDragRef.current = () => finish(false);
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerCancel);
+    };
+
     // Pressing Escape while the chat is open hides it (closing the session
     // list first when it is open) without stopping a running session. Uses the
     // shared LIFO Escape stack so modals/overlays opened above a pinned chat
@@ -374,22 +549,51 @@ export function ChatPanel({
     };
     const canFork = !!chat && !running && !state.sending;
 
+    const panelClass =
+        'crs-chat-panel' +
+        (dropping ? ' crs-chat-panel--dropping' : '') +
+        (bounds ? ' crs-chat-panel--positioned' : '') +
+        (dragMode ? ' crs-chat-panel--interacting' : '');
+
     return (
         <div
             ref={panelRef}
-            className={`crs-chat-panel${dropping ? ' crs-chat-panel--dropping' : ''}`}
+            className={panelClass}
+            style={
+                bounds
+                    ? {
+                          left: `${bounds.x}px`,
+                          top: `${bounds.y}px`,
+                          width: `${bounds.width}px`,
+                          height: `${bounds.height}px`,
+                      }
+                    : undefined
+            }
             role="dialog"
             aria-label="Review chat"
             onDragOver={onDragOver}
             onDragLeave={onDragLeave}
             onDrop={onDrop}
         >
+            {movable &&
+                CHAT_RESIZE_EDGES.map(edge => (
+                    <div
+                        key={edge}
+                        className={`crs-chat-resize crs-chat-resize--${edge}${dragMode === edge ? ' crs-chat-resize--active' : ''}`}
+                        data-resize-edge={edge}
+                        aria-hidden="true"
+                        onPointerDown={e => beginInteraction(e, edge)}
+                    />
+                ))}
             {dropping && (
                 <div className="crs-chat-drop" aria-hidden="true">
                     Drop images to attach them
                 </div>
             )}
-            <div className="crs-chat-header">
+            <div
+                className={`crs-chat-header${movable ? ' crs-chat-header--movable' : ''}${dragMode === 'move' ? ' crs-chat-header--dragging' : ''}`}
+                onPointerDown={movable ? e => beginInteraction(e, 'move') : undefined}
+            >
                 <span className="crs-chat-title">Chat</span>
                 <button
                     type="button"

@@ -348,7 +348,7 @@ export function attachedLabel(message: ChatMessage): string | null {
 /**
  * Whether the hover-opened panel should close now the pointer has left it.
  * It stays while the reviewer is working in it: pinned open, focus inside it,
- * or a message half written (words or images).
+ * dragging or resizing it, or a message half written (words or images).
  */
 export function shouldCloseOnLeave(state: {
     pinned: boolean;
@@ -356,8 +356,16 @@ export function shouldCloseOnLeave(state: {
     draft: string;
     /** How many images the message being written attaches. */
     images?: number;
+    /** True while the reviewer is dragging or resizing the panel. */
+    interacting?: boolean;
 }): boolean {
-    return !state.pinned && !state.focusInside && state.draft.trim() === '' && !state.images;
+    return (
+        !state.pinned &&
+        !state.focusInside &&
+        !state.interacting &&
+        state.draft.trim() === '' &&
+        !state.images
+    );
 }
 
 /** The send keystroke: Enter alone sends; Shift+Enter (or an IME composing) is a newline. */
@@ -572,5 +580,173 @@ export function saveChatModel(agent: string, model: string): void {
         localStorage.setItem(`${MODEL_KEY}.${agent}`, model);
     } catch {
         // Private mode or storage off: the picker just starts at the default.
+    }
+}
+
+/** The chat panel's position and size in viewport pixels, once moved or resized. */
+export interface ChatBounds {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+export interface ViewportSize {
+    width: number;
+    height: number;
+}
+
+/** Which edge or corner of the chat panel is being dragged to resize it. */
+export type ChatResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+export const CHAT_RESIZE_EDGES: readonly ChatResizeEdge[] = [
+    'n',
+    's',
+    'e',
+    'w',
+    'ne',
+    'nw',
+    'se',
+    'sw',
+];
+
+export const CHAT_MIN_WIDTH = 360;
+export const CHAT_MIN_HEIGHT = 260;
+export const CHAT_VIEWPORT_MARGIN = 8;
+
+const BOUNDS_KEY = 'crs.chat.bounds';
+
+function clamp(value: number, min: number, max: number): number {
+    if (max < min) return min;
+    return Math.min(Math.max(value, min), max);
+}
+
+/** Keep the chat panel at least its minimum size and wholly inside `viewport`. */
+export function clampChatBounds(bounds: ChatBounds, viewport: ViewportSize): ChatBounds {
+    const margin = CHAT_VIEWPORT_MARGIN;
+    const availWidth = Math.max(0, viewport.width - margin * 2);
+    const availHeight = Math.max(0, viewport.height - margin * 2);
+    const minWidth = Math.min(CHAT_MIN_WIDTH, availWidth);
+    const minHeight = Math.min(CHAT_MIN_HEIGHT, availHeight);
+    const width = Math.round(clamp(bounds.width, minWidth, availWidth));
+    const height = Math.round(clamp(bounds.height, minHeight, availHeight));
+    const maxX = Math.max(margin, viewport.width - width - margin);
+    const maxY = Math.max(margin, viewport.height - height - margin);
+    const x = Math.round(clamp(bounds.x, margin, maxX));
+    const y = Math.round(clamp(bounds.y, margin, maxY));
+    return { x, y, width, height };
+}
+
+/** Shift `origin` by `(dx, dy)` while keeping it inside `viewport`. */
+export function moveChatBounds(
+    origin: ChatBounds,
+    dx: number,
+    dy: number,
+    viewport: ViewportSize
+): ChatBounds {
+    return clampChatBounds(
+        {
+            x: origin.x + dx,
+            y: origin.y + dy,
+            width: origin.width,
+            height: origin.height,
+        },
+        viewport
+    );
+}
+
+/**
+ * Resize `origin` by dragging `edge` by `(dx, dy)`, keeping the opposite edge
+ * anchored, respecting minimum dimensions, and staying inside `viewport`.
+ */
+export function resizeChatBounds(
+    origin: ChatBounds,
+    edge: ChatResizeEdge,
+    dx: number,
+    dy: number,
+    viewport: ViewportSize
+): ChatBounds {
+    const margin = CHAT_VIEWPORT_MARGIN;
+    const start = clampChatBounds(origin, viewport);
+    const availWidth = Math.max(0, viewport.width - margin * 2);
+    const availHeight = Math.max(0, viewport.height - margin * 2);
+    const minWidth = Math.min(CHAT_MIN_WIDTH, availWidth);
+    const minHeight = Math.min(CHAT_MIN_HEIGHT, availHeight);
+
+    let left = start.x;
+    let right = start.x + start.width;
+    let top = start.y;
+    let bottom = start.y + start.height;
+
+    if (edge.includes('e')) {
+        right = Math.round(clamp(right + dx, left + minWidth, viewport.width - margin));
+    }
+    if (edge.includes('w')) {
+        left = Math.round(clamp(left + dx, margin, right - minWidth));
+    }
+    if (edge.includes('s')) {
+        bottom = Math.round(clamp(bottom + dy, top + minHeight, viewport.height - margin));
+    }
+    if (edge.includes('n')) {
+        top = Math.round(clamp(top + dy, margin, bottom - minHeight));
+    }
+
+    return {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    };
+}
+
+/** Parse persisted chat panel bounds from JSON, or null when missing/corrupt. */
+export function parseChatBounds(raw: string | null): ChatBounds | null {
+    if (!raw) return null;
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== 'object' || parsed === null) return null;
+        const { x, y, width, height } = parsed as Record<string, unknown>;
+        if (
+            typeof x !== 'number' ||
+            typeof y !== 'number' ||
+            typeof width !== 'number' ||
+            typeof height !== 'number' ||
+            !Number.isFinite(x) ||
+            !Number.isFinite(y) ||
+            !Number.isFinite(width) ||
+            !Number.isFinite(height) ||
+            width <= 0 ||
+            height <= 0
+        ) {
+            return null;
+        }
+        return { x, y, width, height };
+    } catch {
+        return null;
+    }
+}
+
+/** The panel position and size last chosen by the reviewer, or null for the default. */
+export function loadChatBounds(): ChatBounds | null {
+    try {
+        return parseChatBounds(localStorage.getItem(BOUNDS_KEY));
+    } catch {
+        return null;
+    }
+}
+
+export function saveChatBounds(bounds: ChatBounds): void {
+    try {
+        localStorage.setItem(
+            BOUNDS_KEY,
+            JSON.stringify({
+                x: Math.round(bounds.x),
+                y: Math.round(bounds.y),
+                width: Math.round(bounds.width),
+                height: Math.round(bounds.height),
+            })
+        );
+    } catch {
+        // Private mode or storage off: the panel just forgets its position across reloads.
     }
 }

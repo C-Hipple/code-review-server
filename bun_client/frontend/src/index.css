@@ -2056,6 +2056,16 @@ canvas {
     animation: crsChatIn 0.12s ease-out;
 }
 
+.crs-chat-panel--positioned {
+    position: fixed;
+    order: unset;
+    margin: 0;
+}
+
+.crs-chat-panel--interacting {
+    user-select: none;
+}
+
 @keyframes crsChatIn {
     from {
         opacity: 0;
@@ -2068,12 +2078,98 @@ canvas {
     }
 }
 
+.crs-chat-resize {
+    position: absolute;
+    z-index: 3;
+    touch-action: none;
+}
+
+.crs-chat-resize:hover,
+.crs-chat-resize--active {
+    background: var(--accent-dim);
+}
+
+.crs-chat-resize--n {
+    top: 0;
+    left: 10px;
+    right: 10px;
+    height: 6px;
+    cursor: ns-resize;
+}
+
+.crs-chat-resize--s {
+    bottom: 0;
+    left: 10px;
+    right: 10px;
+    height: 6px;
+    cursor: ns-resize;
+}
+
+.crs-chat-resize--e {
+    right: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 6px;
+    cursor: ew-resize;
+}
+
+.crs-chat-resize--w {
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 6px;
+    cursor: ew-resize;
+}
+
+.crs-chat-resize--ne,
+.crs-chat-resize--nw,
+.crs-chat-resize--se,
+.crs-chat-resize--sw {
+    width: 10px;
+    height: 10px;
+    z-index: 4;
+}
+
+.crs-chat-resize--ne {
+    top: 0;
+    right: 0;
+    cursor: nesw-resize;
+}
+
+.crs-chat-resize--nw {
+    top: 0;
+    left: 0;
+    cursor: nwse-resize;
+}
+
+.crs-chat-resize--se {
+    bottom: 0;
+    right: 0;
+    cursor: nwse-resize;
+}
+
+.crs-chat-resize--sw {
+    bottom: 0;
+    left: 0;
+    cursor: nesw-resize;
+}
+
 .crs-chat-header {
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 8px 10px;
     border-bottom: 1px solid var(--border);
+}
+
+.crs-chat-header--movable {
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+}
+
+.crs-chat-header--dragging {
+    cursor: grabbing;
 }
 
 .crs-chat-title {

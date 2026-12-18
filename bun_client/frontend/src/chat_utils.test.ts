@@ -7,6 +7,7 @@ import {
     anySessionRunning,
     attachedLabel,
     byteSize,
+    CHAT_SCROLL_THRESHOLD_PX,
     chatImageUrl,
     chatIsStale,
     elapsedLabel,
@@ -14,6 +15,7 @@ import {
     fallbackNote,
     findAgent,
     formatCost,
+    hasChatContentBelow,
     imageLabel,
     imageTypeOf,
     isSendKey,
@@ -470,5 +472,36 @@ describe('chat images', () => {
         expect(await encodeImages([{ id: '1', name: 'a.png', file, url: '' }])).toEqual([
             { Name: 'a.png', Data: 'AQID' },
         ]);
+    });
+});
+
+describe('hasChatContentBelow', () => {
+    test('is false when there is no overflow or already near the bottom', () => {
+        expect(hasChatContentBelow({ scrollHeight: 400, scrollTop: 0, clientHeight: 400 })).toBe(
+            false
+        );
+        expect(hasChatContentBelow({ scrollHeight: 1000, scrollTop: 600, clientHeight: 400 })).toBe(
+            false
+        );
+        expect(
+            hasChatContentBelow({
+                scrollHeight: 1000,
+                scrollTop: 1000 - 400 - (CHAT_SCROLL_THRESHOLD_PX - 1),
+                clientHeight: 400,
+            })
+        ).toBe(false);
+    });
+
+    test('is true when scrollable content sits below the visible area', () => {
+        expect(
+            hasChatContentBelow({
+                scrollHeight: 1000,
+                scrollTop: 1000 - 400 - CHAT_SCROLL_THRESHOLD_PX,
+                clientHeight: 400,
+            })
+        ).toBe(true);
+        expect(hasChatContentBelow({ scrollHeight: 1000, scrollTop: 0, clientHeight: 400 })).toBe(
+            true
+        );
     });
 });

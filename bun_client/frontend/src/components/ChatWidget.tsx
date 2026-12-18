@@ -19,6 +19,7 @@ import {
     elapsedLabel,
     fallbackNote,
     formatCost,
+    hasChatContentBelow,
     imageLabel,
     imageTypeOf,
     isSendKey,
@@ -632,89 +633,138 @@ function Conversation({
     // Follow the conversation as it grows, unless the reviewer scrolled up to read.
     const listRef = useRef<HTMLDivElement>(null);
     const stick = useRef(true);
+    const prevChatId = useRef(chat?.id);
+    const [showScrollDown, setShowScrollDown] = useState(false);
+
+    const syncScroll = (el: HTMLDivElement) => {
+        if (stick.current) {
+            el.scrollTop = el.scrollHeight;
+            setShowScrollDown(false);
+        } else {
+            setShowScrollDown(hasChatContentBelow(el));
+        }
+    };
+
     useLayoutEffect(() => {
+        if (prevChatId.current !== chat?.id) {
+            prevChatId.current = chat?.id;
+            stick.current = true;
+        }
         const el = listRef.current;
-        if (el && stick.current) el.scrollTop = el.scrollHeight;
-    }, [chat?.id, chat?.messages.length, chat?.draft, running]);
+        if (el) syncScroll(el);
+    }, [chat?.id, chat?.messages, chat?.draft, running]);
+
     useEffect(() => {
+        const el = listRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(() => syncScroll(el));
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
+    const scrollToBottom = () => {
+        const el = listRef.current;
+        if (!el) return;
         stick.current = true;
-    }, [chat?.id]);
+        el.scrollTop = el.scrollHeight;
+        setShowScrollDown(false);
+    };
 
     return (
-        <div
-            className="crs-chat-messages"
-            ref={listRef}
-            onScroll={e => {
-                const el = e.currentTarget;
-                stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-            }}
-            aria-live="polite"
-        >
-            {chat && chatIsStale(chat) && (
-                <div className="crs-chat-banner">
-                    The PR has new commits since this session attached its diff.{' '}
-                    {canFork ? (
-                        <>
-                            <button
-                                type="button"
-                                className="crs-chat-inline-button"
-                                onClick={onFork}
-                            >
-                                Fork it
-                            </button>{' '}
-                            to carry this conversation to the latest diff, or{' '}
-                        </>
-                    ) : (
-                        'Fork it once the agent is done, or '
-                    )}
-                    <button type="button" className="crs-chat-inline-button" onClick={onNew}>
-                        start a new session
-                    </button>
-                    .
-                </div>
-            )}
-            {!chat && (
-                <div className="crs-chat-empty">
-                    {noBackends ? (
-                        'The server offers no chat agents.'
-                    ) : unavailable ? (
-                        <>
-                            <strong>{unavailable.name} isn't available.</strong>{' '}
-                            {unavailable.reason}
-                        </>
-                    ) : selected?.builtin ? (
-                        <>
-                            Ask {selected.name} about this PR. Your first message goes with the PR's
-                            description and diff. It can read the repository, the PR's plugins and
-                            AI features, run a plugin, and add pending comments for you to submit,
-                            but not change the code or post to GitHub.
-                        </>
-                    ) : (
-                        <>
-                            Ask {selected?.name ?? 'an agent'} about this PR. Your first message
-                            goes with the PR's description and diff, and it can read the repository,
-                            but not change anything.
-                            {fallback && <div className="crs-chat-fallback-note">{fallback}</div>}
-                        </>
-                    )}
-                </div>
-            )}
-            {chat?.messages.map(m => (
-                <MessageView key={m.id} message={m} chatId={chat.id} />
-            ))}
-            {running &&
-                (chat?.draft ? (
-                    <div className="crs-chat-message crs-chat-message--assistant crs-chat-message--streaming">
-                        <div className="markdown-content">
-                            <GitHubMarkdown>{chat.draft}</GitHubMarkdown>
-                        </div>
+        <div className="crs-chat-messages-wrap">
+            <div
+                className="crs-chat-messages"
+                ref={listRef}
+                onScroll={e => {
+                    const below = hasChatContentBelow(e.currentTarget);
+                    stick.current = !below;
+                    setShowScrollDown(below);
+                }}
+                onLoadCapture={() => {
+                    const el = listRef.current;
+                    if (el) syncScroll(el);
+                }}
+                aria-live="polite"
+            >
+                {chat && chatIsStale(chat) && (
+                    <div className="crs-chat-banner">
+                        The PR has new commits since this session attached its diff.{' '}
+                        {canFork ? (
+                            <>
+                                <button
+                                    type="button"
+                                    className="crs-chat-inline-button"
+                                    onClick={onFork}
+                                >
+                                    Fork it
+                                </button>{' '}
+                                to carry this conversation to the latest diff, or{' '}
+                            </>
+                        ) : (
+                            'Fork it once the agent is done, or '
+                        )}
+                        <button type="button" className="crs-chat-inline-button" onClick={onNew}>
+                            start a new session
+                        </button>
+                        .
                     </div>
-                ) : (
-                    <div className="crs-chat-thinking">
-                        <span className="crs-chat-spinner" aria-hidden="true" />
-                        {agentName} is working… {elapsedLabel(chat?.started_at, now)}
+                )}
+                {!chat && (
+                    <div className="crs-chat-empty">
+                        {noBackends ? (
+                            'The server offers no chat agents.'
+                        ) : unavailable ? (
+                            <>
+                                <strong>{unavailable.name} isn't available.</strong>{' '}
+                                {unavailable.reason}
+                            </>
+                        ) : selected?.builtin ? (
+                            <>
+                                Ask {selected.name} about this PR. Your first message goes with the
+                                PR's description and diff. It can read the repository, the PR's
+                                plugins and AI features, run a plugin, and add pending comments for
+                                you to submit, but not change the code or post to GitHub.
+                            </>
+                        ) : (
+                            <>
+                                Ask {selected?.name ?? 'an agent'} about this PR. Your first message
+                                goes with the PR's description and diff, and it can read the
+                                repository, but not change anything.
+                                {fallback && (
+                                    <div className="crs-chat-fallback-note">{fallback}</div>
+                                )}
+                            </>
+                        )}
                     </div>
+                )}
+                {chat?.messages.map(m => (
+                    <MessageView key={m.id} message={m} chatId={chat.id} />
                 ))}
+                {running &&
+                    (chat?.draft ? (
+                        <div className="crs-chat-message crs-chat-message--assistant crs-chat-message--streaming">
+                            <div className="markdown-content">
+                                <GitHubMarkdown>{chat.draft}</GitHubMarkdown>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="crs-chat-thinking">
+                            <span className="crs-chat-spinner" aria-hidden="true" />
+                            {agentName} is working… {elapsedLabel(chat?.started_at, now)}
+                        </div>
+                    ))}
+            </div>
+            {showScrollDown && (
+                <button
+                    type="button"
+                    className="crs-chat-scroll-bottom"
+                    aria-label="Scroll to bottom"
+                    title="Scroll to bottom"
+                    onClick={scrollToBottom}
+                >
+                    <ScrollDownIcon />
+                </button>
+            )}
         </div>
     );
 }
@@ -1048,6 +1098,20 @@ function MessageView({ message, chatId }: { message: ChatMessage; chatId: string
         default:
             return <div className="crs-chat-notice">{message.content}</div>;
     }
+}
+
+function ScrollDownIcon() {
+    return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path
+                d="M12 5v14m0 0-6-6m6 6 6-6"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
 }
 
 function ImageIcon() {

@@ -380,6 +380,56 @@ test.describe('Review chat', () => {
         await expect(panel(page)).toContainText("claude isn't installed");
         await expect(messageBox(page)).toBeDisabled();
     });
+
+    test('shows a centered scroll-to-bottom button above the compose bar when scrolled up', async ({
+        page,
+    }) => {
+        await openReview(page);
+        await chatButton(page).click();
+        const dialog = panel(page);
+        const scrollDown = dialog.getByRole('button', { name: 'Scroll to bottom' });
+        const messages = dialog.locator('.crs-chat-messages');
+        const compose = dialog.locator('.crs-chat-compose');
+
+        await expect(scrollDown).toHaveCount(0);
+
+        const longMessage = Array.from({ length: 24 }, (_, i) => `Question line ${i + 1}`).join(
+            '\n'
+        );
+        await messageBox(page).fill(longMessage);
+        await messageBox(page).press('Enter');
+        await expect(dialog).toContainText('Question line 24');
+        await expect(dialog.getByRole('button', { name: 'Send' })).toBeVisible();
+
+        // Auto-scrolled to the bottom: no scroll-to-bottom button yet.
+        await expect(scrollDown).toHaveCount(0);
+
+        // Scroll up to read earlier messages: the button appears centered right above the enter bar.
+        await messages.evaluate(el => {
+            el.scrollTop = 0;
+        });
+        await expect(scrollDown).toBeVisible();
+
+        const btnBox = await scrollDown.boundingBox();
+        const panelBox = await dialog.boundingBox();
+        const composeBox = await compose.boundingBox();
+        expect(btnBox).not.toBeNull();
+        expect(panelBox).not.toBeNull();
+        expect(composeBox).not.toBeNull();
+        const btnCenterX = btnBox!.x + btnBox!.width / 2;
+        const panelCenterX = panelBox!.x + panelBox!.width / 2;
+        expect(Math.abs(btnCenterX - panelCenterX)).toBeLessThanOrEqual(2);
+        expect(btnBox!.y + btnBox!.height).toBeLessThanOrEqual(composeBox!.y);
+        expect(composeBox!.y - (btnBox!.y + btnBox!.height)).toBeLessThanOrEqual(24);
+
+        // Clicking it jumps back to the bottom and hides it.
+        await scrollDown.click();
+        await expect(scrollDown).toHaveCount(0);
+        const atBottom = await messages.evaluate(
+            el => el.scrollHeight - el.scrollTop - el.clientHeight < 24
+        );
+        expect(atBottom).toBe(true);
+    });
 });
 
 test.describe('Review chat images', () => {

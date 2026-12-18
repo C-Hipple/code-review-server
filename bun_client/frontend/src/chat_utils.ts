@@ -370,6 +370,20 @@ export function isSendKey(e: {
     return e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing;
 }
 
+/** Distance from the bottom (in px) within which the chat keeps following new output. */
+export const CHAT_SCROLL_THRESHOLD_PX = 24;
+
+export interface ScrollMetrics {
+    scrollHeight: number;
+    scrollTop: number;
+    clientHeight: number;
+}
+
+/** Whether there is conversation content below the current scroll position. */
+export function hasChatContentBelow(el: ScrollMetrics): boolean {
+    return el.scrollHeight - el.scrollTop - el.clientHeight >= CHAT_SCROLL_THRESHOLD_PX;
+}
+
 /** The kinds of image a message can attach: the ones the models read. */
 export const CHAT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 /** The most a message can attach, as the server has it. */

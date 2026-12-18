@@ -209,6 +209,7 @@ function App() {
             // the review opens on it rather than asking again.
             handOffPR(owner, repo, res.adjacent_number, res);
             handleOpenReview(owner, repo, res.adjacent_number);
+            window.scrollTo(0, 0);
         } catch (e: any) {
             const msg = e?.message || String(e);
             const parsed = (() => {

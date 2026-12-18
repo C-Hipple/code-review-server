@@ -19,6 +19,7 @@ import {
     chatImageUrl,
     chatIsStale,
     clampChatBounds,
+    closeDelayMs,
     elapsedLabel,
     fallbackNote,
     formatCost,
@@ -64,9 +65,8 @@ interface ChatWidgetProps {
     raised?: boolean;
 }
 
-/** How long the pointer rests on the button before the panel opens, and leaves before it closes. */
+/** How long the pointer rests on the button before the panel opens. */
 const OPEN_DELAY_MS = 120;
-const CLOSE_DELAY_MS = 400;
 
 /**
  * The review chat: a small floating button in the bottom-left corner that
@@ -160,7 +160,7 @@ export default function ChatWidget({ owner, repo, number, raised = false }: Chat
         openTimer.current = null;
         if (open) {
             if (closeTimer.current) clearTimeout(closeTimer.current);
-            closeTimer.current = setTimeout(maybeClose, CLOSE_DELAY_MS);
+            closeTimer.current = setTimeout(maybeClose, closeDelayMs(panelBounds !== null));
         }
     };
 
@@ -472,6 +472,8 @@ export function ChatPanel({
             if (commit) {
                 setDragMode(null);
                 if (latest) onBoundsCommit?.(latest);
+            } else if (latest) {
+                saveChatBounds(latest);
             }
             onInteractingChange?.(false);
         };

@@ -614,6 +614,15 @@ export const CHAT_MIN_WIDTH = 360;
 export const CHAT_MIN_HEIGHT = 260;
 export const CHAT_VIEWPORT_MARGIN = 8;
 
+/** How long the pointer leaves before a hover-opened panel closes. */
+export const CHAT_CLOSE_DELAY_MS = 400;
+/** Extra grace period when the panel sits away from the bottom-left button so the pointer can cross the gap. */
+export const CHAT_MOVED_CLOSE_DELAY_MS = 1500;
+
+export function closeDelayMs(positioned: boolean): number {
+    return positioned ? CHAT_MOVED_CLOSE_DELAY_MS : CHAT_CLOSE_DELAY_MS;
+}
+
 const BOUNDS_KEY = 'crs.chat.bounds';
 
 function clamp(value: number, min: number, max: number): number {

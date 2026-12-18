@@ -7,13 +7,16 @@ import {
     anySessionRunning,
     attachedLabel,
     byteSize,
+    CHAT_CLOSE_DELAY_MS,
     CHAT_MIN_HEIGHT,
     CHAT_MIN_WIDTH,
+    CHAT_MOVED_CLOSE_DELAY_MS,
     CHAT_SCROLL_THRESHOLD_PX,
     CHAT_VIEWPORT_MARGIN,
     chatImageUrl,
     chatIsStale,
     clampChatBounds,
+    closeDelayMs,
     elapsedLabel,
     encodeImages,
     fallbackNote,
@@ -308,6 +311,10 @@ describe('panel behavior', () => {
         expect(
             shouldCloseOnLeave({ pinned: false, focusInside: false, draft: '', interacting: true })
         ).toBe(false);
+        // A moved panel gets a longer leave grace period so the pointer can cross from the button.
+        expect(closeDelayMs(false)).toBe(CHAT_CLOSE_DELAY_MS);
+        expect(closeDelayMs(true)).toBe(CHAT_MOVED_CLOSE_DELAY_MS);
+        expect(CHAT_MOVED_CLOSE_DELAY_MS).toBeGreaterThan(CHAT_CLOSE_DELAY_MS);
     });
 
     test('Enter sends; Shift+Enter and composing do not', () => {

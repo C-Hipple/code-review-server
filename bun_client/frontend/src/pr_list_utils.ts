@@ -16,7 +16,7 @@ import { teamSearchTerms, type RequiredTeam } from './team_utils';
 export interface ReviewItem {
     section: string;
     status: string;
-    /** Comma-joined org tags: always the head repo name, plus "draft" / "merged". */
+    /** JSON-encoded tag array from the backend (or comma-joined in legacy/test fixtures): head repo name, plus "draft" / "merged". */
     tags?: string;
     title: string;
     owner: string;
@@ -64,9 +64,28 @@ export const PR_STATES: readonly PRState[] = ['open', 'draft', 'merged', 'closed
 
 export type StateCounts = Record<PRState, number>;
 
-/** Split the backend's comma-joined tag string into normalized tags. */
+/**
+ * Parse the backend's tag string into normalized lowercase tags.
+ * The Go backend stores tags as a JSON array (`["repo","merged"]`), while
+ * some fixtures/tests pass a comma-joined string (`repo,merged`).
+ */
 export function parseTags(tags: string | undefined): string[] {
-    return (tags || '')
+    const raw = (tags || '').trim();
+    if (!raw) return [];
+    if (raw.startsWith('[')) {
+        try {
+            const parsed: unknown = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+                return parsed
+                    .filter((t): t is string => typeof t === 'string')
+                    .map(t => t.trim().toLowerCase())
+                    .filter(Boolean);
+            }
+        } catch {
+            // Fall through to comma-separated parsing if malformed JSON.
+        }
+    }
+    return raw
         .split(',')
         .map(tag => tag.trim().toLowerCase())
         .filter(Boolean);

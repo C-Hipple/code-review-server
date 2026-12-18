@@ -70,7 +70,15 @@ describe('itemMatchesQuery with required teams', () => {
 });
 
 describe('parseTags', () => {
-    test('splits and normalizes the comma-joined tag string', () => {
+    test('parses a JSON-encoded tag array from the Go backend', () => {
+        expect(parseTags('["code-review-server","merged"]')).toEqual([
+            'code-review-server',
+            'merged',
+        ]);
+        expect(parseTags(' ["Repo", " Draft "] ')).toEqual(['repo', 'draft']);
+    });
+
+    test('splits and normalizes a comma-joined tag string', () => {
         expect(parseTags('code-review-server, Merged ')).toEqual(['code-review-server', 'merged']);
     });
 
@@ -91,6 +99,9 @@ describe('prState', () => {
 
     test('DONE with a merged tag is merged', () => {
         expect(prState(item({ status: 'DONE', tags: 'code-review-server,merged' }))).toBe('merged');
+        expect(prState(item({ status: 'DONE', tags: '["code-review-server","merged"]' }))).toBe(
+            'merged'
+        );
     });
 
     test('DONE without a merged tag is closed', () => {

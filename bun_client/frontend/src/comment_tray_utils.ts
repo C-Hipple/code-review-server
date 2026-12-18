@@ -168,7 +168,7 @@ export function buildTrayGroups(
             resolved: summary.resolved,
             resolvedBy: summary.resolvedBy,
             outdated: summary.outdated,
-            pending: thread.some(c => c.author === 'local'),
+            pending: summary.pending,
             participants: summary.participants,
             line,
         };

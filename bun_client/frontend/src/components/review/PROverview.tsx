@@ -1,5 +1,5 @@
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { authorHue, authorInitials } from '../../comment_tray_utils';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { authorHue, authorInitials, displayAuthor } from '../../comment_tray_utils';
 import {
     buildReplyTree,
     flattenReplyTree,
@@ -23,6 +23,7 @@ import {
 } from '../../pr_timeline';
 import GitHubMarkdown from '../GitHubMarkdown';
 import Reactions from './Reactions';
+import ThreadComposer, { type ThreadComposerState } from './ThreadComposer';
 import {
     type Comment,
     type CommitInfo,
@@ -43,9 +44,26 @@ interface PROverviewProps {
     onToggleCollapsed: () => void;
     // Take the diff to a thread's line and open it in the comment tray.
     onOpenThread: (rootId: string, path: string) => void;
+    // A reply, edit or delete is in flight.
+    busy?: boolean;
+    // Resolve to true once the comment is saved, so the composer can close.
+    onReply?: (thread: ThreadSummary, body: string) => Promise<boolean>;
+    onEdit?: (comment: Comment, body: string) => Promise<boolean>;
+    onDelete?: (comment: Comment) => void;
     // The review toolbar's actions, shown down the sidebar under the
     // reviewers while the toolbar itself is below the fold.
     sideActions?: ReactNode;
+}
+
+interface ThreadActions {
+    composer: ThreadComposerState | null;
+    busy: boolean;
+    onStartReply?: (thread: ThreadSummary) => void;
+    onStartEdit?: (thread: ThreadSummary, comment: Comment) => void;
+    onChangeComposer: (body: string) => void;
+    onCancelComposer: () => void;
+    onSubmitComposer: (thread: ThreadSummary) => void;
+    onDelete?: (comment: Comment) => void;
 }
 
 const fullTime = (iso: string): string | undefined =>
@@ -62,15 +80,16 @@ function Time({ iso }: { iso: string }) {
 }
 
 function Avatar({ login, size = 32 }: { login: string; size?: number }) {
+    const local = login === 'local';
     return (
         <span
-            className="ct-avatar tl-avatar"
+            className={'ct-avatar tl-avatar' + (local ? ' is-you' : '')}
             style={
                 {
-                    '--ct-hue': authorHue(login),
+                    ...(local ? {} : { '--ct-hue': authorHue(login) }),
                     width: size,
                     height: size,
-                    fontSize: Math.round(size * 0.4),
+                    fontSize: local ? Math.round(size * 0.36) : Math.round(size * 0.4),
                 } as React.CSSProperties
             }
             aria-hidden="true"
@@ -334,6 +353,11 @@ function HunkQuote({ hunk }: { hunk: string }) {
 function ThreadChips({ thread }: { thread: ThreadSummary }) {
     return (
         <>
+            {thread.pending && (
+                <span className="ct-chip ct-chip-pending" title="Goes out with your next review">
+                    Pending
+                </span>
+            )}
             {thread.outdated && (
                 <span
                     className="ct-chip ct-chip-outdated"
@@ -358,14 +382,52 @@ function ThreadChips({ thread }: { thread: ThreadSummary }) {
     );
 }
 
-function ThreadComment({ comment, depth }: { comment: Comment; depth: number }) {
+function ThreadComment({
+    comment,
+    depth,
+    busy,
+    onStartEdit,
+    onDelete,
+}: {
+    comment: Comment;
+    depth: number;
+    busy: boolean;
+    onStartEdit?: (comment: Comment) => void;
+    onDelete?: (comment: Comment) => void;
+}) {
+    const local = comment.author === 'local';
     return (
         <div className="tl-thread-comment" style={{ marginLeft: Math.min(depth, 3) * 20 }}>
             <Avatar login={comment.author} size={22} />
             <div className="tl-thread-comment-main">
                 <div className="tl-thread-comment-meta">
-                    <span className="tl-author">{comment.author}</span>
+                    <span className="tl-author">{displayAuthor(comment.author)}</span>
                     <Time iso={comment.created_at} />
+                    {local && (onStartEdit || onDelete) && (
+                        <span className="ct-comment-actions">
+                            {onStartEdit && (
+                                <button
+                                    type="button"
+                                    className="ct-link-btn"
+                                    disabled={busy}
+                                    onClick={() => onStartEdit(comment)}
+                                >
+                                    Edit
+                                </button>
+                            )}
+                            {onDelete && (
+                                <button
+                                    type="button"
+                                    className="ct-link-btn ct-danger"
+                                    disabled={busy}
+                                    title="Delete local comment"
+                                    onClick={() => onDelete(comment)}
+                                >
+                                    Delete
+                                </button>
+                            )}
+                        </span>
+                    )}
                 </div>
                 <Body text={comment.body} />
                 <Reactions reactions={comment.reactions} compact />
@@ -400,21 +462,40 @@ function ThreadHead({
 }
 
 // A review thread as GitHub quotes it in the timeline: its file, the lines it
-// was left on, and the conversation. A resolved one starts folded.
+// was left on, and the conversation. A resolved one starts folded unless it
+// has a pending reply waiting to go out.
 function TimelineThread({
     thread,
     onOpenThread,
+    threadActions,
 }: {
     thread: ThreadSummary;
     onOpenThread: (rootId: string, path: string) => void;
+    threadActions: ThreadActions;
 }) {
-    const [open, setOpen] = useState(!thread.resolved);
+    const [open, setOpen] = useState(!thread.resolved || thread.pending);
     const nodes = useMemo(() => flattenReplyTree(buildReplyTree(thread.comments)), [thread]);
     const root = thread.comments[0];
+    const {
+        composer,
+        busy,
+        onStartReply,
+        onStartEdit,
+        onChangeComposer,
+        onCancelComposer,
+        onSubmitComposer,
+        onDelete,
+    } = threadActions;
+    const composingHere = composer?.rootId === thread.rootId;
+    const canReply = Boolean(onStartReply && thread.path !== '');
     return (
         <div className={'tl-thread' + (thread.resolved ? ' is-resolved' : '')}>
             <ThreadHead thread={thread} onOpenThread={onOpenThread}>
-                {!open && <span className="tl-thread-who">{thread.participants.join(', ')}</span>}
+                {!open && (
+                    <span className="tl-thread-who">
+                        {thread.participants.map(displayAuthor).join(', ')}
+                    </span>
+                )}
                 <button
                     type="button"
                     className="tl-thread-toggle"
@@ -431,9 +512,39 @@ function TimelineThread({
                     <HunkQuote hunk={root.diff_hunk} />
                     <div className="tl-thread-comments">
                         {nodes.map(({ comment, depth }) => (
-                            <ThreadComment key={comment.id} comment={comment} depth={depth} />
+                            <ThreadComment
+                                key={comment.id}
+                                comment={comment}
+                                depth={depth}
+                                busy={busy}
+                                onStartEdit={onStartEdit ? c => onStartEdit(thread, c) : undefined}
+                                onDelete={onDelete}
+                            />
                         ))}
                     </div>
+                    {(composingHere || canReply) && (
+                        <div className="tl-thread-reply">
+                            {composingHere ? (
+                                <ThreadComposer
+                                    mode={composer.mode}
+                                    body={composer.body}
+                                    busy={busy}
+                                    onChange={onChangeComposer}
+                                    onCancel={onCancelComposer}
+                                    onSubmit={() => onSubmitComposer(thread)}
+                                />
+                            ) : (
+                                <button
+                                    type="button"
+                                    className="ct-reply-prompt"
+                                    disabled={busy}
+                                    onClick={() => onStartReply?.(thread)}
+                                >
+                                    Reply…
+                                </button>
+                            )}
+                        </div>
+                    )}
                 </>
             )}
         </div>
@@ -451,9 +562,11 @@ const REVIEW_VERB: Record<string, { verb: string; icon: string; tone: string }> 
 function ReviewItem({
     event,
     onOpenThread,
+    threadActions,
 }: {
     event: ReviewEvent;
     onOpenThread: (rootId: string, path: string) => void;
+    threadActions: ThreadActions;
 }) {
     const v = REVIEW_VERB[event.state] ?? REVIEW_VERB.COMMENTED;
     const body = stripHtmlComments(event.body).trim();
@@ -491,7 +604,12 @@ function ReviewItem({
                     </div>
                 )}
                 {event.threads.map(t => (
-                    <TimelineThread key={t.rootId} thread={t} onOpenThread={onOpenThread} />
+                    <TimelineThread
+                        key={t.rootId}
+                        thread={t}
+                        onOpenThread={onOpenThread}
+                        threadActions={threadActions}
+                    />
                 ))}
             </div>
         </li>
@@ -536,9 +654,11 @@ function EndItem({ event }: { event: Extract<TimelineEvent, { kind: 'merged' | '
 function EventItem({
     event,
     onOpenThread,
+    threadActions,
 }: {
     event: TimelineEvent;
     onOpenThread: (rootId: string, path: string) => void;
+    threadActions: ThreadActions;
 }) {
     switch (event.kind) {
         case 'opened':
@@ -548,7 +668,13 @@ function EventItem({
         case 'commits':
             return <CommitsItem event={event} />;
         case 'review':
-            return <ReviewItem event={event} onOpenThread={onOpenThread} />;
+            return (
+                <ReviewItem
+                    event={event}
+                    onOpenThread={onOpenThread}
+                    threadActions={threadActions}
+                />
+            );
         case 'merged':
         case 'closed':
             return <EndItem event={event} />;
@@ -558,9 +684,11 @@ function EventItem({
 function Timeline({
     events,
     onOpenThread,
+    threadActions,
 }: {
     events: TimelineEvent[];
     onOpenThread: (rootId: string, path: string) => void;
+    threadActions: ThreadActions;
 }) {
     const [showAll, setShowAll] = useState(false);
     const folded = foldTimeline(events);
@@ -568,7 +696,12 @@ function Timeline({
     return (
         <ol className="tl" aria-label="Timeline">
             {(visible ? events : folded.head).map(e => (
-                <EventItem key={e.key} event={e} onOpenThread={onOpenThread} />
+                <EventItem
+                    key={e.key}
+                    event={e}
+                    onOpenThread={onOpenThread}
+                    threadActions={threadActions}
+                />
             ))}
             {!visible && (
                 <li className="tl-item tl-fold">
@@ -581,7 +714,12 @@ function Timeline({
             )}
             {!visible &&
                 folded.tail.map(e => (
-                    <EventItem key={e.key} event={e} onOpenThread={onOpenThread} />
+                    <EventItem
+                        key={e.key}
+                        event={e}
+                        onOpenThread={onOpenThread}
+                        threadActions={threadActions}
+                    />
                 ))}
         </ol>
     );
@@ -755,8 +893,56 @@ export default function PROverview({
     collapsed,
     onToggleCollapsed,
     onOpenThread,
+    busy = false,
+    onReply,
+    onEdit,
+    onDelete,
     sideActions,
 }: PROverviewProps) {
+    const [composer, setComposer] = useState<ThreadComposerState | null>(null);
+    useEffect(() => {
+        setComposer(null);
+    }, [metadata.url, metadata.number]);
+
+    const submitComposer = async (thread: ThreadSummary) => {
+        if (!composer || !composer.body.trim()) return;
+        const ok =
+            composer.mode === 'edit' && composer.comment
+                ? onEdit
+                    ? await onEdit(composer.comment, composer.body)
+                    : false
+                : onReply
+                  ? await onReply(thread, composer.body)
+                  : false;
+        if (ok) setComposer(null);
+    };
+
+    const threadActions: ThreadActions = {
+        composer,
+        busy,
+        onStartReply: onReply
+            ? thread => setComposer({ rootId: thread.rootId, mode: 'reply', body: '' })
+            : undefined,
+        onStartEdit: onEdit
+            ? (thread, comment) =>
+                  setComposer({
+                      rootId: thread.rootId,
+                      mode: 'edit',
+                      comment,
+                      body: comment.body,
+                  })
+            : undefined,
+        onChangeComposer: body => setComposer(prev => (prev ? { ...prev, body } : prev)),
+        onCancelComposer: () => setComposer(null),
+        onSubmitComposer: submitComposer,
+        onDelete: onDelete
+            ? comment => {
+                  if (composer?.comment?.id === comment.id) setComposer(null);
+                  onDelete(comment);
+              }
+            : undefined,
+    };
+
     const events = useMemo(
         () => buildPRTimeline({ metadata, reviews, comments, outdatedComments, commits }),
         [metadata, reviews, comments, outdatedComments, commits]
@@ -879,7 +1065,13 @@ export default function PROverview({
                             <span className="ct-chip pro-chip-danger">± changes requested</span>
                         )}
                     </button>
-                    {!collapsed && <Timeline events={events} onOpenThread={onOpenThread} />}
+                    {!collapsed && (
+                        <Timeline
+                            events={events}
+                            onOpenThread={onOpenThread}
+                            threadActions={threadActions}
+                        />
+                    )}
                 </div>
             </div>
         </section>

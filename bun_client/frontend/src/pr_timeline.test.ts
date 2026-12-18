@@ -246,9 +246,36 @@ describe('buildPRTimeline', () => {
         const events = buildPRTimeline({
             metadata: null,
             reviews: [],
-            comments: [comment({ id: '1', author: 'local' }), talk({ id: '2', author: 'local' })],
+            comments: [
+                comment({ id: '1', author: 'local' }),
+                comment({ id: '3', author: 'local', in_reply_to: 1 }),
+                talk({ id: '2', author: 'local' }),
+            ],
         });
         expect(events).toEqual([]);
+    });
+
+    test('keeps pending local replies inside the published thread they answer', () => {
+        const events = buildPRTimeline({
+            metadata: null,
+            reviews: [review({ id: 1, user: 'bob', submitted_at: '2026-01-02T00:00:00Z' })],
+            comments: [
+                comment({ id: '10', author: 'bob', review_id: 1, body: 'why?' }),
+                comment({
+                    id: '11',
+                    author: 'alice',
+                    review_id: 2,
+                    in_reply_to: 10,
+                    body: 'because',
+                }),
+                comment({ id: '9001', author: 'local', in_reply_to: 11, body: 'Fair enough.' }),
+            ],
+        });
+        expect(events).toHaveLength(1);
+        const [opener] = events as ReviewEvent[];
+        expect(opener.threads).toHaveLength(1);
+        expect(opener.threads[0].pending).toBe(true);
+        expect(opener.threads[0].comments.map(c => c.id)).toEqual(['10', '11', '9001']);
     });
 
     test('dates a review without a submit time from its comments', () => {

@@ -4463,6 +4463,16 @@ a.tl-sha:hover {
     line-height: 1.55;
 }
 
+.tl-thread-reply {
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+}
+
+.tl-thread-reply .ct-reply-prompt,
+.tl-thread-reply .ct-composer {
+    margin-top: 0;
+}
+
 /* A folded long timeline. */
 .tl-fold .tl-marker::after {
     content: '⋯';

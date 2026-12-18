@@ -836,18 +836,21 @@ export default function Review({
 
     // Post a comment, then take in the PR the server sends back. Throws when
     // the server refuses it.
-    const postComment = async (fields: {
-        Filename: string;
-        Position: number;
-        Body: string;
-        ReplyToID?: number;
-    }) => {
+    const postComment = async (
+        fields: {
+            Filename: string;
+            Position: number;
+            Body: string;
+            ReplyToID?: number;
+        },
+        { openTray = true }: { openTray?: boolean } = {}
+    ) => {
         const res = await rpcCall<PRResponse>('RPCHandler.AddComment', [
             { Owner: owner, Repo: repo, Number: number, ...fields },
         ]);
         setContent(res.content || '');
         applyFullDiff(res.diff || '');
-        selectNewThread(comments, res.comments || []);
+        if (openTray) selectNewThread(comments, res.comments || []);
         setComments(res.comments || []);
         setOutdatedComments(res.outdated_comments || []);
         setReviews(res.reviews || []);
@@ -871,19 +874,28 @@ export default function Review({
         }
     };
 
-    // A reply written in the tray. The thread's root holds its file and its
-    // position in the PR's full diff, whatever diff is on screen.
-    const handleTrayReply = async (thread: TrayThread, body: string): Promise<boolean> => {
+    // A reply written in the comment tray or the discussion timeline. The
+    // thread's root holds its file and its position in the PR's full diff,
+    // whatever diff is on screen.
+    const replyToThread = async (
+        thread: { path: string; position?: string; comments: Comment[] },
+        body: string,
+        { openTray = true }: { openTray?: boolean } = {}
+    ): Promise<boolean> => {
         const target = replyTargetFor(thread.comments);
         if (!target || !thread.path) return false;
+        const pos = thread.position ?? thread.comments[0]?.position ?? '';
         setIsAddingComment(true);
         try {
-            await postComment({
-                Filename: thread.path,
-                Position: parseInt(thread.position, 10) || 0,
-                Body: body,
-                ReplyToID: parseInt(target.id, 10),
-            });
+            await postComment(
+                {
+                    Filename: thread.path,
+                    Position: parseInt(pos, 10) || 0,
+                    Body: body,
+                    ReplyToID: parseInt(target.id, 10),
+                },
+                { openTray }
+            );
             return true;
         } catch (e) {
             console.error(e);
@@ -1716,6 +1728,10 @@ export default function Review({
                     collapsed={conversationCollapsed}
                     onToggleCollapsed={toggleConversation}
                     onOpenThread={openThreadFromTimeline}
+                    busy={isAddingComment}
+                    onReply={(thread, body) => replyToThread(thread, body, { openTray: false })}
+                    onEdit={handleEditComment}
+                    onDelete={c => handleDeleteComment(parseInt(c.id, 10))}
                     sideActions={toolbarBelowFold && !isMobile ? toolbarActions : undefined}
                 />
             )}
@@ -2415,7 +2431,7 @@ export default function Review({
                     onResize={setTrayWidth}
                     onResizeEnd={saveTrayWidth}
                     onSelect={selectThread}
-                    onReply={handleTrayReply}
+                    onReply={(thread, body) => replyToThread(thread, body, { openTray: true })}
                     onEdit={handleEditComment}
                     onDelete={c => handleDeleteComment(parseInt(c.id, 10))}
                     onJumpToFile={file => {

@@ -13,10 +13,10 @@ import {
     type TrayGroup,
     type TrayThread,
 } from '../../comment_tray_utils';
-import { Button } from '../../design';
 import { relativeTime } from '../../discussion_utils';
 import GitHubMarkdown from '../GitHubMarkdown';
 import Reactions from './Reactions';
+import ThreadComposer, { type ThreadComposerState } from './ThreadComposer';
 import { type Comment, stripHtmlComments } from './types';
 
 interface CommentTrayProps {
@@ -36,14 +36,6 @@ interface CommentTrayProps {
     onDelete: (comment: Comment) => void;
     onJumpToFile: (path: string) => void;
     onClose: () => void;
-}
-
-// The one reply or edit being written in the tray.
-interface Composer {
-    rootId: string;
-    mode: 'reply' | 'edit';
-    comment?: Comment;
-    body: string;
 }
 
 const FILTERS: { id: TrayFilter; label: string }[] = [
@@ -159,7 +151,7 @@ export default function CommentTray({
     const [filter, setFilter] = useState<TrayFilter>('all');
     // Resolved threads start folded to one line; these are the ones opened.
     const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
-    const [composer, setComposer] = useState<Composer | null>(null);
+    const [composer, setComposer] = useState<ThreadComposerState | null>(null);
     const listRef = useRef<HTMLDivElement | null>(null);
 
     const counts = useMemo(() => countTrayThreads(groups), [groups]);
@@ -282,6 +274,7 @@ export default function CommentTray({
                                 title="Delete local comment"
                                 onClick={e => {
                                     e.stopPropagation();
+                                    if (composer?.comment?.id === c.id) setComposer(null);
                                     onDelete(c);
                                 }}
                             >
@@ -300,46 +293,15 @@ export default function CommentTray({
 
     const renderComposer = (thread: TrayThread) => {
         if (!composer || composer.rootId !== thread.rootId) return null;
-        const editing = composer.mode === 'edit';
         return (
-            <div className="ct-composer" onClick={e => e.stopPropagation()}>
-                <textarea
-                    autoFocus
-                    aria-label={editing ? 'Edit your comment' : 'Write a reply'}
-                    placeholder={editing ? 'Edit your comment…' : 'Write a reply…'}
-                    value={composer.body}
-                    disabled={busy}
-                    onChange={e => setComposer({ ...composer, body: e.target.value })}
-                    onKeyDown={e => {
-                        if (e.key === 'Escape') {
-                            e.stopPropagation();
-                            setComposer(null);
-                        } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                            e.preventDefault();
-                            submitComposer(thread);
-                        }
-                    }}
-                />
-                <div className="ct-composer-actions">
-                    <span className="ct-hint">⌘/Ctrl+Enter to send</span>
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => setComposer(null)}
-                    >
-                        Cancel
-                    </Button>
-                    <Button
-                        size="sm"
-                        loading={busy}
-                        disabled={!composer.body.trim()}
-                        onClick={() => submitComposer(thread)}
-                    >
-                        {editing ? 'Save' : 'Reply'}
-                    </Button>
-                </div>
-            </div>
+            <ThreadComposer
+                mode={composer.mode}
+                body={composer.body}
+                busy={busy}
+                onChange={body => setComposer({ ...composer, body })}
+                onCancel={() => setComposer(null)}
+                onSubmit={() => submitComposer(thread)}
+            />
         );
     };
 

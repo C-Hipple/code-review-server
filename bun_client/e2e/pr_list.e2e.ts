@@ -512,4 +512,60 @@ test.describe('PR list', () => {
         ).toBeVisible();
         await expect(rerun).toBeEnabled();
     });
+
+    test('pins and unpins PRs in a top "pinned" section', async ({ page, request }) => {
+        await page.goto('/');
+
+        // Pin "Fix gadget overflow" from the PR list.
+        const gadgetRow = page.locator('.crs-row').filter({ hasText: 'Fix gadget overflow' });
+        await gadgetRow.hover();
+        await gadgetRow.getByRole('button', { name: 'Pin' }).click();
+
+        // The "pinned" section appears first, strictly above "Needs Review".
+        const headers = page.locator('.crs-section-header');
+        await expect(headers.first()).toContainText('pinned');
+        await expect(headers.nth(1)).toContainText('Needs Review');
+
+        const pinnedSection = page.locator('.crs-section').first();
+        await expect(pinnedSection).toContainText('Fix gadget overflow');
+
+        // Pinning survives a reload (held in server state).
+        await page.reload();
+        await expect(page.locator('.crs-section-header').first()).toContainText('pinned');
+
+        // Pin a PR not in any workflow section; it still shows up in "pinned".
+        await request.post('/api/rpc', {
+            data: {
+                method: 'RPCHandler.PinPR',
+                params: [{ Owner: 'acme', Repo: 'unlisted', Number: 909 }],
+                id: 99,
+            },
+        });
+        await page.reload();
+        await expect(page.locator('.crs-section').first()).toContainText('acme/unlisted #909');
+
+        // Open a merged PR and pin it from the review view; it stays visible in
+        // "pinned" even under the default Open state filter.
+        await page.goto('/?owner=acme&repo=widgets&number=40');
+        const pinBtn = page.getByRole('button', { name: /Pin/ });
+        await expect(pinBtn).toHaveAttribute('aria-pressed', 'false');
+        await pinBtn.click();
+        await expect(page.getByRole('button', { name: /Pinned/ })).toHaveAttribute(
+            'aria-pressed',
+            'true'
+        );
+
+        await page.goto('/');
+        await expect(page.locator('.crs-section').first()).toContainText('Bump dependencies');
+
+        // Unpin all pinned PRs from the "pinned" section; the section disappears.
+        for (const text of ['Fix gadget overflow', 'acme/unlisted #909', 'Bump dependencies']) {
+            const row = page.locator('.crs-section').first().locator('.crs-row').filter({
+                hasText: text,
+            });
+            await row.hover();
+            await row.getByRole('button', { name: 'Unpin' }).click();
+        }
+        await expect(page.locator('.crs-section-header').first()).toContainText('Needs Review');
+    });
 });

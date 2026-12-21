@@ -56,6 +56,7 @@
   "<return>" #'crs-start-review-at-point
   "g" #'crs-refresh-reviews
   "R" #'crs-rerun-section
+  "P" #'crs-toggle-pin-pr
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
 
@@ -77,6 +78,7 @@
   "w" #'crs-dashboard-copy-url
   "g" #'crs-refresh-reviews
   "R" #'crs-rerun-section
+  "P" #'crs-dashboard-toggle-pin
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
 
@@ -87,6 +89,7 @@
   "a" #'crs-add-annotation-as-comment
   "c" #'crs-add-or-edit-comment
   "d" #'crs-delete-local-comment
+  "r" #'crs-resolve-thread
   "C-c C-c" #'crs-submit-review
   ;; "ra" #'crs-approve-review
   ;; "rc" #'crs-comment-review
@@ -106,6 +109,7 @@
   "A" #'crs-toggle-annotations
   "F" #'crs-show-filtered-diff
   "f" #'crs-set-review-feedback
+  "*" #'crs-toggle-pin-pr
   "RET" #'crs-visit-file
   "<return>" #'crs-visit-file
   "O" #'crs-expand-hunk-before
@@ -129,6 +133,7 @@
   "[" #'crs-discussion-previous-thread
   "TAB" #'crs-toggle-section
   "<tab>" #'crs-toggle-section
+  "r" #'crs-resolve-thread
   "g" #'crs-discussion-sync)
 
 (define-keymap :keymap comment-edit-mode-map
@@ -228,6 +233,7 @@
     (kbd "<return>") #'crs-start-review-at-point
     "g" #'crs-refresh-reviews
     "R" #'crs-rerun-section
+    "P" #'crs-toggle-pin-pr
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
   ;; crs-dashboard-mode: a special-mode buffer, which evil may open in
@@ -249,6 +255,7 @@
     "Y" #'crs-dashboard-copy-url
     "gr" #'crs-refresh-reviews
     "R" #'crs-rerun-section
+    "P" #'crs-dashboard-toggle-pin
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
   ;; my-code-review-mode: normal state
@@ -265,7 +272,9 @@
     "rr" #'crs-request-changes-review
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
+    "rp" #'crs-toggle-pin-pr
     "rv" #'crs-show-auto-approve
+    "rt" #'crs-resolve-thread
     "p" #'crs-get-plugin-output
     "P" #'crs-get-single-plugin-output
     "D" #'crs-run-on-demand-plugin
@@ -301,7 +310,9 @@
     "rr" #'crs-request-changes-review
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
+    "rp" #'crs-toggle-pin-pr
     "rv" #'crs-show-auto-approve
+    "rt" #'crs-resolve-thread
     "p" #'crs-get-plugin-output
     "P" #'crs-get-single-plugin-output
     "D" #'crs-run-on-demand-plugin
@@ -338,6 +349,7 @@
     (kbd "<tab>") #'crs-toggle-section
     "]" #'crs-discussion-next-thread
     "[" #'crs-discussion-previous-thread
+    "r" #'crs-resolve-thread
     "gr" #'crs-discussion-sync
     "q" #'quit-window)
   ;; comment-edit-mode

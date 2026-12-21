@@ -159,6 +159,8 @@ export function flattenReplyTree(nodes: ThreadNode[]): ThreadNode[] {
 /** Roll-up of a thread's state, for the summary line on a collapsed thread. */
 export interface ThreadSummary {
     rootId: string;
+    /** GitHub GraphQL review-thread node ID, empty when not a GitHub review thread. */
+    threadId: string;
     path: string;
     /** Every comment in the thread, root first. */
     comments: Comment[];
@@ -177,12 +179,14 @@ export interface ThreadSummary {
 export function summarizeThread(thread: Comment[]): ThreadSummary {
     const root = thread[0];
     const resolvedComment = thread.find(c => c.resolved);
+    const threadId = thread.find(c => c.thread_id)?.thread_id || '';
     const participants: string[] = [];
     for (const c of thread) {
         if (c.author && !participants.includes(c.author)) participants.push(c.author);
     }
     return {
         rootId: root.id,
+        threadId,
         path: root.path,
         comments: thread,
         // Resolution is a property of the whole thread, so any comment carrying

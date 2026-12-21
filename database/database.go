@@ -392,6 +392,17 @@ func (db *DB) initSchema() error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON ChatMessages(session_id, id);
+
+	-- PRs pinned by the reviewer so they always appear in the "pinned" section
+	-- at the top of the review list, whether or not any workflow lists them
+	-- (see pinned_prs.go). Additive, like AIResults.
+	CREATE TABLE IF NOT EXISTS PinnedPRs (
+		owner TEXT NOT NULL COLLATE NOCASE,
+		repo TEXT NOT NULL COLLATE NOCASE,
+		pr_number INTEGER NOT NULL,
+		pinned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(owner, repo, pr_number)
+	);
 	`
 
 	_, err := db.conn.Exec(schema)

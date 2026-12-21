@@ -35,6 +35,7 @@
 (declare-function crs-list--section-at-point "crs-list-mode")
 (declare-function crs-list--section-names "crs-list-mode")
 (declare-function crs-start-review-at-point "crs-review")
+(declare-function crs--set-pr-pinned "crs-review-actions" (owner repo number pin &optional callback))
 
 ;;; --- Options ---
 
@@ -187,6 +188,10 @@ too."
   "The badge of a PR the auto-approve decision says needs a full review."
   :group 'crs-faces)
 
+(defface crs-dashboard-pinned '((t :inherit font-lock-keyword-face :box (:line-width -1)))
+  "The badge of a pinned PR when shown in a non-pinned section."
+  :group 'crs-faces)
+
 (defface crs-dashboard-label '((t :inherit shadow))
   "The labels of a PR's detail lines, and the words between their names."
   :group 'crs-faces)
@@ -327,9 +332,13 @@ verdict is for an older head."
          (cdr (assq 'verdict badge)))))
 
 (defun crs-dashboard--badges (item)
-  "The badges drawn after ITEM's title: conflicts, the auto-approve verdict."
+  "The badges drawn after ITEM's title: pinned, conflicts, and auto-approve."
   (delq nil
-        (list (and (crs-dashboard--true-p (crs-dashboard--get item 'merge_conflicts))
+        (list (and (crs-dashboard--true-p (crs-dashboard--get item 'pinned))
+                   (not (equal (crs-dashboard--get item 'section) "pinned"))
+                   (propertize " pinned " 'face 'crs-dashboard-pinned
+                               'help-echo "Pinned PR"))
+              (and (crs-dashboard--true-p (crs-dashboard--get item 'merge_conflicts))
                    (propertize " conflict " 'face 'crs-dashboard-conflict
                                'help-echo "The branch conflicts with its base"))
               (when-let ((verdict (crs-dashboard--auto-approve item)))
@@ -354,6 +363,8 @@ verdict is for an older head."
                    (and number (format "#%d" number))
                    (symbol-name (crs-dashboard--state item))
                    (crs-dashboard--get item 'review_ease)
+                   (and (crs-dashboard--true-p (crs-dashboard--get item 'pinned))
+                        "pinned")
                    (and (crs-dashboard--true-p (crs-dashboard--get item 'merge_conflicts))
                         "conflict")
                    (and (equal (crs-dashboard--get item 'ci_status) "failure")
@@ -691,6 +702,8 @@ From the item's `required_teams', else the org text's FIELDS."
             (and (integerp rank) (> rank 0)
                  (cons "Rank" (format "#%d to review in %s" rank
                                       (crs-dashboard--get item 'section))))
+            (and (crs-dashboard--true-p (crs-dashboard--get item 'pinned))
+                 (cons "Pinned" "yes"))
             (and (stringp release) (not (string-empty-p release))
                  (cons "Release" release)))
            ;; Whatever else the server writes about the PR (Merged at, ...).
@@ -744,6 +757,7 @@ From the item's `required_teams', else the org text's FIELDS."
         (cdr by-hand)
       (pcase crs-dashboard-folded-sections
         ('done (and items
+                    (not (equal name "pinned"))
                     (seq-every-p (lambda (item)
                                    (memq (crs-dashboard--state item) '(merged closed)))
                                  items)))
@@ -783,6 +797,7 @@ Such as \"4 open · 1 draft\"; states none of them is in are left out."
                         "\\[crs-dashboard-toggle] details   "
                         "\\[crs-dashboard-next-pr]/\\[crs-dashboard-previous-pr] next/previous   "
                         "\\[crs-dashboard-filter] filter   "
+                        "\\[crs-dashboard-toggle-pin] pin   "
                         "\\[crs-dashboard-browse] GitHub   "
                         "\\[crs-refresh-reviews] refresh   "
                         "\\[describe-mode] all keys"))
@@ -847,7 +862,7 @@ Returns its columns (`crs-dashboard--columns')."
 
 (defun crs-dashboard--anchor (pos)
   "What the line at POS shows, to find it again once the buffer is redrawn.
-\(item KEY OFFSET) for a PR's row or a detail line OFFSET lines under it,
+\(item KEY OFFSET SECTION) for a PR's row or a detail line OFFSET lines under it,
 \(section NAME) for a section's heading, else (line N)."
   (save-excursion
     (goto-char pos)
@@ -860,7 +875,8 @@ Returns its columns (`crs-dashboard--columns')."
                       (not (bobp)))
             (forward-line -1)
             (setq offset (1+ offset)))
-          (list 'item (crs-dashboard--key item) offset)))
+          (list 'item (crs-dashboard--key item) offset
+                (crs-dashboard--get item 'section))))
        (section (list 'section section))
        (t (list 'line (line-number-at-pos pos)))))))
 
@@ -869,26 +885,33 @@ Returns its columns (`crs-dashboard--columns')."
   (save-excursion
     (goto-char (point-min))
     (pcase anchor
-      (`(item ,key ,offset)
-       (let (found)
+      (`(item ,key ,offset . ,rest)
+       (let ((want-section (car rest))
+             (found nil)
+             (fallback nil))
          (while (and (not found) (not (eobp)))
            (let ((item (get-text-property (point) 'crs-dashboard-item)))
-             (if (and item (get-text-property (point) 'crs-dashboard-row)
-                      (equal (crs-dashboard--key item) key))
-                 (setq found (point))
-               (forward-line 1))))
-         (when found
-           ;; The detail line it was on, while the details are still shown.
-           (catch 'done
-             (dotimes (_ offset)
-               (forward-line 1)
-               (let ((below (get-text-property (point) 'crs-dashboard-item)))
-                 (unless (and below
-                              (not (get-text-property (point) 'crs-dashboard-row))
-                              (equal (crs-dashboard--key below) key))
-                   (forward-line -1)
-                   (throw 'done nil)))))
-           (point))))
+             (when (and item (get-text-property (point) 'crs-dashboard-row)
+                        (equal (crs-dashboard--key item) key))
+               (if (or (null want-section)
+                       (equal (crs-dashboard--get item 'section) want-section))
+                   (setq found (point))
+                 (unless fallback (setq fallback (point))))))
+           (unless found (forward-line 1)))
+         (let ((target (or found fallback)))
+           (when target
+             (goto-char target)
+             ;; The detail line it was on, while the details are still shown.
+             (catch 'done
+               (dotimes (_ offset)
+                 (forward-line 1)
+                 (let ((below (get-text-property (point) 'crs-dashboard-item)))
+                   (unless (and below
+                                (not (get-text-property (point) 'crs-dashboard-row))
+                                (equal (crs-dashboard--key below) key))
+                     (forward-line -1)
+                     (throw 'done nil)))))
+             (point)))))
       (`(section ,name)
        (let ((match (text-property-search-forward 'crs-dashboard-section name t)))
          (and match (prop-match-beginning match))))
@@ -1293,6 +1316,19 @@ Backwards for a negative COUNT; stops at the last one found."
     (if (and url (not (string-empty-p url)))
         (progn (kill-new url) (message "Copied %s" url))
       (user-error "This item has no link"))))
+
+(defun crs-dashboard-toggle-pin ()
+  "Pin or unpin the PR at point in the dashboard.
+Pinned PRs always appear in the \"pinned\" section above the first section."
+  (interactive)
+  (let* ((item (crs-dashboard--item-or-error))
+         (owner (crs-dashboard--get item 'owner))
+         (repo (crs-dashboard--get item 'repo))
+         (number (crs-dashboard--number item))
+         (pinned (crs-dashboard--true-p (crs-dashboard--get item 'pinned))))
+    (unless (and owner repo number)
+      (user-error "This item is not a PR"))
+    (crs--set-pr-pinned owner repo number (not pinned))))
 
 (defun crs-dashboard-filter (filter)
   "Show only the PRs matching every word of FILTER; empty shows them all.

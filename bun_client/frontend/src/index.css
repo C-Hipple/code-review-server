@@ -3415,10 +3415,17 @@ canvas {
     white-space: nowrap;
 }
 
+.ct-thread-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+}
+
 .ct-reply-prompt {
     display: block;
-    width: 100%;
-    margin-top: 10px;
+    flex: 1;
+    min-width: 0;
     padding: 6px 10px;
     border: 1px solid var(--border);
     border-radius: 6px;
@@ -3432,6 +3439,29 @@ canvas {
 .ct-reply-prompt:hover:not(:disabled) {
     border-color: var(--accent);
     color: var(--text-primary);
+}
+
+.ct-resolve-btn {
+    flex-shrink: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ct-resolve-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+
+.ct-resolve-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
 }
 
 .ct-composer {
@@ -3626,6 +3656,17 @@ canvas {
 .pro-btn:hover {
     color: var(--text-primary);
     border-color: var(--text-tertiary);
+}
+
+.pro-btn.is-pinned {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--bg-info-dim, var(--bg-secondary));
+}
+
+.pro-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
 }
 
 .pro-meta {
@@ -4468,6 +4509,7 @@ a.tl-sha:hover {
     border-top: 1px solid var(--border);
 }
 
+.tl-thread-reply .ct-thread-footer,
 .tl-thread-reply .ct-reply-prompt,
 .tl-thread-reply .ct-composer {
     margin-top: 0;

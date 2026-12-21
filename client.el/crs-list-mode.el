@@ -134,6 +134,11 @@ The server tags a PR its auto-approve decision says shouldn't be
 approved without a full review."
   :group 'crs)
 
+(defface crs-list-pinned-face
+  '((t (:foreground "#268bd2" :weight bold :box (:line-width -1))))
+  "Face for the :pinned: tag in the PR list."
+  :group 'crs)
+
 (defvar crs-list--heading-regexp "^\\(\\*+\\) "
   "Regexp matching org-style heading lines by leading stars.")
 
@@ -167,7 +172,8 @@ approved without a full review."
     ;; Auto-approve verdicts, likewise.
     (":\\(auto_yes\\):" 1 'crs-list-auto-yes-face t)
     (":\\(auto_maybe\\):" 1 'crs-list-auto-maybe-face t)
-    (":\\(auto_no\\):" 1 'crs-list-auto-no-face t))
+    (":\\(auto_no\\):" 1 'crs-list-auto-no-face t)
+    (":\\(pinned\\):" 1 'crs-list-pinned-face t))
   "Font-lock keywords for `crs-list-mode'.")
 
 (defun crs-list--heading-level ()

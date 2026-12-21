@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -153,5 +154,66 @@ func TestGetReviewThreadsSurfacesHTTPErrors(t *testing.T) {
 
 	if _, err := GetReviewThreads("o", "r", 7); err == nil {
 		t.Fatal("expected an error on a non-200 response, got nil")
+	}
+}
+
+func TestSetReviewThreadResolvedSendsResolveMutation(t *testing.T) {
+	var got graphQLRequest
+	withFakeGraphQL(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("unmarshal request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_1","isResolved":true}}}}`)
+	})
+
+	if err := SetReviewThreadResolved("PRRT_1", true); err != nil {
+		t.Fatalf("SetReviewThreadResolved(true): %v", err)
+	}
+	if !strings.Contains(got.Query, "resolveReviewThread") || strings.Contains(got.Query, "unresolveReviewThread") {
+		t.Errorf("unexpected query: %s", got.Query)
+	}
+	if got.Variables["threadId"] != "PRRT_1" {
+		t.Errorf("threadId = %v, want PRRT_1", got.Variables["threadId"])
+	}
+}
+
+func TestSetReviewThreadResolvedSendsUnresolveMutation(t *testing.T) {
+	var got graphQLRequest
+	withFakeGraphQL(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("unmarshal request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"data":{"unresolveReviewThread":{"thread":{"id":"PRRT_2","isResolved":false}}}}`)
+	})
+
+	if err := SetReviewThreadResolved("PRRT_2", false); err != nil {
+		t.Fatalf("SetReviewThreadResolved(false): %v", err)
+	}
+	if !strings.Contains(got.Query, "unresolveReviewThread") {
+		t.Errorf("unexpected query: %s", got.Query)
+	}
+	if got.Variables["threadId"] != "PRRT_2" {
+		t.Errorf("threadId = %v, want PRRT_2", got.Variables["threadId"])
+	}
+}
+
+func TestSetReviewThreadResolvedRejectsEmptyThreadID(t *testing.T) {
+	if err := SetReviewThreadResolved("", true); err == nil {
+		t.Fatal("expected error for empty thread ID, got nil")
+	}
+}
+
+func TestSetReviewThreadResolvedSurfacesGraphQLErrors(t *testing.T) {
+	withFakeGraphQL(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"errors":[{"message":"Viewer does not have permission"}]}`)
+	})
+
+	if err := SetReviewThreadResolved("PRRT_1", true); err == nil {
+		t.Fatal("expected error when GraphQL returns errors, got nil")
 	}
 }

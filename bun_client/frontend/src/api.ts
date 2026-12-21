@@ -35,6 +35,7 @@ const SPECIALIZED_ENDPOINTS: Record<string, string> = {
     'RPCHandler.AddComment': '/api/add-comment',
     'RPCHandler.EditComment': '/api/edit-comment',
     'RPCHandler.DeleteComment': '/api/delete-comment',
+    'RPCHandler.ResolveThread': '/api/resolve-thread',
     'RPCHandler.SyncPR': '/api/sync-pr',
     'RPCHandler.SubmitReview': '/api/submit-review',
     'RPCHandler.GetAllReviews': '/api/reviews',
@@ -137,6 +138,21 @@ export interface PRRef {
     Owner: string;
     Repo: string;
     Number: number;
+}
+
+export interface PinPRReply {
+    okay: boolean;
+    pinned: boolean;
+}
+
+/** Pins a PR in the server DB so it always appears in the top "pinned" section. */
+export async function pinPR(args: PRRef): Promise<PinPRReply> {
+    return rpcCall<PinPRReply>('RPCHandler.PinPR', [args]);
+}
+
+/** Removes a PR from the server DB's pinned set. */
+export async function unpinPR(args: PRRef): Promise<PinPRReply> {
+    return rpcCall<PinPRReply>('RPCHandler.UnpinPR', [args]);
 }
 
 /** Every registered AI feature, enabled or not, as the server's config sets it up. */

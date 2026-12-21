@@ -12,6 +12,9 @@ import type { AutoApproveBadge } from './auto_approve_utils';
 import { mapReviewEase, REVIEW_EASE_LEVELS, type ReviewEaseLevel } from './design/styles/utils';
 import { teamSearchTerms, type RequiredTeam } from './team_utils';
 
+/** The synthetic section the server prepends above every other section for pinned PRs. */
+export const PINNED_SECTION = 'pinned';
+
 /** Matches the ReviewItem struct from the Go backend. */
 export interface ReviewItem {
     section: string;
@@ -28,6 +31,8 @@ export interface ReviewItem {
     review_ease?: string;
     /** The auto-approve verdict, when the item's section turns that on. */
     auto_approve?: AutoApproveBadge | null;
+    /** True when the PR is pinned in the server DB. */
+    pinned?: boolean;
     /** RFC3339 time the item was first recorded by a workflow. */
     created_at?: string;
     /**
@@ -278,11 +283,12 @@ export function toggleStateFilter(current: ReadonlySet<PRState>, state: PRState)
 }
 
 /**
- * Whether an item passes the lifecycle state filter. An empty set ("Everything")
- * matches every item; otherwise the item's state must be one of the selected
- * states.
+ * Whether an item passes the lifecycle state filter. Pinned-section items
+ * always show up regardless of the lifecycle state filter; otherwise an empty
+ * set ("Everything") matches every item, or the item's state must be selected.
  */
 export function itemMatchesStates(item: ReviewItem, states: ReadonlySet<PRState>): boolean {
+    if (item.section === PINNED_SECTION) return true;
     return states.size === 0 || states.has(prState(item));
 }
 
@@ -485,7 +491,7 @@ export function uniqueValues(items: ReviewItem[], field: keyof ReviewItem): stri
 export interface Section {
     name: string;
     items: ReviewItem[];
-    /** False only for the synthetic "Other" bucket holding items with no section. */
+    /** False for synthetic buckets ("pinned" and section-less "Other"). */
     rerunnable: boolean;
 }
 
@@ -499,12 +505,13 @@ export function groupBySection(items: ReviewItem[]): Section[] {
     for (const item of items) {
         const hasSection = Boolean(item.section?.trim());
         const name = hasSection ? item.section : 'Other';
+        const rerunnable = hasSection && name !== PINNED_SECTION;
         let section = byName.get(name);
         if (!section) {
-            section = { name, items: [], rerunnable: hasSection };
+            section = { name, items: [], rerunnable };
             byName.set(name, section);
             sections.push(section);
-        } else if (hasSection) {
+        } else if (rerunnable) {
             section.rerunnable = true;
         }
         section.items.push(item);

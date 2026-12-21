@@ -33,6 +33,7 @@
                 crs-next-pr crs-prev-pr crs-start-review-at-point
                 crs-toggle-section crs-toggle-comments crs-visit-file
                 crs-add-or-edit-comment crs-add-comment crs-delete-local-comment
+                crs-resolve-thread
                 crs-submit-comment crs-abort-comment
                 crs-submit-review crs-approve-review crs-comment-review
                 crs-request-changes-review crs-set-review-feedback
@@ -59,7 +60,9 @@
                 crs-dashboard-toggle crs-dashboard-cycle crs-dashboard-filter
                 crs-dashboard-next-pr crs-dashboard-previous-pr
                 crs-dashboard-next-section crs-dashboard-previous-section
-                crs-dashboard-browse crs-dashboard-copy-url))
+                crs-dashboard-browse crs-dashboard-copy-url
+                crs-dashboard-toggle-pin
+                crs-pin-pr crs-unpin-pr crs-toggle-pin-pr))
     (should (fboundp fn))
     (should (commandp fn))))
 
@@ -67,7 +70,8 @@
   "Cross-module internal helpers resolve after loading."
   (dolist (fn '(crs--send-request crs--render-and-update crs--render-diff
                 crs--get-comment-context crs--get-current-review-info
-                crs--review-buffer-name crs--parse-hunk-header
+                crs--review-buffer-name crs--worktree-path crs--resolve-review-file
+                crs--parse-hunk-header
                 crs--hunks-touch-p crs--file-hunk-headers crs--plan-hunk-expansion
                 crs--expand-hunk-in-diff crs--expanded-diff-lines
                 crs--show-hunk-expansions crs--refuse-expanded-line
@@ -5363,11 +5367,14 @@ above it went, yet point stays on its detail line."
                      ("f" . crs-dashboard-filter)
                      ("b" . crs-dashboard-browse)
                      ("w" . crs-dashboard-copy-url)
+                     ("P" . crs-dashboard-toggle-pin)
                      ("g" . crs-refresh-reviews)
                      ("R" . crs-rerun-section)
                      ("M" . crs-show-change-diagram)))
     (should (eq (lookup-key crs-dashboard-mode-map (kbd (car binding))) (cdr binding))))
-  (should (eq (lookup-key crs-list-mode-map (kbd "R")) #'crs-rerun-section)))
+  (should (eq (lookup-key crs-list-mode-map (kbd "R")) #'crs-rerun-section))
+  (should (eq (lookup-key crs-list-mode-map (kbd "P")) #'crs-toggle-pin-pr))
+  (should (eq (lookup-key my-code-review-mode-map (kbd "*")) #'crs-toggle-pin-pr)))
 
 (ert-deftest crs-test-rerun-section-at-point-dashboard ()
   "The dashboard resolves the section on headings, PR rows and detail lines."
@@ -5431,6 +5438,95 @@ above it went, yet point stays on its detail line."
         (crs-rerun-section "Needs Review")
         (should (equal sent '(("RPCHandler.RerunSection" . [((Section . "Needs Review"))]))))
         (should (equal refreshed (list crs-reviews-buffer-name nil)))))))
+
+(ert-deftest crs-test-pinned-dashboard-rendering-and-toggle ()
+  "Pinned PRs show in the top \"pinned\" section, never auto-fold, and toggle via RPC."
+  (let* ((items
+          (list
+           '((section . "pinned") (status . "DONE") (tags . "widgets,merged")
+             (title . "Merged pinned") (owner . "acme") (repo . "widgets")
+             (number . 40) (author . "alice") (pinned . t)
+             (url . "https://github.com/acme/widgets/pull/40"))
+           '((section . "Needs Review") (status . "TODO") (tags . "widgets")
+             (title . "Open PR") (owner . "acme") (repo . "widgets")
+             (number . 42) (author . "bob") (pinned . :json-false)
+             (url . "https://github.com/acme/widgets/pull/42"))
+           '((section . "Needs Review") (status . "DONE") (tags . "widgets,merged")
+             (title . "Merged pinned") (owner . "acme") (repo . "widgets")
+             (number . 40) (author . "alice") (pinned . t)
+             (url . "https://github.com/acme/widgets/pull/40"))))
+         (buffer (generate-new-buffer " *crs-pinned-test*"))
+         (crs-dashboard-folded-sections 'done)
+         (sent nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () 120))
+                  ((symbol-function 'process-live-p) (lambda (_) t))
+                  ((symbol-function 'crs-dashboard--refresh-quietly) #'ignore)
+                  ((symbol-function 'crs--send-request)
+                   (lambda (method params cb)
+                     (push (list method params) sent)
+                     (funcall cb (list (cons 'okay t)
+                                       (cons 'pinned (if (equal method "RPCHandler.PinPR") t :json-false)))))))
+          (let ((crs--process 'fake-proc))
+            (crs-dashboard-show (list (cons 'items (vconcat items)) (cons 'content "")) buffer)
+            (with-current-buffer buffer
+              ;; "pinned" is never auto-folded even when all its PRs are merged.
+              (should-not (crs-dashboard--folded-p "pinned" (list (nth 0 items))))
+              ;; "pinned" appears before "Needs Review".
+              (goto-char (point-min))
+              (let ((pinned-pos (search-forward "pinned" nil t))
+                    (needs-pos (search-forward "Needs Review" nil t)))
+                (should pinned-pos)
+                (should needs-pos)
+                (should (< pinned-pos needs-pos)))
+              ;; Badges: pinned PR inside "pinned" has no redundant "pinned" badge;
+              ;; outside "pinned" it shows one.
+              (should-not (crs-dashboard--badges (nth 0 items)))
+              (should (cl-some (lambda (b) (string-match-p "pinned" b))
+                               (crs-dashboard--badges (nth 2 items))))
+              ;; Toggle pin on unpinned PR #42 -> calls PinPR.
+              (goto-char (point-min))
+              (search-forward "#42")
+              (crs-dashboard-toggle-pin)
+              (should (equal (caar sent) "RPCHandler.PinPR"))
+              ;; Toggle pin on pinned PR #40 -> calls UnpinPR.
+              (goto-char (point-min))
+              (search-forward "#40")
+              (crs-dashboard-toggle-pin)
+              (should (equal (caar sent) "RPCHandler.UnpinPR")))))
+      (kill-buffer buffer))))
+
+(ert-deftest crs-test-pinned-review-header-and-org-list ()
+  "Review header shows Pinned when set, and org-list toggles pin at point."
+  (let ((header-pinned (crs--render-header-from-metadata
+                        '((title . "T") (number . 1) (author . "a")
+                          (base_ref . "main") (head_ref . "f")
+                          (url . "https://github.com/o/r/pull/1")
+                          (state . "open") (draft . :json-false) (pinned . t))))
+        (header-plain (crs--render-header-from-metadata
+                       '((title . "T") (number . 1) (author . "a")
+                         (base_ref . "main") (head_ref . "f")
+                         (url . "https://github.com/o/r/pull/1")
+                         (state . "open") (draft . :json-false)))))
+    (should (string-match-p "Pinned:[ \t]+True" header-pinned))
+    (should-not (string-match-p "Pinned:" header-plain)))
+  (with-temp-buffer
+    (insert "* TODO pinned [0/1]\n"
+            "** TODO First PR\t\t:widgets:pinned:\n"
+            "https://github.com/acme/widgets/pull/42\n"
+            "* TODO Needs Review [0/1]\n"
+            "** TODO Second PR\t\t:widgets:\n"
+            "https://github.com/acme/widgets/pull/99\n")
+    (crs-list-mode)
+    (goto-char (point-min))
+    (search-forward "First PR")
+    (should (equal (crs--org-list-pr-at-point) '("acme" "widgets" 42 t)))
+    (search-forward "Second PR")
+    (should (equal (crs--org-list-pr-at-point) '("acme" "widgets" 99 nil))))
+  (with-temp-buffer
+    (insert "https://github.com/acme/widgets/pull/42\n")
+    (goto-char (point-min))
+    (should-error (crs-toggle-pin-pr) :type 'user-error)))
 
 (ert-deftest crs-test-dashboard-pr-at-point-for-the-diagram ()
   "The change diagram's command takes the dashboard row's PR."
@@ -5661,6 +5757,246 @@ above it went, yet point stays on its detail line."
             (should (= renders 2))))
       (when (get-buffer buf-name)
         (kill-buffer buf-name)))))
+
+(ert-deftest crs-test-visit-file-prefers-worktree ()
+  "`crs-visit-file' opens the file from the PR's worktree when available."
+  (let* ((wt-dir (make-temp-file "crs-wt-" t))
+         (repo-dir (make-temp-file "crs-repo-" t))
+         (wt-file (expand-file-name "src/app.go" wt-dir))
+         (repo-file (expand-file-name "src/app.go" repo-dir))
+         (wt-only-file (expand-file-name "src/new.go" wt-dir))
+         (opened nil)
+         (opened-line nil))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory wt-file) t)
+          (make-directory (file-name-directory repo-file) t)
+          (with-temp-file wt-file (insert "line1\nline2\nline3\n"))
+          (with-temp-file repo-file (insert "old1\nold2\n"))
+          (with-temp-file wt-only-file (insert "brand new\n"))
+          (with-temp-buffer
+            (rename-buffer (crs--review-buffer-name "acme" "widgets" 42) t)
+            (setq default-directory (file-name-as-directory repo-dir))
+            (setq crs--buffer-metadata (list (cons 'worktree_path wt-dir)))
+            (insert "Title: #42: Test\n\n"
+                    "modified     src/app.go\n"
+                    "@@ -1,2 +1,3 @@\n"
+                    " line1\n"
+                    "+line2\n"
+                    " line3\n"
+                    "\n"
+                    "new file     src/new.go\n"
+                    "@@ -0,0 +1,1 @@\n"
+                    "+brand new\n")
+            ;; Pressing RET on a diff line opens the worktree copy at that line.
+            (goto-char (point-min))
+            (search-forward "+line2")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _)
+                         (setq opened path)
+                         (set-buffer (generate-new-buffer " *crs-visit-target*"))
+                         (insert-file-contents path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (save-current-buffer
+                (crs-visit-file)
+                (setq opened-line (line-number-at-pos))
+                (kill-buffer (current-buffer))))
+            (should (equal opened wt-file))
+            (should (= opened-line 2))
+            ;; Pressing RET on a file header for a new file only in the worktree opens it.
+            (setq opened nil)
+            (goto-char (point-min))
+            (search-forward "new file     src/new.go")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (crs-visit-file))
+            (should (equal opened wt-only-file))))
+      (delete-directory wt-dir t)
+      (delete-directory repo-dir t))))
+
+(ert-deftest crs-test-visit-file-falls-back-to-default-directory ()
+  "`crs-visit-file' falls back to `default-directory' when worktree or file is unavailable."
+  (let* ((wt-dir (make-temp-file "crs-wt-" t))
+         (repo-dir (make-temp-file "crs-repo-" t))
+         (repo-file (expand-file-name "deleted.go" repo-dir))
+         (opened nil)
+         (last-msg nil))
+    (unwind-protect
+        (progn
+          (with-temp-file repo-file (insert "still on main\n"))
+          (with-temp-buffer
+            (rename-buffer (crs--review-buffer-name "acme" "widgets" 43) t)
+            (setq default-directory (file-name-as-directory repo-dir))
+            (insert "Title: #43: Test\n\n"
+                    "deleted      deleted.go\n"
+                    "@@ -1,1 +0,0 @@\n"
+                    "-still on main\n"
+                    "\n"
+                    "modified     missing.go\n"
+                    "@@ -1,1 +1,1 @@\n"
+                    "+nope\n")
+            ;; File absent from worktree falls back to default-directory.
+            (setq crs--buffer-metadata (list (cons 'worktree_path wt-dir)))
+            (goto-char (point-min))
+            (search-forward "deleted      deleted.go")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (crs-visit-file))
+            (should (equal opened repo-file))
+            ;; Non-existent worktree directory also falls back to default-directory.
+            (setq opened nil)
+            (setq crs--buffer-metadata
+                  (list (cons 'worktree_path (expand-file-name "no-such-dir" wt-dir))))
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (crs-visit-file))
+            (should (equal opened repo-file))
+            ;; File missing in both worktree and default-directory reports not found.
+            (setq opened nil)
+            (goto-char (point-min))
+            (search-forward "modified     missing.go")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'message)
+                       (lambda (fmt &rest args) (setq last-msg (apply #'format fmt args)))))
+              (crs-visit-file))
+            (should-not opened)
+            (should (equal last-msg "File not found: missing.go"))))
+      (delete-directory wt-dir t)
+      (delete-directory repo-dir t))))
+
+(ert-deftest crs-test-worktree-path-header-fallback ()
+  "`crs--worktree-path' reads the header line only when metadata is absent."
+  (let ((wt-dir (make-temp-file "crs-wt-" t)))
+    (unwind-protect
+        (with-temp-buffer
+          ;; Header fallback works when `crs--buffer-metadata' is nil.
+          (insert (format "Title: #1: Test\nWorktree: %s\n\nBody\n" wt-dir))
+          (should (equal (crs--worktree-path) wt-dir))
+          ;; A Worktree: line after the header blank line is ignored.
+          (erase-buffer)
+          (insert (format "Title: #1: Test\n\nWorktree: %s\n" wt-dir))
+          (should-not (crs--worktree-path))
+          ;; When metadata is present without worktree_path, header is not scraped.
+          (erase-buffer)
+          (insert (format "Title: #1: Test\nWorktree: %s\n\nBody\n" wt-dir))
+          (setq crs--buffer-metadata '((number . 1)))
+          (should-not (crs--worktree-path)))
+      (delete-directory wt-dir t))))
+
+(ert-deftest crs-test-resolve-thread-keybindings ()
+  "`crs-resolve-thread' is bound in review and discussion keymaps."
+  (should (eq (keymap-lookup my-code-review-mode-map "r") #'crs-resolve-thread))
+  (should (eq (keymap-lookup crs-discussion-mode-map "r") #'crs-resolve-thread)))
+
+(ert-deftest crs-test-resolve-thread-from-review-buffer ()
+  "`crs-resolve-thread' sends ResolveThread for the thread at point and updates the buffer."
+  (let* ((buf-name (crs--review-buffer-name "acme" "widgets" 42))
+         (buf (get-buffer-create buf-name))
+         (sent-method nil)
+         (sent-params nil)
+         (rendered nil)
+         (open-thread (list '((id . "101") (author . "bob") (path . "a.go")
+                              (position . "2") (body . "Fix x")
+                              (thread_id . "PRRT_101") (resolved . :json-false))))
+         (resolved-thread (list '((id . "101") (author . "bob") (path . "a.go")
+                                  (position . "2") (body . "Fix x")
+                                  (thread_id . "PRRT_101") (resolved . t)))))
+    (unwind-protect
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert (crs--render-comment-tree open-thread))
+            (goto-char (point-min))
+            (search-forward "┌─")
+            (cl-letf (((symbol-function 'crs--send-request)
+                       (lambda (method params cb)
+                         (setq sent-method method sent-params params)
+                         (funcall cb '((comments . [])))))
+                      ((symbol-function 'crs--render-and-update)
+                       (lambda (b res &rest _)
+                         (setq rendered (list b res)))))
+              (crs-resolve-thread))
+            (should (equal sent-method "RPCHandler.ResolveThread"))
+            (let ((arg (aref sent-params 0)))
+              (should (equal (cdr (assq 'Owner arg)) "acme"))
+              (should (equal (cdr (assq 'Repo arg)) "widgets"))
+              (should (equal (cdr (assq 'Number arg)) 42))
+              (should (equal (cdr (assq 'ThreadID arg)) "PRRT_101"))
+              (should (eq (cdr (assq 'Unresolve arg)) :json-false))
+              (should (eq (cdr (assq 'OmitContent arg)) t)))
+            (should (eq (car rendered) buf))
+            ;; On a resolved thread, Unresolve is t and the header shows "resolved".
+            (erase-buffer)
+            (insert (crs--render-comment-tree resolved-thread))
+            (should (string-match-p "· resolved" (buffer-string)))
+            (goto-char (point-min))
+            (search-forward "┌─")
+            (cl-letf (((symbol-function 'crs--send-request)
+                       (lambda (method params cb)
+                         (setq sent-method method sent-params params)
+                         (funcall cb '((comments . [])))))
+                      ((symbol-function 'crs--render-and-update) #'ignore))
+              (crs-resolve-thread))
+            (should (eq (cdr (assq 'Unresolve (aref sent-params 0))) t))))
+      (when (buffer-live-p buf)
+        (kill-buffer buf)))))
+
+(ert-deftest crs-test-resolve-thread-from-discussion-buffer ()
+  "`crs-resolve-thread' works from a thread's location line in `crs-discussion-mode'."
+  (let* ((review-buf (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42)))
+         (disc-buf (get-buffer-create "*CRS Test Discussion*"))
+         (sent-params nil)
+         (thread (list '((id . "101") (author . "bob") (path . "a.go")
+                         (position . "2") (body . "Fix x")
+                         (thread_id . "PRRT_101") (resolved . :json-false)))))
+    (unwind-protect
+        (with-current-buffer disc-buf
+          (crs-discussion-mode)
+          (setq crs--discussion-review-buffer review-buf)
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert (crs--discussion-location-line '(:file "a.go" :position 2) "a.go:2" nil) "\n")
+            (insert (crs--render-comment-tree thread))
+            (crs--discussion-mark-threads)
+            ;; Point on the location line above the comment block.
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 'crs--send-request)
+                       (lambda (_method params cb)
+                         (setq sent-params params)
+                         (funcall cb '((comments . [])))))
+                      ((symbol-function 'crs--render-and-update) #'ignore))
+              (crs-resolve-thread))
+            (should (equal (cdr (assq 'ThreadID (aref sent-params 0))) "PRRT_101"))
+            (should (eq (cdr (assq 'Unresolve (aref sent-params 0))) :json-false))))
+      (when (buffer-live-p disc-buf) (kill-buffer disc-buf))
+      (when (buffer-live-p review-buf) (kill-buffer review-buf)))))
+
+(ert-deftest crs-test-resolve-thread-errors-without-thread-id ()
+  "`crs-resolve-thread' signals a user-error on a local-only comment or outside a thread."
+  (let ((buf (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42))))
+    (unwind-protect
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert "plain diff line\n")
+            (goto-char (point-min))
+            (should-error (crs-resolve-thread) :type 'user-error)
+            (erase-buffer)
+            (insert (crs--render-comment-tree
+                     (list '((id . "9001") (author . "local") (path . "a.go")
+                             (position . "2") (body . "Local note")))))
+            (goto-char (point-min))
+            (search-forward "┌─")
+            (should-error (crs-resolve-thread) :type 'user-error)))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (provide 'crs-tests)
 ;;; crs-tests.el ends here

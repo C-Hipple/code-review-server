@@ -1,6 +1,7 @@
 import { expect, test, describe } from 'bun:test';
 import { mapReviewEase, REVIEW_EASE_LEVELS, reviewEaseDisplay } from './design/styles/utils';
 import {
+    PINNED_SECTION,
     authorLogin,
     ciFailingTitle,
     countByState,
@@ -618,5 +619,35 @@ describe('formatRerunSectionMessage', () => {
         expect(
             formatRerunSectionMessage('Needs Review', { added: 0, updated: 0, deleted: 0 })
         ).toBe('Re-ran Needs Review (no changes)');
+    });
+});
+
+describe('pinned section items', () => {
+    test('always pass lifecycle state filters even when draft or merged', () => {
+        const pinnedDraft = item({
+            section: PINNED_SECTION,
+            status: 'WAITING',
+            tags: '["code-review-server","draft"]',
+            pinned: true,
+        });
+        const pinnedMerged = item({
+            section: PINNED_SECTION,
+            status: 'DONE',
+            tags: '["code-review-server","merged"]',
+            pinned: true,
+        });
+        expect(itemMatchesStates(pinnedDraft, new Set(['open']))).toBe(true);
+        expect(itemMatchesStates(pinnedMerged, new Set(['open']))).toBe(true);
+    });
+
+    test('groupBySection keeps pinned above the first section and non-rerunnable', () => {
+        const sections = groupBySection([
+            item({ section: PINNED_SECTION, number: 1, pinned: true }),
+            item({ section: 'Needs Review', number: 2 }),
+            item({ section: 'My PRs', number: 3 }),
+        ]);
+        expect(sections.map(s => s.name)).toEqual([PINNED_SECTION, 'Needs Review', 'My PRs']);
+        expect(sections[0].rerunnable).toBe(false);
+        expect(sections[1].rerunnable).toBe(true);
     });
 });

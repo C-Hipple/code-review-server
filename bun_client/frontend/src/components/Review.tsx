@@ -6,9 +6,11 @@ import {
     getHunkContext,
     listAIFeatures,
     listDiffFilters,
+    pinPR,
     rpcCall,
     rpcErrorMessage,
     runAIFeature,
+    unpinPR,
 } from '../api';
 import {
     attentionCount,
@@ -213,6 +215,7 @@ export default function Review({
         execute: executePlugin,
     } = usePluginOutputs(owner, repo, number);
     const [loading, setLoading] = useState(false);
+    const [resolvingThreadId, setResolvingThreadId] = useState<string | null>(null);
 
     // UI State
     const [activeLineIndex, setActiveLineIndex] = useState<number | null>(null); // For inline comments
@@ -716,6 +719,26 @@ export default function Review({
         if (message) showToast(message, 'info');
     };
 
+    const [pinBusy, setPinBusy] = useState(false);
+
+    const handleTogglePin = async () => {
+        if (!metadata || pinBusy) return;
+        const wasPinned = !!metadata.pinned;
+        setPinBusy(true);
+        try {
+            const ref = { Owner: owner, Repo: repo, Number: number };
+            const res = wasPinned ? await unpinPR(ref) : await pinPR(ref);
+            setMetadata(prev => (prev ? { ...prev, pinned: res.pinned } : prev));
+        } catch (e) {
+            showToast(
+                `Couldn't ${wasPinned ? 'unpin' : 'pin'} PR: ${rpcErrorMessage(e)}`,
+                'danger'
+            );
+        } finally {
+            setPinBusy(false);
+        }
+    };
+
     usePRUpdates(
         update => isChangeFor(update, { owner, repo, number }) && changesPR(update),
         updates => refreshLive(updates)
@@ -903,6 +926,37 @@ export default function Review({
             return false;
         } finally {
             setIsAddingComment(false);
+        }
+    };
+
+    const handleResolveThread = async (
+        thread: { threadId: string; resolved: boolean },
+        resolve: boolean
+    ) => {
+        if (!thread.threadId) return;
+        setResolvingThreadId(thread.threadId);
+        try {
+            const res = await rpcCall<PRResponse>('RPCHandler.ResolveThread', [
+                {
+                    Owner: owner,
+                    Repo: repo,
+                    Number: number,
+                    ThreadID: thread.threadId,
+                    Unresolve: !resolve,
+                },
+            ]);
+            applyPRResponse(res);
+            loadPluginOutputs();
+            loadAIOutputs();
+            showToast(resolve ? 'Conversation resolved' : 'Conversation unresolved', 'success');
+        } catch (e) {
+            console.error(e);
+            showToast(
+                `Couldn't ${resolve ? 'resolve' : 'unresolve'} conversation: ${rpcErrorMessage(e)}`,
+                'danger'
+            );
+        } finally {
+            setResolvingThreadId(null);
         }
     };
 
@@ -1729,10 +1783,14 @@ export default function Review({
                     onToggleCollapsed={toggleConversation}
                     onOpenThread={openThreadFromTimeline}
                     busy={isAddingComment}
+                    resolvingThreadId={resolvingThreadId}
                     onReply={(thread, body) => replyToThread(thread, body, { openTray: false })}
                     onEdit={handleEditComment}
                     onDelete={c => handleDeleteComment(parseInt(c.id, 10))}
+                    onResolve={handleResolveThread}
                     sideActions={toolbarBelowFold && !isMobile ? toolbarActions : undefined}
+                    onTogglePin={handleTogglePin}
+                    pinBusy={pinBusy}
                 />
             )}
 
@@ -2428,12 +2486,14 @@ export default function Review({
                     isMobile={isMobile}
                     width={trayWidth}
                     busy={isAddingComment}
+                    resolvingThreadId={resolvingThreadId}
                     onResize={setTrayWidth}
                     onResizeEnd={saveTrayWidth}
                     onSelect={selectThread}
                     onReply={(thread, body) => replyToThread(thread, body, { openTray: true })}
                     onEdit={handleEditComment}
                     onDelete={c => handleDeleteComment(parseInt(c.id, 10))}
+                    onResolve={handleResolveThread}
                     onJumpToFile={file => {
                         if (isMobile) setTrayOpen(false);
                         scrollToFile(file);

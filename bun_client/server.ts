@@ -343,6 +343,11 @@ Bun.serve<{
             return handleRpc('RPCHandler.DeleteComment', [body]);
         }
 
+        if (url.pathname === '/api/resolve-thread' && req.method === 'POST') {
+            const body = await req.json();
+            return handleRpc('RPCHandler.ResolveThread', [body]);
+        }
+
         if (url.pathname === '/api/sync-pr' && req.method === 'POST') {
             const body = await req.json();
             return handleRpc('RPCHandler.SyncPR', [body]);

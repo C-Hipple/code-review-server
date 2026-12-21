@@ -586,7 +586,10 @@ follows on its header; the rest its replies."
       ""
     (let* ((root (car comments))
            (notes (delq nil (list (when (not (cdr (assq 'position root))) "on the file")
-                                  (when (eq (cdr (assq 'outdated root)) t) "outdated"))))
+                                  (when (eq (cdr (assq 'outdated root)) t) "outdated")
+                                  (when (seq-some (lambda (c) (eq (cdr (assq 'resolved c)) t))
+                                                  comments)
+                                    "resolved"))))
            (lines nil))
       (dolist (comment comments)
         (let ((header (crs--comment-header comment (eq comment root)
@@ -1553,6 +1556,8 @@ open its report (S, `crs-show-auto-approve') and approve the PR."
       (setq sb (concat sb (format "URL:   %s\n" url)))
       (setq sb (concat sb (format "State: \t%s\n" state)))
       (setq sb (concat sb (format "Draft: \t%s\n" (if (eq draft t) "True" "False"))))
+      (when (eq (cdr (assq 'pinned metadata)) t)
+        (setq sb (concat sb "Pinned: \tTrue\n")))
       ;; (setq sb (concat sb (format "Milestone: \t%s\n" (or milestone "No milestone"))))
 
       (let ((labels-str (if (> (length labels) 0) (string-join (append labels nil) ", ") "None yet")))

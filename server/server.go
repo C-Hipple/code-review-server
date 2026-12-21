@@ -222,6 +222,13 @@ func (p *PRPayload) populate(details *PRDetails, content string, owner, repo str
 		details.Metadata.DismissedBy = dismissedReviewers(details.Reviews)
 	}
 	details.Metadata.ReviewerTeams = reviewerTeams(owner, repo, number, details.Metadata, details.Reviews)
+	if db := config.C().DB; db != nil {
+		if pinned, err := db.IsPRPinned(owner, repo, number); err == nil {
+			details.Metadata.Pinned = pinned
+		} else {
+			slog.Warn("Error loading pinned state for PR reply", "repo", repo, "pr", number, "error", err)
+		}
+	}
 	p.Metadata = &details.Metadata
 	p.Diff = details.Diff
 	p.Comments = details.Comments
@@ -270,6 +277,11 @@ func (h *RPCHandler) GetPR(args *GetPRstructArgs, reply *GetPRReply) error {
 	}
 	ensurePostUpdateHooks(args.Owner, args.Repo, args.Number, details)
 	reply.populate(details, content, args.Owner, args.Repo, args.Number)
+	if reply.Metadata != nil && reply.Metadata.Pinned {
+		// Opening an uncached pinned PR populates PRMetadataCache; refresh the
+		// review list watch so the "pinned" row picks up its title/state.
+		NoteReviewListMayHaveChanged()
+	}
 	return nil
 }
 
@@ -416,15 +428,31 @@ type GetAdjacentPRReply struct {
 func (h *RPCHandler) GetAdjacentPR(args *GetAdjacentPRArgs, reply *GetAdjacentPRReply) error {
 	renderer := NewOrgRenderer(config.C().DB)
 	// Adjacency only needs the ordered items; skip rendering the org text.
-	items, err := renderer.GetAllReviewItems()
+	rawItems, err := renderer.GetAllReviewItems()
 	if err != nil {
 		return err
 	}
 
+	// Deduplicate by PR identity (preserving first occurrence) so a PR listed
+	// in both "pinned" and a workflow section does not navigate to itself.
+	items := make([]ReviewItem, 0, len(rawItems))
+	seen := make(map[prLookupKey]bool, len(rawItems))
+	for _, item := range rawItems {
+		if item.Number > 0 {
+			key := makePRLookupKey(item.Owner, item.Repo, item.Number)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		items = append(items, item)
+	}
+
 	// Find the current PR in the review list
+	currentKey := makePRLookupKey(args.Owner, args.Repo, args.Number)
 	currentIdx := -1
 	for i, item := range items {
-		if item.Owner == args.Owner && item.Repo == args.Repo && item.Number == args.Number {
+		if makePRLookupKey(item.Owner, item.Repo, item.Number) == currentKey {
 			currentIdx = i
 			break
 		}
@@ -785,6 +813,11 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 	// path — a review that changes no commits — this costs nothing.
 	ensurePostUpdateHooks(args.Owner, args.Repo, args.Number, details)
 	reply.populate(details, content, args.Owner, args.Repo, args.Number)
+	if reply.Metadata != nil && reply.Metadata.Pinned {
+		// Submitting a review refreshes PRMetadataCache; update the review list
+		// watch if this pinned PR's details changed.
+		NoteReviewListMayHaveChanged()
+	}
 	return nil
 }
 
@@ -845,6 +878,45 @@ func (h *RPCHandler) MergePR(args *MergePRArgs, reply *MergePRReply) error {
 	reply.Merged = result.GetMerged()
 	reply.SHA = result.GetSHA()
 	reply.Message = result.GetMessage()
+	return nil
+}
+
+type ResolveThreadArgs struct {
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	ThreadID    string `json:"ThreadID"`
+	Unresolve   bool   `json:"Unresolve"`
+	OmitContent bool   `json:"OmitContent"`
+}
+
+type ResolveThreadReply struct {
+	PRPayload
+}
+
+// ResolveThread resolves (or, when Unresolve is true, unresolves) a review
+// thread on the PR's forge, then syncs the PR so the caches and reply reflect
+// the updated state.
+func (h *RPCHandler) ResolveThread(args *ResolveThreadArgs, reply *ResolveThreadReply) error {
+	if args.ThreadID == "" {
+		return fmt.Errorf("thread ID is required")
+	}
+
+	resolved := !args.Unresolve
+	if err := forge.ForRepo(args.Owner, args.Repo).SetReviewThreadResolved(args.Owner, args.Repo, args.Number, args.ThreadID, resolved); err != nil {
+		slog.Error("Error updating review thread resolution", "owner", args.Owner, "repo", args.Repo, "number", args.Number, "thread_id", args.ThreadID, "resolved", resolved, "error", err)
+		return err
+	}
+
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, true, args.OmitContent)
+	if err != nil {
+		return err
+	}
+	ensurePostUpdateHooks(args.Owner, args.Repo, args.Number, details)
+	workflows.SyncPRWorktree(config.C().DB, args.Owner, args.Repo, args.Number)
+	NoteReviewListMayHaveChanged()
+
+	reply.populate(details, content, args.Owner, args.Repo, args.Number)
 	return nil
 }
 

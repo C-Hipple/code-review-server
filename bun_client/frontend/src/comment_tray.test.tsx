@@ -43,6 +43,7 @@ const render = (comments: Comment[], selectedId: string | null = null) =>
             onReply={async () => true}
             onEdit={async () => true}
             onDelete={() => {}}
+            onResolve={async () => {}}
             onJumpToFile={() => {}}
             onClose={() => {}}
         />
@@ -105,5 +106,22 @@ describe('CommentTray', () => {
 
     test('says so when the PR has no comments', () => {
         expect(render([])).toContain('No comments on this PR yet.');
+    });
+
+    test('offers Resolve on unresolved GitHub threads and Unresolve on resolved ones', () => {
+        const openHtml = render([
+            comment({ id: '1', body: 'Fix typo', thread_id: 'PRRT_1', resolved: false }),
+        ]);
+        expect(openHtml).toContain('Resolve');
+        expect(openHtml).not.toContain('Unresolve');
+
+        const resolvedHtml = render(
+            [comment({ id: '1', body: 'Fix typo', thread_id: 'PRRT_1', resolved: true })],
+            '1'
+        );
+        expect(resolvedHtml).toContain('Unresolve');
+
+        const localOnlyHtml = render([comment({ id: '9001', author: 'local', body: 'Pending' })]);
+        expect(localOnlyHtml).not.toContain('ct-resolve-btn');
     });
 });

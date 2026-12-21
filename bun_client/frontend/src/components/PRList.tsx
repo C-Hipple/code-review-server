@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { listAIFeatures, rerunSection, rpcCall, rpcErrorMessage } from '../api';
+import { listAIFeatures, pinPR, rerunSection, rpcCall, rpcErrorMessage, unpinPR } from '../api';
 import { reportFeatures, type AIFeatureInfo } from '../ai_utils';
 import { autoApproveDisplay, type AutoApproveDisplay } from '../auto_approve_utils';
 import { useIsMobile } from '../hooks/useMediaQuery';
@@ -20,6 +20,7 @@ import {
     type StatusVariant,
 } from '../design';
 import {
+    PINNED_SECTION,
     PR_STATES,
     authorLogin,
     ciFailingTitle,
@@ -236,6 +237,12 @@ const CONFLICT_ICON = (
     </Icon>
 );
 
+const PIN_ICON = (
+    <Icon size={13}>
+        <path d="M9.8 2.4l3.8 3.8-1.1 1.1-.8-.3-2.6 2.6.4 1.6-1 1-2.5-2.5-3.2 3.2-0.7-.7 3.2-3.2L2.8 6.5l1-1 1.6.4L8 3.3l-.3-.8 1.1-1.1z" />
+    </Icon>
+);
+
 /**
  * Beside the title of a PR that conflicts with its base branch: it can't merge
  * until someone resolves them. A warning glyph and mixed case keep it apart
@@ -358,6 +365,7 @@ export default function PRList({
     const [owner, setOwner] = useState('C-Hipple');
     const [repo, setRepo] = useState('code-review-server');
     const [prNumber, setPrNumber] = useState('');
+    const [pinningKeys, setPinningKeys] = useState<Set<string>>(new Set());
 
     useEffect(() => {
         saveStateFilter(stateFilters);
@@ -643,6 +651,35 @@ export default function PRList({
             }
             return next;
         });
+    };
+
+    const handleTogglePin = async (item: ReviewItem) => {
+        const key = prKeyOf(item.owner, item.repo, item.number);
+        if (pinningKeys.has(key)) return;
+        setPinningKeys(prev => new Set(prev).add(key));
+        try {
+            const ref = { Owner: item.owner, Repo: item.repo, Number: item.number };
+            if (item.pinned) {
+                await unpinPR(ref);
+            } else {
+                await pinPR(ref);
+            }
+            const res = await rpcCall<GetReviewsResponse>('RPCHandler.GetAllReviews', [{}]);
+            setItems(res.items || []);
+            setLoadError(false);
+            loadedOnce.current = true;
+        } catch (e) {
+            onToast?.(
+                `Couldn't ${item.pinned ? 'unpin' : 'pin'} #${item.number}: ${rpcErrorMessage(e)}`,
+                'danger'
+            );
+        } finally {
+            setPinningKeys(prev => {
+                const next = new Set(prev);
+                next.delete(key);
+                return next;
+            });
+        }
     };
 
     const handleSubmit = (e: React.FormEvent) => {
@@ -949,7 +986,21 @@ export default function PRList({
                                                 <path d="M4 6l4 4 4-4" />
                                             </Icon>
                                         </span>
-                                        <span>{section.name}</span>
+                                        <span>
+                                            {section.name === PINNED_SECTION && (
+                                                <span
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        verticalAlign: 'middle',
+                                                        marginRight: '5px',
+                                                        color: 'var(--accent)',
+                                                    }}
+                                                >
+                                                    {PIN_ICON}
+                                                </span>
+                                            )}
+                                            {section.name}
+                                        </span>
                                         <span className="crs-section-count">
                                             {section.items.length}
                                         </span>
@@ -981,11 +1032,15 @@ export default function PRList({
                                             updated={updatedRows.has(
                                                 prKeyOf(item.owner, item.repo, item.number)
                                             )}
+                                            pinning={pinningKeys.has(
+                                                prKeyOf(item.owner, item.repo, item.number)
+                                            )}
                                             reviewLocation={reviewLocation}
                                             aiFeatures={aiFeatures}
                                             onOpenReview={onOpenReview}
                                             onOpenPluginOutput={onOpenPluginOutput}
                                             onOpenAIOutput={onOpenAIOutput}
+                                            onTogglePin={handleTogglePin}
                                         />
                                     ))}
                             </section>
@@ -1105,22 +1160,27 @@ interface PRRowProps {
     item: ReviewItem;
     /** The server just reported a change to this PR. */
     updated?: boolean;
+    /** A pin/unpin request for this PR is currently in flight. */
+    pinning?: boolean;
     reviewLocation: ReviewLocation;
     /** The enabled AI features; the row offers the AI view when there are any. */
     aiFeatures: AIFeatureInfo[];
     onOpenReview: (owner: string, repo: string, number: number) => void;
     onOpenPluginOutput: (owner: string, repo: string, number: number) => void;
     onOpenAIOutput: (owner: string, repo: string, number: number) => void;
+    onTogglePin: (item: ReviewItem) => void;
 }
 
 function PRRow({
     item,
     updated,
+    pinning,
     reviewLocation,
     aiFeatures,
     onOpenReview,
     onOpenPluginOutput,
     onOpenAIOutput,
+    onTogglePin,
 }: PRRowProps) {
     const isPR = item.number > 0;
     const state = prState(item);
@@ -1236,6 +1296,17 @@ function PRRow({
             </a>
             {isPR && (
                 <div className="crs-row-actions">
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={PIN_ICON}
+                        disabled={pinning}
+                        aria-pressed={!!item.pinned}
+                        title={item.pinned ? 'Unpin PR' : 'Pin PR to top'}
+                        onClick={() => onTogglePin(item)}
+                    >
+                        {item.pinned ? 'Unpin' : 'Pin'}
+                    </Button>
                     <Button
                         variant="ghost"
                         size="sm"

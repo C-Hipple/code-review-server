@@ -26,6 +26,8 @@ interface CommentTrayProps {
     width: number;
     // A reply, edit or delete is in flight.
     busy: boolean;
+    // Thread ID currently being resolved/unresolved on GitHub, if any.
+    resolvingThreadId?: string | null;
     onResize: (width: number) => void;
     onResizeEnd: (width: number) => void;
     // Select a thread; `reveal` also scrolls the diff to its line.
@@ -34,6 +36,7 @@ interface CommentTrayProps {
     onReply: (thread: TrayThread, body: string) => Promise<boolean>;
     onEdit: (comment: Comment, body: string) => Promise<boolean>;
     onDelete: (comment: Comment) => void;
+    onResolve?: (thread: TrayThread, resolve: boolean) => Promise<void>;
     onJumpToFile: (path: string) => void;
     onClose: () => void;
 }
@@ -139,12 +142,14 @@ export default function CommentTray({
     isMobile,
     width,
     busy,
+    resolvingThreadId = null,
     onResize,
     onResizeEnd,
     onSelect,
     onReply,
     onEdit,
     onDelete,
+    onResolve,
     onJumpToFile,
     onClose,
 }: CommentTrayProps) {
@@ -393,22 +398,48 @@ export default function CommentTray({
                             (composer?.rootId === thread.rootId ? (
                                 renderComposer(thread)
                             ) : (
-                                <button
-                                    type="button"
-                                    className="ct-reply-prompt"
-                                    disabled={busy}
-                                    onClick={e => {
-                                        e.stopPropagation();
-                                        onSelect(thread, false);
-                                        setComposer({
-                                            rootId: thread.rootId,
-                                            mode: 'reply',
-                                            body: '',
-                                        });
-                                    }}
-                                >
-                                    Reply…
-                                </button>
+                                <div className="ct-thread-footer">
+                                    <button
+                                        type="button"
+                                        className="ct-reply-prompt"
+                                        disabled={busy || Boolean(resolvingThreadId)}
+                                        onClick={e => {
+                                            e.stopPropagation();
+                                            onSelect(thread, false);
+                                            setComposer({
+                                                rootId: thread.rootId,
+                                                mode: 'reply',
+                                                body: '',
+                                            });
+                                        }}
+                                    >
+                                        Reply…
+                                    </button>
+                                    {onResolve && thread.threadId && (
+                                        <button
+                                            type="button"
+                                            className="ct-resolve-btn"
+                                            disabled={busy || Boolean(resolvingThreadId)}
+                                            title={
+                                                thread.resolved
+                                                    ? 'Unresolve conversation on GitHub'
+                                                    : 'Resolve conversation on GitHub'
+                                            }
+                                            onClick={e => {
+                                                e.stopPropagation();
+                                                onResolve(thread, !thread.resolved);
+                                            }}
+                                        >
+                                            {resolvingThreadId === thread.threadId
+                                                ? thread.resolved
+                                                    ? 'Unresolving…'
+                                                    : 'Resolving…'
+                                                : thread.resolved
+                                                  ? 'Unresolve'
+                                                  : 'Resolve'}
+                                        </button>
+                                    )}
+                                </div>
                             ))}
                     </>
                 )}

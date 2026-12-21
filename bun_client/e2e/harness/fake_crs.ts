@@ -1050,6 +1050,20 @@ const handlers: Record<string, (args: any) => unknown> = {
         return payload(pr);
     },
 
+    'RPCHandler.ResolveThread': args => {
+        const pr = findPR(args);
+        const threadId = String(args.ThreadID ?? '');
+        if (!threadId) throw new Error('thread ID is required');
+        const resolved = !args.Unresolve;
+        for (const c of pr.comments) {
+            if (c.thread_id === threadId) {
+                c.resolved = resolved;
+                c.resolved_by = resolved ? 'e2e-reviewer' : '';
+            }
+        }
+        return payload(pr);
+    },
+
     'RPCHandler.SubmitReview': args => {
         const pr = findPR(args);
         const review: ReviewJSON = {

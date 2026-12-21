@@ -3,6 +3,7 @@ package git_tools
 import (
 	"context"
 	"crs/forge"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -118,4 +119,51 @@ func GetReviewThreads(owner, repo string, number int) ([]ReviewThread, error) {
 
 	slog.Warn("Stopped paging review threads at the page cap", "owner", owner, "repo", repo, "pr", number)
 	return threads, nil
+}
+
+const resolveReviewThreadMutation = `mutation($threadId:ID!) {
+  resolveReviewThread(input:{threadId:$threadId}) {
+    thread { id isResolved }
+  }
+}`
+
+const unresolveReviewThreadMutation = `mutation($threadId:ID!) {
+  unresolveReviewThread(input:{threadId:$threadId}) {
+    thread { id isResolved }
+  }
+}`
+
+// SetReviewThreadResolved resolves or unresolves a GitHub PR review thread via
+// GraphQL. GitHub's REST API has no equivalent endpoint.
+func SetReviewThreadResolved(threadID string, resolved bool) error {
+	if threadID == "" {
+		return fmt.Errorf("thread ID is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	mutation := resolveReviewThreadMutation
+	if !resolved {
+		mutation = unresolveReviewThreadMutation
+	}
+
+	var parsed struct {
+		Data struct {
+			ResolveReviewThread *struct {
+				Thread struct {
+					ID         string `json:"id"`
+					IsResolved bool   `json:"isResolved"`
+				} `json:"thread"`
+			} `json:"resolveReviewThread"`
+			UnresolveReviewThread *struct {
+				Thread struct {
+					ID         string `json:"id"`
+					IsResolved bool   `json:"isResolved"`
+				} `json:"thread"`
+			} `json:"unresolveReviewThread"`
+		} `json:"data"`
+	}
+	return runGraphQL(ctx, mutation, map[string]any{
+		"threadId": threadID,
+	}, &parsed)
 }

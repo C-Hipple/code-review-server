@@ -64,6 +64,7 @@ const render = (comments: Comment[], outdatedComments: Comment[] = []) =>
             onReply={async () => true}
             onEdit={async () => true}
             onDelete={() => {}}
+            onResolve={async () => {}}
         />
     );
 
@@ -107,5 +108,14 @@ describe('PROverview discussion replies', () => {
         const html = render([], [comment({ id: '10', body: 'Old line', outdated: true })]);
         expect(html).toContain('Outdated');
         expect(html).toContain('Reply…');
+    });
+
+    test('offers Resolve on open GitHub threads and omits it when there is no thread_id', () => {
+        const html = render([
+            comment({ id: '10', body: 'Check edge case', thread_id: 'PRRT_10' }),
+            comment({ id: '20', path: '', position: '', review_id: 0, body: 'General note' }),
+        ]);
+        expect(html.match(/ct-resolve-btn/g)).toHaveLength(1);
+        expect(html).toContain('>Resolve<');
     });
 });

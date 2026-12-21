@@ -242,6 +242,44 @@ test.describe('review view', () => {
         await expect(tray(page)).toHaveCount(0);
     });
 
+    test('resolves and unresolves a review thread from the comment tray', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+
+        const row = diffRow(page, 'punctuation: string;').first();
+        await row.getByTitle('Show comments in the side tray').click();
+
+        const thread = trayThread(page, 'Should punctuation have a default?');
+        await thread.getByRole('button', { name: 'Resolve' }).click();
+
+        await expect(thread).toContainText('✓ Resolved');
+        await expect(tray(page)).toContainText('1 thread · 0 open');
+        const calls = await backend.calls('ResolveThread');
+        expect(calls).toHaveLength(1);
+        expect(calls[0].params).toEqual({
+            Owner: 'acme',
+            Repo: 'widgets',
+            Number: 42,
+            ThreadID: 'PRRT_5001',
+            Unresolve: false,
+        });
+
+        await thread.getByRole('button', { name: 'Unresolve' }).click();
+        await expect(thread).not.toContainText('✓ Resolved');
+        await expect(tray(page)).toContainText('1 thread · 1 open');
+        const afterUnresolve = await backend.calls('ResolveThread');
+        expect(afterUnresolve).toHaveLength(2);
+        expect(afterUnresolve[1].params).toEqual({
+            Owner: 'acme',
+            Repo: 'widgets',
+            Number: 42,
+            ThreadID: 'PRRT_5001',
+            Unresolve: true,
+        });
+    });
+
     test('steps through every thread from the tray', async ({ page }) => {
         await openReview(page);
 

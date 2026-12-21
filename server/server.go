@@ -848,6 +848,45 @@ func (h *RPCHandler) MergePR(args *MergePRArgs, reply *MergePRReply) error {
 	return nil
 }
 
+type ResolveThreadArgs struct {
+	Owner       string `json:"Owner"`
+	Repo        string `json:"Repo"`
+	Number      int    `json:"Number"`
+	ThreadID    string `json:"ThreadID"`
+	Unresolve   bool   `json:"Unresolve"`
+	OmitContent bool   `json:"OmitContent"`
+}
+
+type ResolveThreadReply struct {
+	PRPayload
+}
+
+// ResolveThread resolves (or, when Unresolve is true, unresolves) a review
+// thread on the PR's forge, then syncs the PR so the caches and reply reflect
+// the updated state.
+func (h *RPCHandler) ResolveThread(args *ResolveThreadArgs, reply *ResolveThreadReply) error {
+	if args.ThreadID == "" {
+		return fmt.Errorf("thread ID is required")
+	}
+
+	resolved := !args.Unresolve
+	if err := forge.ForRepo(args.Owner, args.Repo).SetReviewThreadResolved(args.Owner, args.Repo, args.Number, args.ThreadID, resolved); err != nil {
+		slog.Error("Error updating review thread resolution", "owner", args.Owner, "repo", args.Repo, "number", args.Number, "thread_id", args.ThreadID, "resolved", resolved, "error", err)
+		return err
+	}
+
+	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, true, args.OmitContent)
+	if err != nil {
+		return err
+	}
+	ensurePostUpdateHooks(args.Owner, args.Repo, args.Number, details)
+	workflows.SyncPRWorktree(config.C().DB, args.Owner, args.Repo, args.Number)
+	NoteReviewListMayHaveChanged()
+
+	reply.populate(details, content, args.Owner, args.Repo, args.Number)
+	return nil
+}
+
 type SyncPRArgs struct {
 	Owner       string `json:"Owner"`
 	Repo        string `json:"Repo"`

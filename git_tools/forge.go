@@ -169,3 +169,7 @@ func (gitHubForge) SubmitReply(owner, repo string, number int, body string, repl
 func (gitHubForge) MergePR(owner, repo string, number int, method string) (*github.PullRequestMergeResult, error) {
 	return MergePR(GetGithubClient(), owner, repo, number, method)
 }
+
+func (gitHubForge) SetReviewThreadResolved(_ string, _ string, _ int, threadID string, resolved bool) error {
+	return SetReviewThreadResolved(threadID, resolved)
+}

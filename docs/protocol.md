@@ -809,6 +809,24 @@ Deletes a local (pending) comment.
 
 ---
 
+### `RPCHandler.ResolveThread`
+
+Resolves (or, when `Unresolve` is `true`, unresolves) a review comment thread on GitHub via GraphQL (`resolveReviewThread` / `unresolveReviewThread`), then syncs the PR from GitHub and updates the server's caches.
+
+**Arguments** (`ResolveThreadArgs`):
+| Field         | Type   | Required | Description                                                          |
+|---------------|--------|----------|----------------------------------------------------------------------|
+| `Owner`       | string | Yes      | Repository owner                                                     |
+| `Repo`        | string | Yes      | Repository name                                                      |
+| `Number`      | int    | Yes      | Pull request number                                                  |
+| `ThreadID`    | string | Yes      | Review thread ID (`comments[].thread_id`, a GitHub GraphQL node ID)  |
+| `Unresolve`   | bool   | No       | When `true`, unresolves the thread instead of resolving it           |
+| `OmitContent` | bool   | No       | Skip rendering the Emacs-format `content` field                      |
+
+**Reply** (`ResolveThreadReply`): [the PR payload](#the-pr-payload) freshly synced from GitHub, with no extra fields.
+
+---
+
 ### `RPCHandler.SetFeedback`
 
 Sets the top-level feedback/review body for a pull request.

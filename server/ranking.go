@@ -13,8 +13,14 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 )
+
+// rankMu serializes RankSections and RankSection so an on-demand section
+// re-run overlapping the end of a background cycle doesn't rank the same
+// section concurrently and emit duplicate rank-move notifications.
+var rankMu sync.Mutex
 
 // rankingTimeout bounds one section's ranking: the decisions call and what
 // surrounds it. The next cycle waits on RankSections, so a slow API must not
@@ -57,6 +63,8 @@ var rankingNow = time.Now
 // ranked is left alone, so an unchanged list costs no call; one that can't be
 // ranked keeps its last order.
 func RankSections() {
+	rankMu.Lock()
+	defer rankMu.Unlock()
 	cfg := config.C()
 	db := cfg.DB
 	if db == nil {
@@ -93,6 +101,8 @@ func RankSections() {
 // Called after an on-demand section re-run so a ranked section reflects what
 // the re-run wrote without touching any other section.
 func RankSection(sectionName string) {
+	rankMu.Lock()
+	defer rankMu.Unlock()
 	cfg := config.C()
 	db := cfg.DB
 	if db == nil {

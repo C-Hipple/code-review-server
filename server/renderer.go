@@ -86,16 +86,39 @@ func (r *OrgRenderer) collectSections() ([]sectionView, error) {
 		itemsBySection[item.SectionID] = append(itemsBySection[item.SectionID], item)
 	}
 
+	pinnedPRs, err := r.db.GetPinnedPRs()
+	if err != nil {
+		return nil, err
+	}
+	pinnedSet := make(map[prLookupKey]bool, len(pinnedPRs))
+	for _, p := range pinnedPRs {
+		pinnedSet[makePRLookupKey(p.Owner, p.Repo, p.Number)] = true
+	}
+
 	sectionSorting := config.C().SectionSorting
 	rankings := loadSectionRanks(r.db)
-	views := make([]sectionView, 0, len(sections))
+	existingPinned := make(map[prLookupKey]sectionEntry, len(pinnedPRs))
+	views := make([]sectionView, 0, len(sections)+1)
 	for _, section := range sections {
 		items := itemsBySection[section.ID]
 		entries := make([]sectionEntry, len(items))
 		for i, item := range items {
+			review := r.parseItemToReviewItem(item, section.SectionName, section.Priority)
+			if review.Number > 0 {
+				key := makePRLookupKey(review.Owner, review.Repo, review.Number)
+				if pinnedSet[key] {
+					review.Pinned = true
+				}
+			}
 			entries[i] = sectionEntry{
 				item:   item,
-				review: r.parseItemToReviewItem(item, section.SectionName, section.Priority),
+				review: review,
+			}
+			if review.Pinned {
+				key := makePRLookupKey(review.Owner, review.Repo, review.Number)
+				if _, exists := existingPinned[key]; !exists {
+					existingPinned[key] = entries[i]
+				}
 			}
 		}
 		sortMethod, configured := sectionSorting[section.SectionName]
@@ -106,6 +129,44 @@ func (r *OrgRenderer) collectSections() ([]sectionView, error) {
 			applyRanking(entries, order)
 		}
 		views = append(views, sectionView{section: section, entries: entries})
+	}
+
+	// Prepend the "pinned" section above every configured section whenever at
+	// least one PR is pinned, so pinned PRs always appear at the top even if
+	// no workflow section currently holds them.
+	if len(pinnedPRs) > 0 {
+		pinnedPriority := -1
+		if len(sections) > 0 {
+			pinnedPriority = sections[0].Priority - 1
+		}
+		pinnedEntries := make([]sectionEntry, 0, len(pinnedPRs))
+		for _, p := range pinnedPRs {
+			key := makePRLookupKey(p.Owner, p.Repo, p.Number)
+			if existing, ok := existingPinned[key]; ok {
+				review := existing.review
+				review.Section = PinnedSectionName
+				review.Priority = pinnedPriority
+				review.Pinned = true
+				review.Rank = 0
+				review.RankScore = nil
+				pinnedEntries = append(pinnedEntries, sectionEntry{
+					item:   existing.item,
+					review: review,
+				})
+			} else {
+				pinnedEntries = append(pinnedEntries, r.buildPinnedSectionEntry(p, pinnedPriority))
+			}
+		}
+		sortMethod, configured := sectionSorting[PinnedSectionName]
+		sortEntries(pinnedEntries, sortMethod, configured)
+		pinnedView := sectionView{
+			section: &database.Section{
+				SectionName: PinnedSectionName,
+				Priority:    pinnedPriority,
+			},
+			entries: pinnedEntries,
+		}
+		views = append([]sectionView{pinnedView}, views...)
 	}
 	return views, nil
 }
@@ -259,6 +320,8 @@ type ReviewItem struct {
 	// AutoApprove is the auto-approve verdict on the PR, when its section
 	// turns auto-approve on (a workflow's AutoApprove); absent otherwise.
 	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
+	// Pinned is true when the PR is pinned in the PinnedPRs table.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 // GetAllReviewItems returns structured review items from all sections
@@ -530,6 +593,10 @@ func (r *OrgRenderer) buildItemLines(e sectionEntry, indentLevel int, opts Rende
 		tags = append(tags, tag)
 	}
 
+	if review.Pinned {
+		tags = append(tags, pinnedOrgTag)
+	}
+
 	// Build the title line
 	indentStars := strings.Repeat("*", indentLevel)
 	titleLine := fmt.Sprintf("%s %s %s", indentStars, item.Status, item.Title)
@@ -728,6 +795,10 @@ type PRMetadata struct {
 	// (PRPayload.populate), never stored with the cached metadata; absent when
 	// the PR has no teams.
 	ReviewerTeams []ReviewerTeam `json:"reviewer_teams,omitempty"`
+	// Pinned is true when the PR is pinned in the PinnedPRs table. Read fresh
+	// on every reply to a client (PRPayload.populate), never stored with the
+	// cached metadata.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 // timestampString is a GitHub timestamp as RFC 3339, or "" when there is none.

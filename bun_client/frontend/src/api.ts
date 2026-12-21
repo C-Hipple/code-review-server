@@ -120,6 +120,21 @@ export interface PRRef {
     Number: number;
 }
 
+export interface PinPRReply {
+    okay: boolean;
+    pinned: boolean;
+}
+
+/** Pins a PR in the server DB so it always appears in the top "pinned" section. */
+export async function pinPR(args: PRRef): Promise<PinPRReply> {
+    return rpcCall<PinPRReply>('RPCHandler.PinPR', [args]);
+}
+
+/** Removes a PR from the server DB's pinned set. */
+export async function unpinPR(args: PRRef): Promise<PinPRReply> {
+    return rpcCall<PinPRReply>('RPCHandler.UnpinPR', [args]);
+}
+
 /** Every registered AI feature, enabled or not, as the server's config sets it up. */
 export async function listAIFeatures(): Promise<AIFeatureInfo[]> {
     const reply = await rpcCall<{ features: AIFeatureInfo[] | null }>('RPCHandler.ListAIFeatures', [

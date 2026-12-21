@@ -53,6 +53,9 @@ interface PROverviewProps {
     // The review toolbar's actions, shown down the sidebar under the
     // reviewers while the toolbar itself is below the fold.
     sideActions?: ReactNode;
+    // Pin or unpin the PR in the server DB.
+    onTogglePin?: () => void;
+    pinBusy?: boolean;
 }
 
 interface ThreadActions {
@@ -898,6 +901,8 @@ export default function PROverview({
     onEdit,
     onDelete,
     sideActions,
+    onTogglePin,
+    pinBusy = false,
 }: PROverviewProps) {
     const [composer, setComposer] = useState<ThreadComposerState | null>(null);
     useEffect(() => {
@@ -971,6 +976,22 @@ export default function PROverview({
                         {metadata.title} <span className="pro-number">#{metadata.number}</span>
                     </h1>
                     <div className="pro-actions">
+                        {onTogglePin && (
+                            <button
+                                type="button"
+                                className={'pro-btn' + (metadata.pinned ? ' is-pinned' : '')}
+                                onClick={onTogglePin}
+                                disabled={pinBusy}
+                                aria-pressed={!!metadata.pinned}
+                                title={
+                                    metadata.pinned
+                                        ? 'Unpin this PR from the pinned section'
+                                        : 'Pin this PR to the top pinned section'
+                                }
+                            >
+                                {metadata.pinned ? '★ Pinned' : '☆ Pin'}
+                            </button>
+                        )}
                         <a
                             className="pro-btn"
                             href={metadata.url}

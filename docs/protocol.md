@@ -243,6 +243,7 @@ In `content`, a PR's headline carries its tags: the repository, `draft` or
 | `ci_failed_checks` | []string | The names of the commit statuses and check runs that failed, commit statuses first. Absent unless `ci_status` is `failure` |
 | `rank`             | int    | The PR's place, from 1, in its section's ranking — the order to review it in — when a workflow writing into the section has a `RankPrompt` (see [Ranking a Section](configuration.md#ranking-a-section)). Absent when the section isn't ranked, or the PR hasn't been yet. Items are already listed in this order |
 | `rank_score`       | float  | The expected review-priority level behind `rank`, from `0` (can wait) to `4` (review first). Absent with `rank` |
+| `pinned`           | bool   | `true` when the PR is pinned in the database (`PinPR`). Pinned PRs always appear in a synthetic `pinned` section prepended above the first configured section, whether or not any workflow lists them |
 
 #### TeamReviewStatus Object
 
@@ -386,6 +387,7 @@ AI annotations come from [`GetAIOutput`](#rpchandlergetaioutput).
 | `closed_at`            | string   | When the PR was closed, merged or not (RFC 3339); absent while it is open |
 | `merged_by`            | string   | Who merged it; only known after a single-PR fetch, since GitHub's PR listings leave it out |
 | `reviewer_teams`       | []ReviewerTeam | Every team asked to review the PR, each with the PR's reviewers who are on it, for showing reviewers under their teams. Absent when the PR has no teams. See [the reviewer team object](#reviewerteam-object) |
+| `pinned`               | bool     | `true` when the PR is pinned in the database (`PinPR`); absent otherwise |
 
 #### ReviewerTeam Object
 
@@ -634,6 +636,44 @@ Forces a fresh fetch of the pull request from GitHub, bypassing any cache.
 | Field     | Type | Description                                                                                         |
 |-----------|------|-----------------------------------------------------------------------------------------------------|
 | `updated` | bool | `true` if the sync pulled in a new head SHA or new comments compared to the previously cached state |
+
+---
+
+### `RPCHandler.PinPR`
+
+Marks a pull request as pinned in the server's database so it always appears in a synthetic `pinned` section above the first configured section in [`GetAllReviews`](#rpchandlergetallreviews), regardless of whether any workflow lists it. Pinning an already-pinned PR is idempotent.
+
+**Arguments** (`PinPRArgs`):
+| Field    | Type   | Required | Description         |
+|----------|--------|----------|---------------------|
+| `Owner`  | string | Yes      | Repository owner    |
+| `Repo`   | string | Yes      | Repository name     |
+| `Number` | int    | Yes      | Pull request number |
+
+**Reply** (`PinPRReply`):
+| Field    | Type | Description                                |
+|----------|------|--------------------------------------------|
+| `okay`   | bool | `true` if the request succeeded            |
+| `pinned` | bool | `true`                                     |
+
+---
+
+### `RPCHandler.UnpinPR`
+
+Removes a pull request from the pinned set in the server's database. Unpinning a PR that is not pinned is a no-op.
+
+**Arguments** (`UnpinPRArgs`):
+| Field    | Type   | Required | Description         |
+|----------|--------|----------|---------------------|
+| `Owner`  | string | Yes      | Repository owner    |
+| `Repo`   | string | Yes      | Repository name     |
+| `Number` | int    | Yes      | Pull request number |
+
+**Reply** (`UnpinPRReply`):
+| Field    | Type | Description                                |
+|----------|------|--------------------------------------------|
+| `okay`   | bool | `true` if the request succeeded            |
+| `pinned` | bool | `false`                                    |
 
 ---
 

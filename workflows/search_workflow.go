@@ -125,6 +125,11 @@ func (w SearchWorkflow) Run(_ []*github.PullRequest, c chan FileChanges, file_ch
 	if w.Mode == ModeReviewRequested {
 		prs = stillReviewRequested(prs, login)
 	}
+	if bypassWebhookCache.Load() {
+		for _, pr := range prs {
+			git_tools.ForgetInteractionState(pr)
+		}
+	}
 	prs = git_tools.ApplyPRFilters(prs, w.filters(login))
 
 	// Post-filter fetch: display data, for the survivors only.

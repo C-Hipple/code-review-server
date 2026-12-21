@@ -491,6 +491,8 @@ export function uniqueValues(items: ReviewItem[], field: keyof ReviewItem): stri
 export interface Section {
     name: string;
     items: ReviewItem[];
+    /** False for synthetic buckets ("pinned" and section-less "Other"). */
+    rerunnable: boolean;
 }
 
 /**
@@ -501,12 +503,16 @@ export function groupBySection(items: ReviewItem[]): Section[] {
     const sections: Section[] = [];
     const byName = new Map<string, Section>();
     for (const item of items) {
-        const name = item.section || 'Other';
+        const hasSection = Boolean(item.section?.trim());
+        const name = hasSection ? item.section : 'Other';
+        const rerunnable = hasSection && name !== PINNED_SECTION;
         let section = byName.get(name);
         if (!section) {
-            section = { name, items: [] };
+            section = { name, items: [], rerunnable };
             byName.set(name, section);
             sections.push(section);
+        } else if (rerunnable) {
+            section.rerunnable = true;
         }
         section.items.push(item);
     }
@@ -524,4 +530,17 @@ export function parseGitHubPRUrl(value: string): ParsedPRUrl | null {
     const match = value.match(/https?:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
     if (!match) return null;
     return { owner: match[1], repo: match[2], number: parseInt(match[3], 10) };
+}
+
+/** Human-readable toast text for a completed on-demand section re-run. */
+export function formatRerunSectionMessage(
+    section: string,
+    counts: { added: number; updated: number; deleted: number }
+): string {
+    const parts: string[] = [];
+    if (counts.added > 0) parts.push(`${counts.added} added`);
+    if (counts.updated > 0) parts.push(`${counts.updated} updated`);
+    if (counts.deleted > 0) parts.push(`${counts.deleted} removed`);
+    if (parts.length === 0) return `Re-ran ${section} (no changes)`;
+    return `Re-ran ${section} (${parts.join(', ')})`;
 }

@@ -494,5 +494,40 @@ called with no arguments once a quiet read is drawn."
            (display-buffer buffer)
            (message "Reviews loaded into '%s' buffer" crs-reviews-buffer-name)))))))
 
+(defun crs-list--section-name-on-line ()
+  "The section title on the current level-1 heading line, or nil."
+  (save-excursion
+    (beginning-of-line)
+    (when (looking-at "^\\* +\\(.*\\)$")
+      (let ((text (match-string-no-properties 1)))
+        (setq text (replace-regexp-in-string
+                    "^\\(?:TODO\\|DONE\\|WAITING\\|PROGRESS\\|BLOCKED\\|CANCELLED\\) +"
+                    "" text))
+        (setq text (replace-regexp-in-string
+                    "[ \t]+\\(?::[[:alnum:]_@#%:]+:\\)?[ \t]*$" "" text))
+        (setq text (replace-regexp-in-string " *\\[[0-9]*/[0-9]*\\]" "" text))
+        (setq text (string-trim text))
+        (unless (string-empty-p text) text)))))
+
+(defun crs-list--section-at-point ()
+  "The section title containing point in `crs-list-mode', or nil."
+  (save-excursion
+    (beginning-of-line)
+    (when (or (looking-at "^\\* ")
+              (re-search-backward "^\\* " nil t))
+      (crs-list--section-name-on-line))))
+
+(defun crs-list--section-names ()
+  "All level-1 section titles in the current `crs-list-mode' buffer, in order."
+  (let (sections)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^\\* " nil t)
+        (when-let ((name (crs-list--section-name-on-line)))
+          (unless (member name sections)
+            (push name sections)))
+        (end-of-line)))
+    (nreverse sections)))
+
 (provide 'crs-list-mode)
 ;;; crs-list-mode.el ends here

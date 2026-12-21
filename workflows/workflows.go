@@ -256,6 +256,11 @@ func (w ProjectListWorkflow) Run(prs []*github.PullRequest, c chan FileChanges, 
 		allPRs = append(allPRs, repoPRs...)
 	}
 
+	if bypassWebhookCache.Load() {
+		for _, pr := range allPRs {
+			git_tools.ForgetInteractionState(pr)
+		}
+	}
 	allPRs = git_tools.ApplyPRFilters(allPRs, w.Filters)
 
 	beforeCount, _ := db.GetItemCount()

@@ -101,6 +101,7 @@ status 500).
 | `/api/list-plugins` | `RPCHandler.ListPlugins` | `GET` or `POST`; bridged but unused by the current UI |
 | `/api/get-plugin-output` | `RPCHandler.GetPluginOutput` | `GET` (query params `owner`/`repo`/`number`) or `POST` |
 | `/api/rerun-plugins` | `RPCHandler.RerunPlugins` | |
+| `/api/rerun-section` | `RPCHandler.RerunSection` | |
 | `/api/list-ai-features` | `RPCHandler.ListAIFeatures` | `GET` or `POST` |
 | `/api/run-ai-feature` | `RPCHandler.RunAIFeature` | |
 | `/api/get-ai-output` | `RPCHandler.GetAIOutput` | `GET` (query params `owner`/`repo`/`number`/`feature`) or `POST` |
@@ -184,8 +185,10 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
   back to the tags and then to open, so no item is ever dropped. The list opens on
   **Open** and remembers the last choice in `localStorage`.
 - **Sectioned list** — items grouped by `item.section`, ungrouped items land in
-  "Other", in the order the server sent them. Each section is a collapsible header
-  with its own count, plus a global collapse/expand toggle in the toolbar.
+  "Other", in the order the server sent them. Each section has a collapsible header
+  with its own count and a re-run button (`RerunSection`) to re-run that section's
+  workflows on demand without checking cycle history or updating the refresh timer,
+  plus a global collapse/expand toggle in the toolbar.
 - **Per-item row** — lifecycle pill (open / draft / merged / closed, in a fixed-width
   column so titles align), title, a conflicts pill when the PR has merge conflicts,
   a CI failing pill when a check on its head commit failed,

@@ -32,6 +32,8 @@
 
 (declare-function crs-get-reviews "crs-list-mode")
 (declare-function crs--get-reviews-org "crs-list-mode" (&optional quiet after))
+(declare-function crs-list--section-at-point "crs-list-mode")
+(declare-function crs-list--section-names "crs-list-mode")
 (declare-function crs-start-review-at-point "crs-review")
 (declare-function crs--set-pr-pinned "crs-review-actions" (owner repo number pin &optional callback))
 
@@ -1129,6 +1131,100 @@ outline alike."
   "The item (an alist) of the PR row or detail line at point, or nil."
   (get-text-property (if (and (eolp) (not (bolp))) (1- (point)) (point))
                      'crs-dashboard-item))
+
+(defun crs--rerunnable-section-p (name)
+  "Non-nil when NAME is a configured section that can be re-run.
+Excludes nil, empty/blank names, and the synthetic \"pinned\" section."
+  (and (stringp name)
+       (let ((trimmed (string-trim name)))
+         (and (not (string-empty-p trimmed))
+              (not (equal trimmed "pinned"))))))
+
+(defun crs-dashboard-section-at-point ()
+  "The re-runnable section title at point (heading, row or detail), or nil."
+  (let ((name (or (get-text-property (line-beginning-position) 'crs-dashboard-section)
+                  (when-let ((item (crs-dashboard-item-at-point)))
+                    (crs-dashboard--get item 'section)))))
+    (when (crs--rerunnable-section-p name)
+      name)))
+
+(defun crs--section-at-point ()
+  "The re-runnable section title at point in a reviews buffer, or nil."
+  (let ((name (cond
+               ((derived-mode-p 'crs-dashboard-mode) (crs-dashboard-section-at-point))
+               ((derived-mode-p 'crs-list-mode) (crs-list--section-at-point)))))
+    (when (crs--rerunnable-section-p name)
+      name)))
+
+(defun crs--known-sections ()
+  "Re-runnable section titles currently shown in the reviews buffer, in order."
+  (let ((buffer (or (and (derived-mode-p 'crs-dashboard-mode 'crs-list-mode)
+                         (current-buffer))
+                    (crs--reviews-list-buffer))))
+    (when buffer
+      (seq-filter
+       #'crs--rerunnable-section-p
+       (with-current-buffer buffer
+         (cond
+          ((derived-mode-p 'crs-dashboard-mode)
+           (mapcar #'car (crs-dashboard--sections crs-dashboard--items)))
+          ((derived-mode-p 'crs-list-mode)
+           (crs-list--section-names))))))))
+
+(defun crs--format-rerun-section-message (section result)
+  "Human-readable summary for a completed RerunSection RESULT on SECTION."
+  (let* ((added (or (cdr (assq 'added result)) 0))
+         (updated (or (cdr (assq 'updated result)) 0))
+         (deleted (or (cdr (assq 'deleted result)) 0))
+         (parts (delq nil
+                      (list (and (> added 0) (format "%d added" added))
+                            (and (> updated 0) (format "%d updated" updated))
+                            (and (> deleted 0) (format "%d removed" deleted))))))
+    (if parts
+        (format "Re-ran %s (%s)" section (string-join parts ", "))
+      (format "Re-ran %s (no changes)" section))))
+
+;;;###autoload (autoload 'crs-rerun-section "crs-client" nil t)
+(defun crs-rerun-section (section)
+  "Re-run the workflows configured for SECTION on demand.
+Runs only SECTION's workflows without checking cycle throttle history or
+updating the background refresh timer.  When called interactively on a
+section heading or PR row in the reviews buffer, re-runs that section
+directly; with a prefix argument or elsewhere, prompts for the section."
+  (interactive
+   (let* ((at-point (crs--section-at-point))
+          (sections (crs--known-sections)))
+     (list
+      (if (and at-point (not current-prefix-arg))
+          at-point
+        (if sections
+            (completing-read
+             (if at-point
+                 (format "Re-run workflows for section (default %s): " at-point)
+               "Re-run workflows for section: ")
+             sections nil nil nil nil at-point)
+          (read-string "Re-run workflows for section: " at-point))))))
+  (let ((target (string-trim (or section ""))))
+    (when (string-empty-p target)
+      (user-error "Section name is required"))
+    (unless (and crs--process
+                 (process-live-p crs--process))
+      (crs-start-server)
+      (sleep-for 0.5))
+    (message "Re-running workflows for section %s..." target)
+    (crs--send-request
+     "RPCHandler.RerunSection"
+     (vector (list (cons 'Section target)))
+     (lambda (result)
+       (let ((err (cdr (assq 'error result))))
+         (if err
+             (message "Couldn't re-run section %s: %s"
+                      target (if (stringp err) err (cdr (assq 'message err))))
+           (message "%s" (crs--format-rerun-section-message target result))
+           (when-let ((buffer (crs--reviews-list-buffer)))
+             (if (eq (buffer-local-value 'major-mode buffer) 'crs-dashboard-mode)
+                 (crs-dashboard--fetch buffer nil)
+               (crs--get-reviews-org t)))))))))
 
 (defun crs-dashboard-pr-at-point ()
   "The PR at point in the dashboard, as (OWNER REPO NUMBER), or nil."

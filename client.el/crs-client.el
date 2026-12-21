@@ -55,6 +55,7 @@
   "RET" #'crs-start-review-at-point
   "<return>" #'crs-start-review-at-point
   "g" #'crs-refresh-reviews
+  "R" #'crs-rerun-section
   "P" #'crs-toggle-pin-pr
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
@@ -76,6 +77,7 @@
   "b" #'crs-dashboard-browse
   "w" #'crs-dashboard-copy-url
   "g" #'crs-refresh-reviews
+  "R" #'crs-rerun-section
   "P" #'crs-dashboard-toggle-pin
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
@@ -230,6 +232,7 @@
     (kbd "RET") #'crs-start-review-at-point
     (kbd "<return>") #'crs-start-review-at-point
     "g" #'crs-refresh-reviews
+    "R" #'crs-rerun-section
     "P" #'crs-toggle-pin-pr
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
@@ -251,6 +254,7 @@
     "b" #'crs-dashboard-browse
     "Y" #'crs-dashboard-copy-url
     "gr" #'crs-refresh-reviews
+    "R" #'crs-rerun-section
     "P" #'crs-dashboard-toggle-pin
     "M" #'crs-show-change-diagram
     "q" #'quit-window)

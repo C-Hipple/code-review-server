@@ -347,12 +347,19 @@ details[open] > summary.crs-sidebar-label::after {
 .crs-section-header {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 8px 16px;
     background: var(--bg-secondary);
-    border: none;
     border-bottom: 1px solid var(--border);
+}
+
+.crs-section-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    padding: 8px 12px 8px 16px;
+    background: none;
+    border: none;
     color: var(--text-secondary);
     font-family: inherit;
     font-size: 12px;
@@ -363,8 +370,39 @@ details[open] > summary.crs-sidebar-label::after {
     cursor: pointer;
 }
 
-.crs-section-header:hover {
+.crs-section-toggle:hover {
     color: var(--text-primary);
+}
+
+.crs-section-rerun-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin-right: 10px;
+    padding: 0;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    flex: 0 0 auto;
+    transition:
+        background 0.12s ease,
+        color 0.12s ease,
+        border-color 0.12s ease;
+}
+
+.crs-section-rerun-btn:hover:not(:disabled) {
+    background: var(--bg-tertiary);
+    border-color: var(--border);
+    color: var(--text-primary);
+}
+
+.crs-section-rerun-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
 }
 
 .crs-chevron {

@@ -1094,6 +1094,37 @@ Because dispatch is asynchronous, `output` will generally still show the cleared
 
 ---
 
+### `RPCHandler.RerunSection`
+
+Runs only the workflows configured for a single section on demand, bypassing the `WorkflowCycleLog` throttle history check and webhook/search caches, without logging a cycle or updating the background refresh / webhook full-refresh timers. If the section has a `RankPrompt`, it is ranked once its workflows finish, and subscribed clients are notified via [`Server.ReviewsChanged`](#serverreviewschanged) if the list changed.
+
+**Arguments** (`RerunSectionArgs`):
+| Field     | Type   | Required | Description                                   |
+|-----------|--------|----------|-----------------------------------------------|
+| `Section` | string | Yes      | Section title whose configured workflows run  |
+
+**Reply** (`RerunSectionReply`):
+| Field           | Type   | Description                                           |
+|-----------------|--------|-------------------------------------------------------|
+| `okay`          | bool   | `true` when the section's workflows ran successfully  |
+| `section`       | string | The section title that ran                            |
+| `workflows_run` | int    | Number of workflows executed for this section         |
+| `added`         | int    | Items added to the section                            |
+| `updated`       | int    | Items updated in the section                          |
+| `deleted`       | int    | Workflow claims removed from the section              |
+| `skipped`       | int    | Items left unchanged                                  |
+
+**Example Request**:
+```json
+{
+  "method": "RPCHandler.RerunSection",
+  "params": [{"Section": "Needs Review"}],
+  "id": 11
+}
+```
+
+---
+
 ### `RPCHandler.ListAIFeatures`
 
 Lists every registered [AI feature](ai_features.md), enabled or not, as the server's config currently sets it up. A client shows a way to open each enabled one that isn't `applied`.

@@ -7,6 +7,7 @@ import {
     countByState,
     facetsByOpenCount,
     formatRelativeTime,
+    formatRerunSectionMessage,
     formatStateFilterLabel,
     groupBySection,
     itemMatchesQuery,
@@ -437,8 +438,14 @@ describe('groupBySection', () => {
         expect(grouped[0].items.map(i => i.number)).toEqual([1, 3]);
     });
 
-    test('files section-less items under Other', () => {
-        expect(groupBySection([item({ section: '' })])[0].name).toBe('Other');
+    test('files section-less items under Other as non-rerunnable', () => {
+        const synthetic = groupBySection([item({ section: '' })])[0];
+        expect(synthetic.name).toBe('Other');
+        expect(synthetic.rerunnable).toBe(false);
+
+        const real = groupBySection([item({ section: 'Other' })])[0];
+        expect(real.name).toBe('Other');
+        expect(real.rerunnable).toBe(true);
     });
 });
 
@@ -598,6 +605,23 @@ describe('PR list view state persistence', () => {
     });
 });
 
+describe('formatRerunSectionMessage', () => {
+    test('reports non-zero change counts in order', () => {
+        expect(
+            formatRerunSectionMessage('Needs Review', { added: 2, updated: 1, deleted: 3 })
+        ).toBe('Re-ran Needs Review (2 added, 1 updated, 3 removed)');
+        expect(formatRerunSectionMessage('My PRs', { added: 0, updated: 1, deleted: 0 })).toBe(
+            'Re-ran My PRs (1 updated)'
+        );
+    });
+
+    test('notes when nothing changed', () => {
+        expect(
+            formatRerunSectionMessage('Needs Review', { added: 0, updated: 0, deleted: 0 })
+        ).toBe('Re-ran Needs Review (no changes)');
+    });
+});
+
 describe('pinned section items', () => {
     test('always pass lifecycle state filters even when draft or merged', () => {
         const pinnedDraft = item({
@@ -616,12 +640,14 @@ describe('pinned section items', () => {
         expect(itemMatchesStates(pinnedMerged, new Set(['open']))).toBe(true);
     });
 
-    test('groupBySection keeps pinned above the first section', () => {
+    test('groupBySection keeps pinned above the first section and non-rerunnable', () => {
         const sections = groupBySection([
             item({ section: PINNED_SECTION, number: 1, pinned: true }),
             item({ section: 'Needs Review', number: 2 }),
             item({ section: 'My PRs', number: 3 }),
         ]);
         expect(sections.map(s => s.name)).toEqual([PINNED_SECTION, 'Needs Review', 'My PRs']);
+        expect(sections[0].rerunnable).toBe(false);
+        expect(sections[1].rerunnable).toBe(true);
     });
 });

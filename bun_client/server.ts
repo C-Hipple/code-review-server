@@ -423,6 +423,15 @@ Bun.serve<{
             return handleRpc('RPCHandler.RerunPlugins', [body]);
         }
 
+        if (url.pathname === '/api/rerun-section' && req.method === 'POST') {
+            // Section workflow runs may wait on membershipMu and talk to
+            // GitHub/Jira; disable Bun's idle timeout and let the Go server
+            // bound execution.
+            server.timeout(req, 0);
+            const body = await req.json();
+            return handleRpc('RPCHandler.RerunSection', [body]);
+        }
+
         // AI features: list what the server offers, start a run (it happens in
         // the background), and poll the output while it reads "pending".
         if (

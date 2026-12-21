@@ -29,7 +29,7 @@
 (ert-deftest crs-test-key-commands-defined ()
   "Representative interactive commands from each module are defined."
   (dolist (fn '(crs-start-server crs-shutdown-server crs-restart-server
-                crs-get-reviews crs-refresh-reviews crs-get-review
+                crs-get-reviews crs-refresh-reviews crs-rerun-section crs-get-review
                 crs-next-pr crs-prev-pr crs-start-review-at-point
                 crs-toggle-section crs-toggle-comments crs-visit-file
                 crs-add-or-edit-comment crs-add-comment crs-delete-local-comment
@@ -5369,10 +5369,122 @@ above it went, yet point stays on its detail line."
                      ("w" . crs-dashboard-copy-url)
                      ("P" . crs-dashboard-toggle-pin)
                      ("g" . crs-refresh-reviews)
+                     ("R" . crs-rerun-section)
                      ("M" . crs-show-change-diagram)))
     (should (eq (lookup-key crs-dashboard-mode-map (kbd (car binding))) (cdr binding))))
+  (should (eq (lookup-key crs-list-mode-map (kbd "R")) #'crs-rerun-section))
   (should (eq (lookup-key crs-list-mode-map (kbd "P")) #'crs-toggle-pin-pr))
   (should (eq (lookup-key my-code-review-mode-map (kbd "*")) #'crs-toggle-pin-pr)))
+
+(ert-deftest crs-test-rerun-section-at-point-dashboard ()
+  "The dashboard resolves the section on headings, PR rows and detail lines."
+  (crs-test--with-dashboard
+    (goto-char (point-min))
+    (should-not (crs--section-at-point))
+    (crs-dashboard-next-section)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (crs-test--dashboard-goto-row 1234)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (crs-dashboard-toggle)
+    (forward-line 1)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (should (equal (crs--known-sections)
+                   '("Needs Review" "Waiting on Author" "Recently Merged")))))
+
+(ert-deftest crs-test-rerun-section-excludes-synthetic-sections-dashboard ()
+  "The synthetic \"pinned\" section and empty section names are not offered for re-run."
+  (let ((items
+         (list
+          '((section . "pinned") (status . "TODO") (tags . "widgets")
+            (title . "Pinned PR") (owner . "acme") (repo . "widgets")
+            (number . 40) (author . "alice") (pinned . t)
+            (url . "https://github.com/acme/widgets/pull/40"))
+          '((section . "Needs Review") (status . "TODO") (tags . "widgets")
+            (title . "Open PR") (owner . "acme") (repo . "widgets")
+            (number . 42) (author . "bob")
+            (url . "https://github.com/acme/widgets/pull/42"))
+          '((section . "") (status . "TODO") (tags . "widgets")
+            (title . "Sectionless PR") (owner . "acme") (repo . "widgets")
+            (number . 43) (author . "carol")
+            (url . "https://github.com/acme/widgets/pull/43"))))
+        (buffer (generate-new-buffer " *crs-rerun-synthetic-test*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () 120)))
+          (crs-dashboard-show (list (cons 'items (vconcat items)) (cons 'content "")) buffer)
+          (with-current-buffer buffer
+            ;; Point on the "pinned" heading and its PR row both return nil.
+            (goto-char (point-min))
+            (crs-dashboard-next-section)
+            (should (equal (get-text-property (line-beginning-position) 'crs-dashboard-section) "pinned"))
+            (should-not (crs-dashboard-section-at-point))
+            (should-not (crs--section-at-point))
+            (crs-test--dashboard-goto-row 40)
+            (should-not (crs-dashboard-section-at-point))
+            (should-not (crs--section-at-point))
+            ;; Sectionless PR row returns nil.
+            (crs-test--dashboard-goto-row 43)
+            (should-not (crs-dashboard-section-at-point))
+            (should-not (crs--section-at-point))
+            ;; Real section still resolves and is the only completion candidate.
+            (crs-test--dashboard-goto-row 42)
+            (should (equal (crs--section-at-point) "Needs Review"))
+            (should (equal (crs--known-sections) '("Needs Review")))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest crs-test-rerun-section-at-point-org ()
+  "The org outline resolves the enclosing level-1 section heading."
+  (with-temp-buffer
+    (insert "* TODO pinned [0/1]\n"
+            "** TODO Pinned PR\n"
+            "* TODO Needs Review [1/2] :urgent:\n"
+            "** TODO First PR\n"
+            "https://github.com/acme/widgets/pull/1\n"
+            "* My PRs [0/1]\n"
+            "** TODO Second PR\n")
+    (crs-list-mode)
+    (goto-char (point-min))
+    (should-not (crs--section-at-point))
+    (forward-line 1)
+    (should-not (crs--section-at-point))
+    (forward-line 1)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (forward-line 2)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (forward-line 2)
+    (should (equal (crs--section-at-point) "My PRs"))
+    (should (equal (crs--known-sections) '("Needs Review" "My PRs")))))
+
+(ert-deftest crs-test-rerun-section-formats-message ()
+  "RerunSection replies summarize non-zero counts or report no changes."
+  (should (equal (crs--format-rerun-section-message
+                  "Needs Review" '((added . 1) (updated . 2) (deleted . 3)))
+                 "Re-ran Needs Review (1 added, 2 updated, 3 removed)"))
+  (should (equal (crs--format-rerun-section-message
+                  "Needs Review" '((added . 0) (updated . 0) (deleted . 0)))
+                 "Re-ran Needs Review (no changes)")))
+
+(ert-deftest crs-test-rerun-section-sends-rpc-and-refreshes ()
+  "crs-rerun-section invokes RPCHandler.RerunSection and refreshes the dashboard."
+  (crs-test--with-dashboard
+    (let ((crs-reviews-buffer-name (buffer-name))
+          (sent nil)
+          (refreshed nil)
+          (crs--process 'fake-proc))
+      (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                ((symbol-function 'crs--send-request)
+                 (lambda (method params cb)
+                   (push (cons method params) sent)
+                   (when (equal method "RPCHandler.RerunSection")
+                     (funcall cb '((okay . t) (section . "Needs Review")
+                                   (workflows_run . 1) (added . 1) (updated . 0)
+                                   (deleted . 0) (skipped . 0))))))
+                ((symbol-function 'crs-dashboard--fetch)
+                 (lambda (buf show &optional _after)
+                   (setq refreshed (list (buffer-name buf) show)))))
+        (crs-rerun-section "Needs Review")
+        (should (equal sent '(("RPCHandler.RerunSection" . [((Section . "Needs Review"))]))))
+        (should (equal refreshed (list crs-reviews-buffer-name nil)))))))
 
 (ert-deftest crs-test-pinned-dashboard-rendering-and-toggle ()
   "Pinned PRs show in the top \"pinned\" section, never auto-fold, and toggle via RPC."

@@ -302,8 +302,7 @@ If CALLBACK is given, calls it with the RPC result."
                   (user-error "No PR on this line"))))
       (crs--set-pr-pinned (nth 0 pr) (nth 1 pr) (nth 2 pr) (not (nth 3 pr)))))
    (t
-    (pcase-let ((`(,owner ,repo ,number) (crs--pr-for-pin-command)))
-      (crs--set-pr-pinned owner repo number t)))))
+    (user-error "Not in a CRS buffer; use `crs-pin-pr' or `crs-unpin-pr'"))))
 
 (provide 'crs-review-actions)
 ;;; crs-review-actions.el ends here

@@ -814,8 +814,8 @@ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewRep
 	ensurePostUpdateHooks(args.Owner, args.Repo, args.Number, details)
 	reply.populate(details, content, args.Owner, args.Repo, args.Number)
 	if reply.Metadata != nil && reply.Metadata.Pinned {
-		// Opening an uncached pinned PR populates PRMetadataCache; refresh the
-		// review list watch so the "pinned" row picks up its title/state.
+		// Submitting a review refreshes PRMetadataCache; update the review list
+		// watch if this pinned PR's details changed.
 		NoteReviewListMayHaveChanged()
 	}
 	return nil

@@ -5455,7 +5455,11 @@ above it went, yet point stays on its detail line."
     (search-forward "First PR")
     (should (equal (crs--org-list-pr-at-point) '("acme" "widgets" 42 t)))
     (search-forward "Second PR")
-    (should (equal (crs--org-list-pr-at-point) '("acme" "widgets" 99 nil)))))
+    (should (equal (crs--org-list-pr-at-point) '("acme" "widgets" 99 nil))))
+  (with-temp-buffer
+    (insert "https://github.com/acme/widgets/pull/42\n")
+    (goto-char (point-min))
+    (should-error (crs-toggle-pin-pr) :type 'user-error)))
 
 (ert-deftest crs-test-dashboard-pr-at-point-for-the-diagram ()
   "The change diagram's command takes the dashboard row's PR."

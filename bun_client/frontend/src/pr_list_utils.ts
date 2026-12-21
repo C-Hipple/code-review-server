@@ -485,6 +485,8 @@ export function uniqueValues(items: ReviewItem[], field: keyof ReviewItem): stri
 export interface Section {
     name: string;
     items: ReviewItem[];
+    /** False only for the synthetic "Other" bucket holding items with no section. */
+    rerunnable: boolean;
 }
 
 /**
@@ -495,12 +497,15 @@ export function groupBySection(items: ReviewItem[]): Section[] {
     const sections: Section[] = [];
     const byName = new Map<string, Section>();
     for (const item of items) {
-        const name = item.section || 'Other';
+        const hasSection = Boolean(item.section?.trim());
+        const name = hasSection ? item.section : 'Other';
         let section = byName.get(name);
         if (!section) {
-            section = { name, items: [] };
+            section = { name, items: [], rerunnable: hasSection };
             byName.set(name, section);
             sections.push(section);
+        } else if (hasSection) {
+            section.rerunnable = true;
         }
         section.items.push(item);
     }

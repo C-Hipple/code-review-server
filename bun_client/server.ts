@@ -419,9 +419,10 @@ Bun.serve<{
         }
 
         if (url.pathname === '/api/rerun-section' && req.method === 'POST') {
-            // Section workflow runs talk to GitHub/Jira and can outlast Bun's
-            // default 10s idle timeout.
-            server.timeout(req, 300);
+            // Section workflow runs may wait on membershipMu and talk to
+            // GitHub/Jira; disable Bun's idle timeout and let the Go server
+            // bound execution.
+            server.timeout(req, 0);
             const body = await req.json();
             return handleRpc('RPCHandler.RerunSection', [body]);
         }

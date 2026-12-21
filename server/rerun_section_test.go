@@ -143,3 +143,57 @@ func TestRerunSectionRPCValidationAndErrors(t *testing.T) {
 		t.Error("expected reply.Okay to be false on error")
 	}
 }
+
+func TestRerunSectionRPCPartialFailureStillRanksAndNotifies(t *testing.T) {
+	db, err := database.NewDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	alpha, err := db.GetOrCreateSection("Alpha", 1)
+	if err != nil {
+		t.Fatalf("GetOrCreateSection Alpha: %v", err)
+	}
+	if _, err := db.UpsertItemWithWorkflow(alpha.ID, "acme/widgets-1", "TODO", "First", []string{"1", "Repo: acme/widgets", "https://github.com/acme/widgets/pull/1"}, nil, 0, "alpha_wf"); err != nil {
+		t.Fatalf("UpsertItemWithWorkflow alpha: %v", err)
+	}
+
+	config.SetC(config.Config{
+		DB: db,
+		RawWorkflows: []config.RawWorkflow{
+			{Name: "alpha_wf", SectionTitle: "Alpha", RankPrompt: "urgent first"},
+		},
+	})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+
+	oldReload := reloadConfigForRerun
+	reloadConfigForRerun = func() error { return nil }
+	t.Cleanup(func() { reloadConfigForRerun = oldReload })
+
+	oldRun := runSectionWorkflows
+	runSectionWorkflows = func(section string) (workflows.SectionRunResult, error) {
+		return workflows.SectionRunResult{
+			Section:      section,
+			WorkflowsRun: 1,
+			Added:        1,
+		}, errors.New("second workflow failed")
+	}
+	t.Cleanup(func() { runSectionWorkflows = oldRun })
+
+	stub := &stubDecisionsClient{}
+	oldClient := newRankingClient
+	newRankingClient = func(cfg config.Config) (decisions.Client, error) {
+		return stub, nil
+	}
+	t.Cleanup(func() { newRankingClient = oldClient })
+
+	h := &RPCHandler{}
+	var reply RerunSectionReply
+	if err := h.RerunSection(&RerunSectionArgs{Section: "Alpha"}, &reply); err == nil {
+		t.Fatal("expected partial failure error to be returned")
+	}
+	if stub.calls != 1 {
+		t.Errorf("expected RankSection to still run after partial failure, got %d calls", stub.calls)
+	}
+}

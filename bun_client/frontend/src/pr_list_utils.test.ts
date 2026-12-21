@@ -437,8 +437,14 @@ describe('groupBySection', () => {
         expect(grouped[0].items.map(i => i.number)).toEqual([1, 3]);
     });
 
-    test('files section-less items under Other', () => {
-        expect(groupBySection([item({ section: '' })])[0].name).toBe('Other');
+    test('files section-less items under Other as non-rerunnable', () => {
+        const synthetic = groupBySection([item({ section: '' })])[0];
+        expect(synthetic.name).toBe('Other');
+        expect(synthetic.rerunnable).toBe(false);
+
+        const real = groupBySection([item({ section: 'Other' })])[0];
+        expect(real.name).toBe('Other');
+        expect(real.rerunnable).toBe(true);
     });
 });
 

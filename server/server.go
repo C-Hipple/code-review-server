@@ -2013,6 +2013,13 @@ func (h *RPCHandler) RerunSection(args *RerunSectionArgs, reply *RerunSectionRep
 	}
 	res, err := runSectionWorkflows(section)
 	if err != nil {
+		// If the section run actually executed (partial failure after some
+		// workflows wrote changes or pruned items), still rank and notify
+		// subscribed clients so they don't miss those updates.
+		if res.Section != "" {
+			RankSection(section)
+			NoteReviewListMayHaveChanged()
+		}
 		return err
 	}
 	RankSection(section)

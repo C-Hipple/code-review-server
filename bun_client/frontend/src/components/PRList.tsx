@@ -604,8 +604,7 @@ export default function PRList({
             next.add(sectionName);
             return next;
         });
-        try {
-            const reply = await rerunSection(sectionName);
+        const reloadQuietly = async () => {
             const seq = ++refreshSeq.current;
             try {
                 const res = await rpcCall<GetReviewsResponse>('RPCHandler.GetAllReviews', [{}]);
@@ -617,8 +616,13 @@ export default function PRList({
             } catch (e) {
                 console.error('Could not reload reviews after re-running section:', e);
             }
+        };
+        try {
+            const reply = await rerunSection(sectionName);
+            await reloadQuietly();
             onToast?.(formatRerunSectionMessage(sectionName, reply), 'info');
         } catch (e) {
+            await reloadQuietly();
             onToast?.(`Couldn't re-run ${sectionName}: ${rpcErrorMessage(e)}`, 'danger');
         } finally {
             setRerunningSections(prev => {
@@ -950,22 +954,24 @@ export default function PRList({
                                             {section.items.length}
                                         </span>
                                     </button>
-                                    <button
-                                        type="button"
-                                        className="crs-section-rerun-btn"
-                                        onClick={() => handleRerunSection(section.name)}
-                                        disabled={isRerunning}
-                                        title={
-                                            isRerunning
-                                                ? `Re-running workflows for ${section.name}…`
-                                                : `Re-run workflows for ${section.name}`
-                                        }
-                                        aria-label="Re-run section"
-                                    >
-                                        <span className={isRerunning ? 'crs-spin' : undefined}>
-                                            {SECTION_REFRESH_ICON}
-                                        </span>
-                                    </button>
+                                    {section.rerunnable && (
+                                        <button
+                                            type="button"
+                                            className="crs-section-rerun-btn"
+                                            onClick={() => handleRerunSection(section.name)}
+                                            disabled={isRerunning}
+                                            title={
+                                                isRerunning
+                                                    ? `Re-running workflows for ${section.name}…`
+                                                    : `Re-run workflows for ${section.name}`
+                                            }
+                                            aria-label="Re-run section"
+                                        >
+                                            <span className={isRerunning ? 'crs-spin' : undefined}>
+                                                {SECTION_REFRESH_ICON}
+                                            </span>
+                                        </button>
+                                    )}
                                 </div>
                                 {!isCollapsed &&
                                     section.items.map(item => (

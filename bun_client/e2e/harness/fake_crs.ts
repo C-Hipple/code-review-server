@@ -136,6 +136,7 @@ interface State {
     nextChatMessageId: number;
     chatAvailable: boolean;
     chatAgents: string[];
+    pinned: Map<string, { owner: string; repo: string; number: number }>;
 }
 
 interface FakeChatMessage {
@@ -244,6 +245,7 @@ function freshState(): State {
         nextChatMessageId: 1,
         chatAvailable: true,
         chatAgents: ['claude'],
+        pinned: new Map(),
     };
 }
 
@@ -376,6 +378,9 @@ function payload(pr: PRFixture) {
                 : {}),
             // Absent when the PR has no teams, as the server leaves it out.
             ...(pr.reviewerTeams?.length ? { reviewer_teams: pr.reviewerTeams } : {}),
+            pinned: state.pinned.has(
+                key(pr.item.owner, pr.item.repo, pr.item.number).toLowerCase()
+            ),
         },
         diff: pr.diff,
         comments: all.filter(c => !c.outdated),
@@ -983,19 +988,71 @@ const REVIEW_STATE: Record<string, string> = {
 };
 
 const handlers: Record<string, (args: any) => unknown> = {
-    'RPCHandler.GetAllReviews': () => ({
-        okay: true,
-        // The org-mode list the Emacs client shows; the demo's only.
-        content: demo ? orgContent(state.prs) : '',
-        // Counted like the server does, from the PR's GitHub comments: local
-        // drafts don't count until they are submitted.
-        items: state.prs.map(p => ({
+    'RPCHandler.GetAllReviews': () => {
+        const regularItems = state.prs.map(p => ({
             ...p.item,
             review_ease: reviewEase(p),
             auto_approve: autoApproveBadge(p),
             comment_count: p.comments.length,
-        })),
-    }),
+            pinned: state.pinned.has(key(p.item.owner, p.item.repo, p.item.number).toLowerCase()),
+        }));
+        const pinnedItems = Array.from(state.pinned.values()).map(pin => {
+            const k = key(pin.owner, pin.repo, pin.number).toLowerCase();
+            const existing = regularItems.find(
+                it => key(it.owner, it.repo, it.number).toLowerCase() === k
+            );
+            if (existing) {
+                return {
+                    ...existing,
+                    section: 'pinned',
+                    section_priority: -1,
+                    pinned: true,
+                };
+            }
+            return {
+                section: 'pinned',
+                section_priority: -1,
+                status: 'TODO',
+                tags: JSON.stringify([pin.repo]),
+                title: `${pin.owner}/${pin.repo} #${pin.number}`,
+                owner: pin.owner,
+                repo: pin.repo,
+                number: pin.number,
+                author: '',
+                url: `https://github.com/${pin.owner}/${pin.repo}/pull/${pin.number}`,
+                review_ease: '',
+                auto_approve: null,
+                comment_count: 0,
+                pinned: true,
+            };
+        });
+        return {
+            okay: true,
+            // The org-mode list the Emacs client shows; the demo's only.
+            content: demo ? orgContent(state.prs) : '',
+            // Counted like the server does, from the PR's GitHub comments: local
+            // drafts don't count until they are submitted.
+            items: [...pinnedItems, ...regularItems],
+        };
+    },
+
+    'RPCHandler.PinPR': args => {
+        const k = key(args.Owner, args.Repo, Number(args.Number)).toLowerCase();
+        if (!state.pinned.has(k)) {
+            state.pinned.set(k, {
+                owner: args.Owner,
+                repo: args.Repo,
+                number: Number(args.Number),
+            });
+        }
+        return { okay: true, pinned: true };
+    },
+
+    'RPCHandler.UnpinPR': args => {
+        const k = key(args.Owner, args.Repo, Number(args.Number)).toLowerCase();
+        state.pinned.delete(k);
+        return { okay: true, pinned: false };
+    },
 
     'RPCHandler.GetPR': args => payload(findPR(args)),
 

@@ -6,9 +6,11 @@ import {
     getHunkContext,
     listAIFeatures,
     listDiffFilters,
+    pinPR,
     rpcCall,
     rpcErrorMessage,
     runAIFeature,
+    unpinPR,
 } from '../api';
 import {
     attentionCount,
@@ -715,6 +717,26 @@ export default function Review({
         loadAIOutputs();
         const message = held ? 'Refreshed with the latest changes' : prUpdateMessage(updates);
         if (message) showToast(message, 'info');
+    };
+
+    const [pinBusy, setPinBusy] = useState(false);
+
+    const handleTogglePin = async () => {
+        if (!metadata || pinBusy) return;
+        const wasPinned = !!metadata.pinned;
+        setPinBusy(true);
+        try {
+            const ref = { Owner: owner, Repo: repo, Number: number };
+            const res = wasPinned ? await unpinPR(ref) : await pinPR(ref);
+            setMetadata(prev => (prev ? { ...prev, pinned: res.pinned } : prev));
+        } catch (e) {
+            showToast(
+                `Couldn't ${wasPinned ? 'unpin' : 'pin'} PR: ${rpcErrorMessage(e)}`,
+                'danger'
+            );
+        } finally {
+            setPinBusy(false);
+        }
     };
 
     usePRUpdates(
@@ -1767,6 +1789,8 @@ export default function Review({
                     onDelete={c => handleDeleteComment(parseInt(c.id, 10))}
                     onResolve={handleResolveThread}
                     sideActions={toolbarBelowFold && !isMobile ? toolbarActions : undefined}
+                    onTogglePin={handleTogglePin}
+                    pinBusy={pinBusy}
                 />
             )}
 

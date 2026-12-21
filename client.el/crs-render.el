@@ -1556,6 +1556,8 @@ open its report (S, `crs-show-auto-approve') and approve the PR."
       (setq sb (concat sb (format "URL:   %s\n" url)))
       (setq sb (concat sb (format "State: \t%s\n" state)))
       (setq sb (concat sb (format "Draft: \t%s\n" (if (eq draft t) "True" "False"))))
+      (when (eq (cdr (assq 'pinned metadata)) t)
+        (setq sb (concat sb "Pinned: \tTrue\n")))
       ;; (setq sb (concat sb (format "Milestone: \t%s\n" (or milestone "No milestone"))))
 
       (let ((labels-str (if (> (length labels) 0) (string-join (append labels nil) ", ") "None yet")))

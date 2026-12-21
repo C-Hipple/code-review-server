@@ -115,6 +115,8 @@ export interface PRMetadata {
     // server works out from GitHub's team members. Absent when the PR has no
     // teams, and from an older server, where requested_teams names them.
     reviewer_teams?: ReviewerTeam[];
+    // True when the PR is pinned in the server DB.
+    pinned?: boolean;
 }
 
 // A team asked to review the PR (server/reviewer_teams.go): where its review

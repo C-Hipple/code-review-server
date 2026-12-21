@@ -55,6 +55,7 @@
   "RET" #'crs-start-review-at-point
   "<return>" #'crs-start-review-at-point
   "g" #'crs-refresh-reviews
+  "P" #'crs-toggle-pin-pr
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
 
@@ -75,6 +76,7 @@
   "b" #'crs-dashboard-browse
   "w" #'crs-dashboard-copy-url
   "g" #'crs-refresh-reviews
+  "P" #'crs-dashboard-toggle-pin
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
 
@@ -105,6 +107,7 @@
   "A" #'crs-toggle-annotations
   "F" #'crs-show-filtered-diff
   "f" #'crs-set-review-feedback
+  "*" #'crs-toggle-pin-pr
   "RET" #'crs-visit-file
   "<return>" #'crs-visit-file
   "O" #'crs-expand-hunk-before
@@ -227,6 +230,7 @@
     (kbd "RET") #'crs-start-review-at-point
     (kbd "<return>") #'crs-start-review-at-point
     "g" #'crs-refresh-reviews
+    "P" #'crs-toggle-pin-pr
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
   ;; crs-dashboard-mode: a special-mode buffer, which evil may open in
@@ -247,6 +251,7 @@
     "b" #'crs-dashboard-browse
     "Y" #'crs-dashboard-copy-url
     "gr" #'crs-refresh-reviews
+    "P" #'crs-dashboard-toggle-pin
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
   ;; my-code-review-mode: normal state
@@ -263,6 +268,7 @@
     "rr" #'crs-request-changes-review
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
+    "rp" #'crs-toggle-pin-pr
     "rv" #'crs-show-auto-approve
     "rt" #'crs-resolve-thread
     "p" #'crs-get-plugin-output
@@ -300,6 +306,7 @@
     "rr" #'crs-request-changes-review
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
+    "rp" #'crs-toggle-pin-pr
     "rv" #'crs-show-auto-approve
     "rt" #'crs-resolve-thread
     "p" #'crs-get-plugin-output

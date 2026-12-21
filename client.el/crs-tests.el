@@ -60,7 +60,9 @@
                 crs-dashboard-toggle crs-dashboard-cycle crs-dashboard-filter
                 crs-dashboard-next-pr crs-dashboard-previous-pr
                 crs-dashboard-next-section crs-dashboard-previous-section
-                crs-dashboard-browse crs-dashboard-copy-url))
+                crs-dashboard-browse crs-dashboard-copy-url
+                crs-dashboard-toggle-pin
+                crs-pin-pr crs-unpin-pr crs-toggle-pin-pr))
     (should (fboundp fn))
     (should (commandp fn))))
 
@@ -5365,9 +5367,101 @@ above it went, yet point stays on its detail line."
                      ("f" . crs-dashboard-filter)
                      ("b" . crs-dashboard-browse)
                      ("w" . crs-dashboard-copy-url)
+                     ("P" . crs-dashboard-toggle-pin)
                      ("g" . crs-refresh-reviews)
                      ("M" . crs-show-change-diagram)))
-    (should (eq (lookup-key crs-dashboard-mode-map (kbd (car binding))) (cdr binding)))))
+    (should (eq (lookup-key crs-dashboard-mode-map (kbd (car binding))) (cdr binding))))
+  (should (eq (lookup-key crs-list-mode-map (kbd "P")) #'crs-toggle-pin-pr))
+  (should (eq (lookup-key my-code-review-mode-map (kbd "*")) #'crs-toggle-pin-pr)))
+
+(ert-deftest crs-test-pinned-dashboard-rendering-and-toggle ()
+  "Pinned PRs show in the top \"pinned\" section, never auto-fold, and toggle via RPC."
+  (let* ((items
+          (list
+           '((section . "pinned") (status . "DONE") (tags . "widgets,merged")
+             (title . "Merged pinned") (owner . "acme") (repo . "widgets")
+             (number . 40) (author . "alice") (pinned . t)
+             (url . "https://github.com/acme/widgets/pull/40"))
+           '((section . "Needs Review") (status . "TODO") (tags . "widgets")
+             (title . "Open PR") (owner . "acme") (repo . "widgets")
+             (number . 42) (author . "bob") (pinned . :json-false)
+             (url . "https://github.com/acme/widgets/pull/42"))
+           '((section . "Needs Review") (status . "DONE") (tags . "widgets,merged")
+             (title . "Merged pinned") (owner . "acme") (repo . "widgets")
+             (number . 40) (author . "alice") (pinned . t)
+             (url . "https://github.com/acme/widgets/pull/40"))))
+         (buffer (generate-new-buffer " *crs-pinned-test*"))
+         (crs-dashboard-folded-sections 'done)
+         (sent nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () 120))
+                  ((symbol-function 'process-live-p) (lambda (_) t))
+                  ((symbol-function 'crs-dashboard--refresh-quietly) #'ignore)
+                  ((symbol-function 'crs--send-request)
+                   (lambda (method params cb)
+                     (push (list method params) sent)
+                     (funcall cb (list (cons 'okay t)
+                                       (cons 'pinned (if (equal method "RPCHandler.PinPR") t :json-false)))))))
+          (let ((crs--process 'fake-proc))
+            (crs-dashboard-show (list (cons 'items (vconcat items)) (cons 'content "")) buffer)
+            (with-current-buffer buffer
+              ;; "pinned" is never auto-folded even when all its PRs are merged.
+              (should-not (crs-dashboard--folded-p "pinned" (list (nth 0 items))))
+              ;; "pinned" appears before "Needs Review".
+              (goto-char (point-min))
+              (let ((pinned-pos (search-forward "pinned" nil t))
+                    (needs-pos (search-forward "Needs Review" nil t)))
+                (should pinned-pos)
+                (should needs-pos)
+                (should (< pinned-pos needs-pos)))
+              ;; Badges: pinned PR inside "pinned" has no redundant "pinned" badge;
+              ;; outside "pinned" it shows one.
+              (should-not (crs-dashboard--badges (nth 0 items)))
+              (should (cl-some (lambda (b) (string-match-p "pinned" b))
+                               (crs-dashboard--badges (nth 2 items))))
+              ;; Toggle pin on unpinned PR #42 -> calls PinPR.
+              (goto-char (point-min))
+              (search-forward "#42")
+              (crs-dashboard-toggle-pin)
+              (should (equal (caar sent) "RPCHandler.PinPR"))
+              ;; Toggle pin on pinned PR #40 -> calls UnpinPR.
+              (goto-char (point-min))
+              (search-forward "#40")
+              (crs-dashboard-toggle-pin)
+              (should (equal (caar sent) "RPCHandler.UnpinPR")))))
+      (kill-buffer buffer))))
+
+(ert-deftest crs-test-pinned-review-header-and-org-list ()
+  "Review header shows Pinned when set, and org-list toggles pin at point."
+  (let ((header-pinned (crs--render-header-from-metadata
+                        '((title . "T") (number . 1) (author . "a")
+                          (base_ref . "main") (head_ref . "f")
+                          (url . "https://github.com/o/r/pull/1")
+                          (state . "open") (draft . :json-false) (pinned . t))))
+        (header-plain (crs--render-header-from-metadata
+                       '((title . "T") (number . 1) (author . "a")
+                         (base_ref . "main") (head_ref . "f")
+                         (url . "https://github.com/o/r/pull/1")
+                         (state . "open") (draft . :json-false)))))
+    (should (string-match-p "Pinned:[ \t]+True" header-pinned))
+    (should-not (string-match-p "Pinned:" header-plain)))
+  (with-temp-buffer
+    (insert "* TODO pinned [0/1]\n"
+            "** TODO First PR\t\t:widgets:pinned:\n"
+            "https://github.com/acme/widgets/pull/42\n"
+            "* TODO Needs Review [0/1]\n"
+            "** TODO Second PR\t\t:widgets:\n"
+            "https://github.com/acme/widgets/pull/99\n")
+    (crs-list-mode)
+    (goto-char (point-min))
+    (search-forward "First PR")
+    (should (equal (crs--org-list-pr-at-point) '("acme" "widgets" 42 t)))
+    (search-forward "Second PR")
+    (should (equal (crs--org-list-pr-at-point) '("acme" "widgets" 99 nil))))
+  (with-temp-buffer
+    (insert "https://github.com/acme/widgets/pull/42\n")
+    (goto-char (point-min))
+    (should-error (crs-toggle-pin-pr) :type 'user-error)))
 
 (ert-deftest crs-test-dashboard-pr-at-point-for-the-diagram ()
   "The change diagram's command takes the dashboard row's PR."

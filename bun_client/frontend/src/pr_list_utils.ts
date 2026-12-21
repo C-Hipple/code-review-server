@@ -519,3 +519,16 @@ export function parseGitHubPRUrl(value: string): ParsedPRUrl | null {
     if (!match) return null;
     return { owner: match[1], repo: match[2], number: parseInt(match[3], 10) };
 }
+
+/** Human-readable toast text for a completed on-demand section re-run. */
+export function formatRerunSectionMessage(
+    section: string,
+    counts: { added: number; updated: number; deleted: number }
+): string {
+    const parts: string[] = [];
+    if (counts.added > 0) parts.push(`${counts.added} added`);
+    if (counts.updated > 0) parts.push(`${counts.updated} updated`);
+    if (counts.deleted > 0) parts.push(`${counts.deleted} removed`);
+    if (parts.length === 0) return `Re-ran ${section} (no changes)`;
+    return `Re-ran ${section} (${parts.join(', ')})`;
+}

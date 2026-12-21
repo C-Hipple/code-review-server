@@ -1979,3 +1979,51 @@ func (h *RPCHandler) RerunPlugins(args *RerunPluginsArgs, reply *RerunPluginsRep
 	reply.Output = make(map[string]PluginOutput)
 	return nil
 }
+
+// Seams for tests; production always points them at config.Reload and
+// workflows.RunSection.
+var (
+	reloadConfigForRerun = config.Reload
+	runSectionWorkflows  = workflows.RunSection
+)
+
+type RerunSectionArgs struct {
+	Section string `json:"Section"`
+}
+
+type RerunSectionReply struct {
+	Okay         bool   `json:"okay"`
+	Section      string `json:"section"`
+	WorkflowsRun int    `json:"workflows_run"`
+	Added        int    `json:"added"`
+	Updated      int    `json:"updated"`
+	Deleted      int    `json:"deleted"`
+	Skipped      int    `json:"skipped"`
+}
+
+// RerunSection runs the configured workflows for one section on demand without
+// consulting workflow cycle history or advancing the background refresh timer.
+func (h *RPCHandler) RerunSection(args *RerunSectionArgs, reply *RerunSectionReply) error {
+	section := strings.TrimSpace(args.Section)
+	if section == "" {
+		return fmt.Errorf("section is required")
+	}
+	if err := reloadConfigForRerun(); err != nil {
+		slog.Error("Error reloading config before section rerun", "section", section, "error", err)
+	}
+	res, err := runSectionWorkflows(section)
+	if err != nil {
+		return err
+	}
+	RankSection(section)
+	NoteReviewListMayHaveChanged()
+
+	reply.Okay = true
+	reply.Section = res.Section
+	reply.WorkflowsRun = res.WorkflowsRun
+	reply.Added = res.Added
+	reply.Updated = res.Updated
+	reply.Deleted = res.Deleted
+	reply.Skipped = res.Skipped
+	return nil
+}

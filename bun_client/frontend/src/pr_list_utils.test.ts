@@ -6,6 +6,7 @@ import {
     countByState,
     facetsByOpenCount,
     formatRelativeTime,
+    formatRerunSectionMessage,
     formatStateFilterLabel,
     groupBySection,
     itemMatchesQuery,
@@ -594,5 +595,22 @@ describe('PR list view state persistence', () => {
             if (original) Object.defineProperty(globalThis, 'localStorage', original);
             else delete (globalThis as { localStorage?: unknown }).localStorage;
         }
+    });
+});
+
+describe('formatRerunSectionMessage', () => {
+    test('reports non-zero change counts in order', () => {
+        expect(
+            formatRerunSectionMessage('Needs Review', { added: 2, updated: 1, deleted: 3 })
+        ).toBe('Re-ran Needs Review (2 added, 1 updated, 3 removed)');
+        expect(formatRerunSectionMessage('My PRs', { added: 0, updated: 1, deleted: 0 })).toBe(
+            'Re-ran My PRs (1 updated)'
+        );
+    });
+
+    test('notes when nothing changed', () => {
+        expect(
+            formatRerunSectionMessage('Needs Review', { added: 0, updated: 0, deleted: 0 })
+        ).toBe('Re-ran Needs Review (no changes)');
     });
 });

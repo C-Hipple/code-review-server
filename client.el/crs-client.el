@@ -55,6 +55,7 @@
   "RET" #'crs-start-review-at-point
   "<return>" #'crs-start-review-at-point
   "g" #'crs-refresh-reviews
+  "R" #'crs-rerun-section
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
 
@@ -75,6 +76,7 @@
   "b" #'crs-dashboard-browse
   "w" #'crs-dashboard-copy-url
   "g" #'crs-refresh-reviews
+  "R" #'crs-rerun-section
   "M" #'crs-show-change-diagram
   "q" #'quit-window)
 
@@ -225,6 +227,7 @@
     (kbd "RET") #'crs-start-review-at-point
     (kbd "<return>") #'crs-start-review-at-point
     "g" #'crs-refresh-reviews
+    "R" #'crs-rerun-section
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
   ;; crs-dashboard-mode: a special-mode buffer, which evil may open in
@@ -245,6 +248,7 @@
     "b" #'crs-dashboard-browse
     "Y" #'crs-dashboard-copy-url
     "gr" #'crs-refresh-reviews
+    "R" #'crs-rerun-section
     "M" #'crs-show-change-diagram
     "q" #'quit-window)
   ;; my-code-review-mode: normal state

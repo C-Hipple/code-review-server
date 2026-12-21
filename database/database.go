@@ -1321,6 +1321,16 @@ func (db *DB) RemoveWorkflowFromItem(sectionID int64, identifier, workflowName s
 // pass an empty map when the configuration merely failed to load: that releases
 // every item in the database.
 func (db *DB) ReleaseStaleWorkflowOwnership(ownedSections map[string]string) (int64, error) {
+	return db.releaseStaleWorkflowOwnership(ownedSections, "")
+}
+
+// ReleaseStaleWorkflowOwnershipInSection is like ReleaseStaleWorkflowOwnership
+// but only inspects items in sectionFilter, leaving every other section untouched.
+func (db *DB) ReleaseStaleWorkflowOwnershipInSection(sectionFilter string, ownedSections map[string]string) (int64, error) {
+	return db.releaseStaleWorkflowOwnership(ownedSections, sectionFilter)
+}
+
+func (db *DB) releaseStaleWorkflowOwnership(ownedSections map[string]string, sectionFilter string) (int64, error) {
 	type ownershipUpdate struct {
 		id        int64
 		workflows string
@@ -1330,10 +1340,23 @@ func (db *DB) ReleaseStaleWorkflowOwnership(ownedSections map[string]string) (in
 	// updates run: SQLite does not want a write transaction opened underneath an
 	// open read.
 	collect := func() ([]ownershipUpdate, error) {
-		rows, err := db.conn.Query(
-			`SELECT i.id, COALESCE(i.workflows, '[]'), s.section_name
-			 FROM items i JOIN sections s ON s.id = i.section_id`,
+		var (
+			rows *sql.Rows
+			err  error
 		)
+		if sectionFilter != "" {
+			rows, err = db.conn.Query(
+				`SELECT i.id, COALESCE(i.workflows, '[]'), s.section_name
+				 FROM items i JOIN sections s ON s.id = i.section_id
+				 WHERE s.section_name = ?`,
+				sectionFilter,
+			)
+		} else {
+			rows, err = db.conn.Query(
+				`SELECT i.id, COALESCE(i.workflows, '[]'), s.section_name
+				 FROM items i JOIN sections s ON s.id = i.section_id`,
+			)
+		}
 		if err != nil {
 			return nil, err
 		}

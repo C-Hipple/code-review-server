@@ -1124,6 +1124,21 @@ const handlers: Record<string, (args: any) => unknown> = {
         return { okay: true };
     },
 
+    'RPCHandler.RerunSection': args => {
+        const section = String(args.Section ?? '').trim();
+        if (!section) throw new Error('section is required');
+        const matches = state.prs.filter(p => p.item.section === section);
+        return {
+            okay: true,
+            section,
+            workflows_run: 1,
+            added: 0,
+            updated: matches.length,
+            deleted: 0,
+            skipped: 0,
+        };
+    },
+
     'RPCHandler.GetConfig': () => configPayload(),
 
     // Accepts whatever it is sent: validation is the real server's, and the

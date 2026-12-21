@@ -29,7 +29,7 @@
 (ert-deftest crs-test-key-commands-defined ()
   "Representative interactive commands from each module are defined."
   (dolist (fn '(crs-start-server crs-shutdown-server crs-restart-server
-                crs-get-reviews crs-refresh-reviews crs-get-review
+                crs-get-reviews crs-refresh-reviews crs-rerun-section crs-get-review
                 crs-next-pr crs-prev-pr crs-start-review-at-point
                 crs-toggle-section crs-toggle-comments crs-visit-file
                 crs-add-or-edit-comment crs-add-comment crs-delete-local-comment
@@ -5364,8 +5364,73 @@ above it went, yet point stays on its detail line."
                      ("b" . crs-dashboard-browse)
                      ("w" . crs-dashboard-copy-url)
                      ("g" . crs-refresh-reviews)
+                     ("R" . crs-rerun-section)
                      ("M" . crs-show-change-diagram)))
-    (should (eq (lookup-key crs-dashboard-mode-map (kbd (car binding))) (cdr binding)))))
+    (should (eq (lookup-key crs-dashboard-mode-map (kbd (car binding))) (cdr binding))))
+  (should (eq (lookup-key crs-list-mode-map (kbd "R")) #'crs-rerun-section)))
+
+(ert-deftest crs-test-rerun-section-at-point-dashboard ()
+  "The dashboard resolves the section on headings, PR rows and detail lines."
+  (crs-test--with-dashboard
+    (goto-char (point-min))
+    (should-not (crs--section-at-point))
+    (crs-dashboard-next-section)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (crs-test--dashboard-goto-row 1234)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (crs-dashboard-toggle)
+    (forward-line 1)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (should (equal (crs--known-sections)
+                   '("Needs Review" "Waiting on Author" "Recently Merged")))))
+
+(ert-deftest crs-test-rerun-section-at-point-org ()
+  "The org outline resolves the enclosing level-1 section heading."
+  (with-temp-buffer
+    (insert "* TODO Needs Review [1/2] :urgent:\n"
+            "** TODO First PR\n"
+            "https://github.com/acme/widgets/pull/1\n"
+            "* My PRs [0/1]\n"
+            "** TODO Second PR\n")
+    (crs-list-mode)
+    (goto-char (point-min))
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (forward-line 2)
+    (should (equal (crs--section-at-point) "Needs Review"))
+    (forward-line 2)
+    (should (equal (crs--section-at-point) "My PRs"))
+    (should (equal (crs--known-sections) '("Needs Review" "My PRs")))))
+
+(ert-deftest crs-test-rerun-section-formats-message ()
+  "RerunSection replies summarize non-zero counts or report no changes."
+  (should (equal (crs--format-rerun-section-message
+                  "Needs Review" '((added . 1) (updated . 2) (deleted . 3)))
+                 "Re-ran Needs Review (1 added, 2 updated, 3 removed)"))
+  (should (equal (crs--format-rerun-section-message
+                  "Needs Review" '((added . 0) (updated . 0) (deleted . 0)))
+                 "Re-ran Needs Review (no changes)")))
+
+(ert-deftest crs-test-rerun-section-sends-rpc-and-refreshes ()
+  "crs-rerun-section invokes RPCHandler.RerunSection and refreshes the dashboard."
+  (crs-test--with-dashboard
+    (let ((crs-reviews-buffer-name (buffer-name))
+          (sent nil)
+          (refreshed nil)
+          (crs--process 'fake-proc))
+      (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                ((symbol-function 'crs--send-request)
+                 (lambda (method params cb)
+                   (push (cons method params) sent)
+                   (when (equal method "RPCHandler.RerunSection")
+                     (funcall cb '((okay . t) (section . "Needs Review")
+                                   (workflows_run . 1) (added . 1) (updated . 0)
+                                   (deleted . 0) (skipped . 0))))))
+                ((symbol-function 'crs-dashboard--fetch)
+                 (lambda (buf show &optional _after)
+                   (setq refreshed (list (buffer-name buf) show)))))
+        (crs-rerun-section "Needs Review")
+        (should (equal sent '(("RPCHandler.RerunSection" . [((Section . "Needs Review"))]))))
+        (should (equal refreshed (list crs-reviews-buffer-name nil)))))))
 
 (ert-deftest crs-test-dashboard-pr-at-point-for-the-diagram ()
   "The change diagram's command takes the dashboard row's PR."

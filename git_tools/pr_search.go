@@ -112,6 +112,19 @@ func ReviewRequestedQueries(login string, teams []string) []string {
 	return queries
 }
 
+// ForgetSearchCaches drops the memoized GitHub search results for login so an
+// on-demand workflow run queries GitHub afresh rather than reusing cached
+// candidate lists from an earlier cycle.
+func ForgetSearchCaches(login string) {
+	login = strings.ToLower(strings.TrimSpace(login))
+	if login == "" {
+		return
+	}
+	GlobalCache.Delete("review_requested:" + login)
+	GlobalCache.Delete("my_interactions:" + login)
+	GlobalCache.Delete(interactionSetCacheKey(login))
+}
+
 // cachedRefSearch runs queries (built lazily, so team lookups are skipped on a
 // cache hit) and caches the union. Failures are not cached: unlike the
 // interaction prefilter, which fails open into a slower-but-correct path, a

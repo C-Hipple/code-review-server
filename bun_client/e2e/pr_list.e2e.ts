@@ -469,4 +469,47 @@ test.describe('PR list', () => {
         expect(res.status()).toBe(500);
         expect(await res.json()).toEqual({ error: 'database is locked' });
     });
+
+    test('re-runs a single section from its header button without collapsing it', async ({
+        page,
+        backend,
+    }) => {
+        await page.goto('/');
+        const section = page.getByRole('region', { name: 'Needs Review' });
+        const toggle = section.getByRole('button', { name: /Needs Review/ });
+        const rerun = section.getByRole('button', { name: 'Re-run section' });
+
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        await expect(rerun).toBeVisible();
+
+        // Hold the RPC so we can verify the button disables while in flight.
+        await backend.holdNext('RerunSection');
+        await rerun.click();
+        await expect(rerun).toBeDisabled();
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+        await backend.release('RerunSection');
+        await expect(rerun).toBeEnabled();
+        await expect(page.getByText('Re-ran Needs Review (2 updated)')).toBeVisible();
+
+        expect(await backend.calls('RerunSection')).toEqual([
+            { method: 'RPCHandler.RerunSection', params: { Section: 'Needs Review' } },
+        ]);
+        // Section stayed expanded and its PR is still shown.
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.getByText('Add greeting helper')).toBeVisible();
+
+        // A failure reports the server's error in a toast and re-enables the button.
+        await backend.failNext(
+            'RerunSection',
+            'no workflows configured for section "Needs Review"'
+        );
+        await rerun.click();
+        await expect(
+            page.getByText(
+                'Couldn\'t re-run Needs Review: no workflows configured for section "Needs Review"'
+            )
+        ).toBeVisible();
+        await expect(rerun).toBeEnabled();
+    });
 });

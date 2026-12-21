@@ -82,50 +82,91 @@ func RankSections() {
 		if !ok {
 			continue
 		}
-		section := view.section.SectionName
-		candidates := rankingCandidates(db, view)
-		today := rankingNow().Format("2006-01-02")
-		digest := ranking.Digest(ranking.Request(prompt, today, candidates))
-		previous, hadPrevious, err := db.GetSectionRanking(section)
-		if err != nil {
-			slog.Warn("Failed to read a section's last ranking", "section", section, "error", err)
-		}
-		if hadPrevious && previous.Digest == digest {
-			continue
-		}
-
-		var ranked []ranking.Ranked
-		provider, model := "", ""
-		if len(candidates) > 0 {
-			if !clientBuilt {
-				clientBuilt = true
-				client, clientErr = newRankingClient(cfg)
-			}
-			if clientErr != nil {
-				slog.Warn("Can't rank sections: no decisions API", "section", section, "error", clientErr)
-				return
-			}
-			provider, model = client.Provider(), client.Model()
-			ctx, cancel := context.WithTimeout(context.Background(), rankingTimeout)
-			ranked, err = ranking.Rank(ctx, client, prompt, today, candidates)
-			cancel()
-			if err != nil {
-				slog.Warn("Failed to rank a section; it keeps its last order", "section", section, "prs", len(candidates), "error", err)
-				continue
-			}
-		}
-
-		next := database.SectionRanking{Section: section, Digest: digest, Provider: provider, Model: model,
-			PRs: rankedPRs(ranked, candidates)}
-		if err := db.UpsertSectionRanking(next); err != nil {
-			slog.Error("Failed to store a section's ranking", "section", section, "error", err)
-			continue
-		}
-		slog.Info("Ranked section", "section", section, "prs", len(candidates), "ranked", len(next.PRs), "model", model)
-		for _, change := range rankMoves(previous.PRs, next.PRs) {
-			NotifyPRChanged(change)
+		if !rankSectionView(cfg, db, view, prompt, &client, &clientErr, &clientBuilt) {
+			return
 		}
 	}
+}
+
+// RankSection ranks one section when a workflow writing into it sets
+// RankPrompt, storing the new order and announcing each PR whose place moved.
+// Called after an on-demand section re-run so a ranked section reflects what
+// the re-run wrote without touching any other section.
+func RankSection(sectionName string) {
+	cfg := config.C()
+	db := cfg.DB
+	if db == nil {
+		return
+	}
+	prompt, ok := cfg.SectionRankPrompts()[sectionName]
+	if !ok {
+		return
+	}
+	views, err := NewOrgRenderer(db).collectSections()
+	if err != nil {
+		slog.Error("Failed to read the section to rank", "section", sectionName, "error", err)
+		return
+	}
+	var client decisions.Client
+	var clientErr error
+	clientBuilt := false
+	for _, view := range views {
+		if view.section.SectionName != sectionName {
+			continue
+		}
+		rankSectionView(cfg, db, view, prompt, &client, &clientErr, &clientBuilt)
+		return
+	}
+}
+
+// rankSectionView ranks one section view, lazily building the decisions client
+// on first use. Returns false when no decisions client can be constructed so a
+// caller ranking several sections can stop early.
+func rankSectionView(cfg config.Config, db *database.DB, view sectionView, prompt string, client *decisions.Client, clientErr *error, clientBuilt *bool) bool {
+	section := view.section.SectionName
+	candidates := rankingCandidates(db, view)
+	today := rankingNow().Format("2006-01-02")
+	digest := ranking.Digest(ranking.Request(prompt, today, candidates))
+	previous, hadPrevious, err := db.GetSectionRanking(section)
+	if err != nil {
+		slog.Warn("Failed to read a section's last ranking", "section", section, "error", err)
+	}
+	if hadPrevious && previous.Digest == digest {
+		return true
+	}
+
+	var ranked []ranking.Ranked
+	provider, model := "", ""
+	if len(candidates) > 0 {
+		if !*clientBuilt {
+			*clientBuilt = true
+			*client, *clientErr = newRankingClient(cfg)
+		}
+		if *clientErr != nil {
+			slog.Warn("Can't rank sections: no decisions API", "section", section, "error", *clientErr)
+			return false
+		}
+		provider, model = (*client).Provider(), (*client).Model()
+		ctx, cancel := context.WithTimeout(context.Background(), rankingTimeout)
+		ranked, err = ranking.Rank(ctx, *client, prompt, today, candidates)
+		cancel()
+		if err != nil {
+			slog.Warn("Failed to rank a section; it keeps its last order", "section", section, "prs", len(candidates), "error", err)
+			return true
+		}
+	}
+
+	next := database.SectionRanking{Section: section, Digest: digest, Provider: provider, Model: model,
+		PRs: rankedPRs(ranked, candidates)}
+	if err := db.UpsertSectionRanking(next); err != nil {
+		slog.Error("Failed to store a section's ranking", "section", section, "error", err)
+		return true
+	}
+	slog.Info("Ranked section", "section", section, "prs", len(candidates), "ranked", len(next.PRs), "model", model)
+	for _, change := range rankMoves(previous.PRs, next.PRs) {
+		NotifyPRChanged(change)
+	}
+	return true
 }
 
 // rankingCandidates are the section's PRs to rank: the open ones and the

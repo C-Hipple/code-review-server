@@ -41,6 +41,7 @@ const SPECIALIZED_ENDPOINTS: Record<string, string> = {
     'RPCHandler.ListPlugins': '/api/list-plugins',
     'RPCHandler.GetPluginOutput': '/api/get-plugin-output',
     'RPCHandler.RerunPlugins': '/api/rerun-plugins',
+    'RPCHandler.RerunSection': '/api/rerun-section',
     'RPCHandler.GetHunkContext': '/api/get-hunk-context',
     'RPCHandler.GetConfig': '/api/get-config',
     'RPCHandler.UpdateConfig': '/api/update-config',
@@ -112,6 +113,24 @@ export interface UpdateConfigArgs {
     Plugins?: PluginEntry[];
     AI?: AISettings;
     AIFeatures?: AIFeatureEntry[];
+}
+
+export interface RerunSectionReply {
+    okay: boolean;
+    section: string;
+    workflows_run: number;
+    added: number;
+    updated: number;
+    deleted: number;
+    skipped: number;
+}
+
+/**
+ * Re-runs the workflows configured for a single section on demand, without
+ * checking cycle history or updating the background refresh timer.
+ */
+export async function rerunSection(section: string): Promise<RerunSectionReply> {
+    return rpcCall<RerunSectionReply>('RPCHandler.RerunSection', [{ Section: section }]);
 }
 
 export interface PRRef {

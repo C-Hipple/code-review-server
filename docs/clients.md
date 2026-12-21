@@ -122,6 +122,7 @@ the failing checks, and the auto-approve verdict.
 | `w` | `crs-dashboard-copy-url` | Copy the PR's link |
 | `M` | `crs-show-change-diagram` | Draw the PR's [change diagram](ai_features.md#change-diagram) |
 | `g` | `crs-refresh-reviews` | Read the list again |
+| `R` | `crs-rerun-section` | Re-run the workflows for the section at point on demand (`C-u R` prompts for a section) |
 | `?` / `h` | `describe-mode` | List every key |
 | `q` | `quit-window` | Close the window |
 

@@ -418,6 +418,14 @@ Bun.serve<{
             return handleRpc('RPCHandler.RerunPlugins', [body]);
         }
 
+        if (url.pathname === '/api/rerun-section' && req.method === 'POST') {
+            // Section workflow runs talk to GitHub/Jira and can outlast Bun's
+            // default 10s idle timeout.
+            server.timeout(req, 300);
+            const body = await req.json();
+            return handleRpc('RPCHandler.RerunSection', [body]);
+        }
+
         // AI features: list what the server offers, start a run (it happens in
         // the background), and poll the output while it reads "pending".
         if (

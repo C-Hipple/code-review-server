@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { listAIFeatures, rpcCall } from '../api';
+import { listAIFeatures, rerunSection, rpcCall, rpcErrorMessage } from '../api';
 import { reportFeatures, type AIFeatureInfo } from '../ai_utils';
 import { autoApproveDisplay, type AutoApproveDisplay } from '../auto_approve_utils';
 import { useIsMobile } from '../hooks/useMediaQuery';
@@ -27,6 +27,7 @@ import {
     facetsByOpenCount,
     formatAbsoluteTime,
     formatRelativeTime,
+    formatRerunSectionMessage,
     formatStateFilterLabel,
     groupBySection,
     itemMatchesQuery,
@@ -207,6 +208,13 @@ const REFRESH_ICON = (
     </Icon>
 );
 
+const SECTION_REFRESH_ICON = (
+    <Icon size={13}>
+        <path d="M13.3 8a5.3 5.3 0 1 1-1.7-3.9" />
+        <path d="M13.4 2.6v3.6H9.8" />
+    </Icon>
+);
+
 const COMMENT_ICON = (
     <Icon size={14}>
         <path d="M4 3h8a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 12 11H7.5L5 13.3V11H4a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 4 3z" />
@@ -338,6 +346,8 @@ export default function PRList({
     const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
         initialViewState.collapsedSections
     );
+    // Sections whose workflows are currently re-running on demand.
+    const [rerunningSections, setRerunningSections] = useState<Set<string>>(new Set());
 
     // The list opens on the PRs that still need a review; the choice sticks so
     // someone who lives in "Everything" or "Open + Draft" isn't reset on every
@@ -585,6 +595,38 @@ export default function PRList({
             else next.add(name);
             return next;
         });
+    };
+
+    const handleRerunSection = async (sectionName: string) => {
+        if (rerunningSections.has(sectionName)) return;
+        setRerunningSections(prev => {
+            const next = new Set(prev);
+            next.add(sectionName);
+            return next;
+        });
+        try {
+            const reply = await rerunSection(sectionName);
+            const seq = ++refreshSeq.current;
+            try {
+                const res = await rpcCall<GetReviewsResponse>('RPCHandler.GetAllReviews', [{}]);
+                if (seq === refreshSeq.current) {
+                    setItems(res.items || []);
+                    setLoadError(false);
+                    loadedOnce.current = true;
+                }
+            } catch (e) {
+                console.error('Could not reload reviews after re-running section:', e);
+            }
+            onToast?.(formatRerunSectionMessage(sectionName, reply), 'info');
+        } catch (e) {
+            onToast?.(`Couldn't re-run ${sectionName}: ${rpcErrorMessage(e)}`, 'danger');
+        } finally {
+            setRerunningSections(prev => {
+                const next = new Set(prev);
+                next.delete(sectionName);
+                return next;
+            });
+        }
     };
 
     const toggleAllSections = () => {
@@ -877,31 +919,54 @@ export default function PRList({
                 ) : (
                     sections.map(section => {
                         const isCollapsed = collapsedSections.has(section.name);
+                        const isRerunning = rerunningSections.has(section.name);
                         return (
-                            <section key={section.name} className="crs-section">
-                                <button
-                                    type="button"
-                                    className="crs-section-header"
-                                    onClick={() => toggleSection(section.name)}
-                                    aria-expanded={!isCollapsed}
-                                >
-                                    <span
-                                        className="crs-chevron"
-                                        style={{
-                                            transform: isCollapsed
-                                                ? 'rotate(-90deg)'
-                                                : 'rotate(0deg)',
-                                        }}
+                            <section
+                                key={section.name}
+                                className="crs-section"
+                                aria-label={section.name}
+                            >
+                                <div className="crs-section-header">
+                                    <button
+                                        type="button"
+                                        className="crs-section-toggle"
+                                        onClick={() => toggleSection(section.name)}
+                                        aria-expanded={!isCollapsed}
                                     >
-                                        <Icon size={12}>
-                                            <path d="M4 6l4 4 4-4" />
-                                        </Icon>
-                                    </span>
-                                    <span>{section.name}</span>
-                                    <span className="crs-section-count">
-                                        {section.items.length}
-                                    </span>
-                                </button>
+                                        <span
+                                            className="crs-chevron"
+                                            style={{
+                                                transform: isCollapsed
+                                                    ? 'rotate(-90deg)'
+                                                    : 'rotate(0deg)',
+                                            }}
+                                        >
+                                            <Icon size={12}>
+                                                <path d="M4 6l4 4 4-4" />
+                                            </Icon>
+                                        </span>
+                                        <span>{section.name}</span>
+                                        <span className="crs-section-count">
+                                            {section.items.length}
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="crs-section-rerun-btn"
+                                        onClick={() => handleRerunSection(section.name)}
+                                        disabled={isRerunning}
+                                        title={
+                                            isRerunning
+                                                ? `Re-running workflows for ${section.name}…`
+                                                : `Re-run workflows for ${section.name}`
+                                        }
+                                        aria-label="Re-run section"
+                                    >
+                                        <span className={isRerunning ? 'crs-spin' : undefined}>
+                                            {SECTION_REFRESH_ICON}
+                                        </span>
+                                    </button>
+                                </div>
                                 {!isCollapsed &&
                                     section.items.map(item => (
                                         <PRRow

@@ -7,6 +7,7 @@ import (
 	"crs/forge"
 	"crs/git_tools"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -573,7 +574,17 @@ func NewManagerService(workflows []Workflow, oneoff bool, sleepTime time.Duratio
 	}
 }
 
-func (ms ManagerService) runWorkflow(workflow Workflow, prs []*github.PullRequest, workflow_chan chan FileChanges, file_change_wg *sync.WaitGroup) error {
+// SectionRunResult summarizes an on-demand run of one section's workflows.
+type SectionRunResult struct {
+	Section      string
+	WorkflowsRun int
+	Added        int
+	Updated      int
+	Deleted      int
+	Skipped      int
+}
+
+func runWorkflow(workflow Workflow, prs []*github.PullRequest, workflow_chan chan FileChanges, file_change_wg *sync.WaitGroup) (RunResult, error) {
 	// Helper which times the workflow run command.
 	slog.Info("Starting Workflow", "workflow", workflow.GetName())
 	start := time.Now()
@@ -583,7 +594,7 @@ func (ms ManagerService) runWorkflow(workflow Workflow, prs []*github.PullReques
 		slog.Error("Errored in Workflow", "workflow", workflow.GetName(), "after", duration, "error", err)
 	}
 	slog.Info("Finishing Workflow", "workflow", workflow.GetName(), "took", duration, "result", result.Report())
-	return err
+	return result, err
 }
 
 // repoSource is one repository on one forge: what the collection phase lists
@@ -631,26 +642,24 @@ func hasUnfetchedRequirements(
 	return false
 }
 
-func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
-	apiCalls := &apiCallCounter{}
-	cacheAtStart := git_tools.GetHTTPCacheStats()
-
-	// With webhooks on, most cycles leave the PRs they cover to webhook
-	// deliveries; the rest refresh every PR. complete says whether every
-	// workflow ran to the end, which a refresh-everything cycle must for the
-	// webhook cycles after it to build on it.
-	cycleStart := time.Now()
-	mode := beginWebhookCycle(config.C(), cycleStart)
-	var incomplete atomic.Bool
-	defer func() { endWebhookCycle(config.C(), cycleStart, mode, !incomplete.Load()) }()
-
+// executeWorkflows runs the collection, PR-fetch, aux-data-prefetch and
+// workflow-execution phases for wfs, emitting item changes onto workflowChan.
+// When forgetInteraction is true, memoized per-PR interaction states are
+// dropped ahead of filtering so an on-demand run judges each PR afresh.
+func executeWorkflows(
+	wfs []Workflow,
+	apiCalls *apiCallCounter,
+	workflowChan chan FileChanges,
+	fileChangeWG *sync.WaitGroup,
+	forgetInteraction bool,
+) (SectionRunResult, bool, error) {
 	// Map to store fetched PRs: repo -> state -> PRs
 	repoStatePRs := make(map[repoSource]map[string][]*github.PullRequest)
 	// Map to store specific PRs: repo -> PRNumber -> PR
 	specificPRs := make(map[repoSource]map[int]*github.PullRequest)
 
 	// Collection phase
-	for _, wf := range ms.Workflows {
+	for _, wf := range wfs {
 		reqs := wf.GetPRRequirements()
 		for _, req := range reqs {
 			repoKey := req.source()
@@ -720,18 +729,42 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 		}
 	}
 
+	if forgetInteraction {
+		for _, states := range repoStatePRs {
+			for _, prs := range states {
+				for _, pr := range prs {
+					git_tools.ForgetInteractionState(pr)
+				}
+			}
+		}
+		for _, prMap := range specificPRs {
+			for _, pr := range prMap {
+				git_tools.ForgetInteractionState(pr)
+			}
+		}
+	}
+
 	// Pre-fetch auxiliary data for all PRs
-	auxDataStore := ms.prefetchAuxData(apiCalls, repoStatePRs, specificPRs)
+	auxDataStore := prefetchAuxData(wfs, apiCalls, repoStatePRs, specificPRs)
 	SetCurrentAuxDataStore(auxDataStore)
 	defer SetCurrentAuxDataStore(nil)
 
-	var wg sync.WaitGroup
-	for _, workflow := range ms.Workflows {
+	var (
+		wg         sync.WaitGroup
+		incomplete atomic.Bool
+		summaryMu  sync.Mutex
+		summary    SectionRunResult
+		runErrs    []error
+	)
+	for _, workflow := range wfs {
 		// Skip if any required PR data was not successfully fetched (e.g. rate limit).
 		// Running section-matching against an empty list would delete all DB items.
 		if hasUnfetchedRequirements(workflow, repoStatePRs, specificPRs) {
 			slog.Warn("Skipping workflow due to PR fetch error; will retry next cycle", "workflow", workflow.GetName())
 			incomplete.Store(true)
+			summaryMu.Lock()
+			runErrs = append(runErrs, fmt.Errorf("workflow %q skipped: failed to fetch required PRs", workflow.GetName()))
+			summaryMu.Unlock()
 			continue
 		}
 
@@ -754,17 +787,137 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 		wg.Add(1)
 		go func(workflow Workflow, prs []*github.PullRequest) {
 			defer wg.Done()
-			if err := ms.runWorkflow(workflow, prs, ms.workflow_chan, file_change_wg); err != nil {
+			res, err := runWorkflow(workflow, prs, workflowChan, fileChangeWG)
+			summaryMu.Lock()
+			defer summaryMu.Unlock()
+			if err != nil {
 				incomplete.Store(true)
+				runErrs = append(runErrs, fmt.Errorf("workflow %q: %w", workflow.GetName(), err))
+				return
 			}
+			summary.WorkflowsRun++
+			summary.Added += res.Added
+			summary.Updated += res.Updated
+			summary.Deleted += res.Deleted
+			summary.Skipped += res.Skipped
 		}(workflow, workflowPRs)
 	}
 	if waitTimeout(&wg, 240*time.Second) {
 		slog.Error("RunOnce waitgroup timed out waiting for workflows")
 		incomplete.Store(true)
+		summaryMu.Lock()
+		runErrs = append(runErrs, errors.New("timed out waiting for workflows"))
+		summaryMu.Unlock()
 	} else {
 		slog.Info("Completed RunOnce Waitgroup")
 	}
+	summaryMu.Lock()
+	err := errors.Join(runErrs...)
+	res := summary
+	summaryMu.Unlock()
+	return res, incomplete.Load(), err
+}
+
+// RunSection runs only the configured workflows that write into sectionName, on
+// demand. It does not check WorkflowCycleLog throttle history, does not record
+// a workflow cycle or update the background refresh/webhook full-refresh
+// timers, and bypasses webhook/search caches so the section's PRs are fetched
+// afresh.
+func RunSection(sectionName string) (SectionRunResult, error) {
+	sectionName = strings.TrimSpace(sectionName)
+	if sectionName == "" {
+		return SectionRunResult{}, errors.New("section name is required")
+	}
+	cfg := config.C()
+	if cfg.DB == nil {
+		return SectionRunResult{}, errors.New("database is not initialized")
+	}
+
+	// Build every workflow so MatchWorkflows keeps forge.SetListedRepos and
+	// sectionsIncludingDiff complete across the whole configuration, then run
+	// only the workflows targeting sectionName.
+	allWorkflows := MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, cfg.JiraDomain)
+	var sectionWorkflows []Workflow
+	for _, wf := range allWorkflows {
+		if wf.GetOrgSectionName() == sectionName {
+			sectionWorkflows = append(sectionWorkflows, wf)
+		}
+	}
+	if len(sectionWorkflows) == 0 {
+		return SectionRunResult{}, fmt.Errorf("no workflows configured for section %q", sectionName)
+	}
+
+	slog.Info("Running section workflows on demand", "section", sectionName, "workflows", len(sectionWorkflows))
+
+	// Serialize with full cycles and webhook re-evaluations (which share
+	// currentAuxDataStore and section ownership writes). bypassWebhookCache is
+	// cleared before releasing membershipMu so webhook cycles and deliveries
+	// resume with activeCoverage and lastFullRefresh untouched.
+	membershipMu.Lock()
+	defer membershipMu.Unlock()
+	bypassWebhookCache.Store(true)
+	defer bypassWebhookCache.Store(false)
+
+	// Drop memoized search results for logins these workflows use so SearchWorkflow
+	// and interaction-prefilter sections query GitHub afresh.
+	if cfg.GithubUsername != "" {
+		git_tools.ForgetSearchCaches(cfg.GithubUsername)
+	}
+	for _, wf := range sectionWorkflows {
+		if sw, ok := wf.(SearchWorkflow); ok && sw.Login != "" {
+			git_tools.ForgetSearchCaches(sw.Login)
+		}
+	}
+
+	if _, err := cfg.DB.GetOrCreateSection(sectionName, cfg.SectionPriority[sectionName]); err != nil {
+		return SectionRunResult{}, fmt.Errorf("getting section %q: %w", sectionName, err)
+	}
+
+	var cycleWG sync.WaitGroup
+	cycleWG.Add(1)
+	workflowChan := make(chan FileChanges)
+	go ListenChanges(workflowChan, &cycleWG)
+
+	apiCalls := &apiCallCounter{}
+	summary, _, runErr := executeWorkflows(sectionWorkflows, apiCalls, workflowChan, &cycleWG, true)
+	summary.Section = sectionName
+	close(workflowChan)
+	cycleWG.Done()
+
+	if waitTimeout(&cycleWG, 240*time.Second) {
+		slog.Error("Section rerun waitgroup timed out waiting for changes to be applied", "section", sectionName)
+		runErr = errors.Join(runErr, errors.New("timed out waiting for section changes to be applied"))
+	}
+
+	releaseStaleWorkflowOwnershipInSection(sectionName)
+	pruneOrphanedItems()
+
+	slog.Info("Completed on-demand section run",
+		"section", sectionName,
+		"workflows_run", summary.WorkflowsRun,
+		"added", summary.Added,
+		"updated", summary.Updated,
+		"deleted", summary.Deleted,
+		"skipped", summary.Skipped,
+		"api_calls", apiCalls.total(),
+	)
+	return summary, runErr
+}
+
+func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
+	apiCalls := &apiCallCounter{}
+	cacheAtStart := git_tools.GetHTTPCacheStats()
+
+	// With webhooks on, most cycles leave the PRs they cover to webhook
+	// deliveries; the rest refresh every PR. complete says whether every
+	// workflow ran to the end, which a refresh-everything cycle must for the
+	// webhook cycles after it to build on it.
+	cycleStart := time.Now()
+	mode := beginWebhookCycle(config.C(), cycleStart)
+	var incomplete bool
+	defer func() { endWebhookCycle(config.C(), cycleStart, mode, !incomplete) }()
+
+	_, incomplete, _ = executeWorkflows(ms.Workflows, apiCalls, ms.workflow_chan, file_change_wg, false)
 	apiCalls.log(mode)
 
 	// Fetch authoritative rate limit status from GitHub's /rate_limit endpoint.
@@ -1001,6 +1154,22 @@ func releaseStaleWorkflowOwnership() {
 	}
 }
 
+func releaseStaleWorkflowOwnershipInSection(sectionName string) {
+	ownedSections := configuredWorkflowSections()
+	if len(ownedSections) == 0 {
+		slog.Warn("No workflows configured; skipping stale ownership release")
+		return
+	}
+	released, err := config.C().DB.ReleaseStaleWorkflowOwnershipInSection(sectionName, ownedSections)
+	if err != nil {
+		slog.Error("Failed to release stale workflow ownership in section", "section", sectionName, "error", err)
+		return
+	}
+	if released > 0 {
+		slog.Info("Released ownership held by workflows no longer in the config", "section", sectionName, "items", released)
+	}
+}
+
 // pruneRetiredSections deletes empty sections that no configured workflow writes
 // into. Run after pruneOrphanedItems, which is what empties them.
 func pruneRetiredSections() {
@@ -1078,7 +1247,7 @@ func (ms *ManagerService) Initialize() {
 const prefetchConcurrency = 8
 
 // prefetchAuxData gathers auxiliary data for all PRs that need it
-func (ms ManagerService) prefetchAuxData(apiCalls *apiCallCounter,
+func prefetchAuxData(wfs []Workflow, apiCalls *apiCallCounter,
 	repoStatePRs map[repoSource]map[string][]*github.PullRequest,
 	specificPRs map[repoSource]map[int]*github.PullRequest) *AuxDataStore {
 
@@ -1095,7 +1264,7 @@ func (ms ManagerService) prefetchAuxData(apiCalls *apiCallCounter,
 	// them all rather than picking one arbitrarily.
 	prWorkflows := make(map[PRKey][]string)
 
-	for _, wf := range ms.Workflows {
+	for _, wf := range wfs {
 		for _, req := range wf.GetPRRequirements() {
 			slog.Info("AuxDataRequirement", "workflow", wf.GetName(),
 				"repo", fmt.Sprintf("%s/%s", req.Owner, req.Repo),

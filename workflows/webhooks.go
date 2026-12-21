@@ -340,10 +340,18 @@ func (c *webhookCoverage) covers(owner, repo string) bool {
 // so a delivery applied then can be acted on as a webhook cycle would.
 var activeCoverage atomic.Pointer[webhookCoverage]
 
+// bypassWebhookCache is set while an on-demand single-section run holds
+// membershipMu so it fetches PRs and auxiliary data fresh rather than reading
+// from webhook caches, without touching activeCoverage or lastFullRefresh.
+var bypassWebhookCache atomic.Bool
+
 // webhookHandles reports whether the PR's updates are left to webhooks rather
 // than fetched: its repository is covered, webhooks are trusted, and it is on
 // GitHub, the only forge that delivers them.
 func webhookHandles(key PRKey) bool {
+	if bypassWebhookCache.Load() {
+		return false
+	}
 	return activeCoverage.Load().covers(key.Owner, key.Repo) && key.Forge().Kind() == config.ForgeKindGitHub
 }
 

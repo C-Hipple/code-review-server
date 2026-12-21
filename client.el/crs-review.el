@@ -176,9 +176,44 @@ format https://github.com/OWNER/REPO/pull/NUMBER."
         (message "Directory not found: %s" project-path))
       (crs-get-review owner repo number))))
 
+(defun crs--worktree-path ()
+  "Return the current review buffer's worktree directory if available on disk.
+Reads `worktree_path' from `crs--buffer-metadata', falling back to a
+`Worktree:' line in the buffer header when metadata is absent."
+  (let ((path (if crs--buffer-metadata
+                  (cdr (assq 'worktree_path crs--buffer-metadata))
+                (save-excursion
+                  (goto-char (point-min))
+                  (let ((limit (save-excursion
+                                 (if (re-search-forward "^$" nil t)
+                                     (point)
+                                   (point-max)))))
+                    (when (re-search-forward "^Worktree:[ \t]+\\(.+\\)$" limit t)
+                      (string-trim (match-string-no-properties 1))))))))
+    (when (and (stringp path)
+               (not (string-empty-p path))
+               (file-directory-p path))
+      path)))
+
+(defun crs--resolve-review-file (filename)
+  "Resolve FILENAME to an existing path, preferring the PR's worktree.
+When the current review buffer has an available worktree and FILENAME
+exists inside it, return that path.  Otherwise fall back to FILENAME in
+`default-directory' if it exists, or nil."
+  (when (and filename (not (string-empty-p filename)))
+    (let* ((clean (substring-no-properties filename))
+           (worktree (crs--worktree-path))
+           (wt-file (and worktree (expand-file-name clean worktree))))
+      (cond
+       ((and wt-file (file-exists-p wt-file)) wt-file)
+       ((file-exists-p clean) (expand-file-name clean))
+       (t nil)))))
+
 (defun crs-visit-file ()
   "Visit the file at point in the code review buffer.
-If point is on a URL: line, open the URL in the browser instead."
+Prefers the file in the PR's worktree when available, falling back to
+`default-directory'.  If point is on a URL: line, open the URL in the
+browser instead."
   (interactive)
   (let ((line-text (buffer-substring-no-properties (line-beginning-position) (line-end-position))))
     (if (string-match "^URL:[ \t]+\\(https?://[^ \t\n]+\\)" line-text)
@@ -186,15 +221,16 @@ If point is on a URL: line, open the URL in the browser instead."
       (let* ((ctx (crs--get-comment-context))
              (filename (nth 3 ctx))
              (line (nth 8 ctx)))
-        (if (and filename (not (string= filename "")))
-            (if (file-exists-p filename)
-                (progn
-                  (find-file filename)
-                  (when line
-                    (goto-char (point-min))
-                    (forward-line (1- line))
-                    (recenter)))
-              (message "File not found: %s" filename))
+        (if (and filename (not (string-empty-p filename)))
+            (let ((target (crs--resolve-review-file filename)))
+              (if target
+                  (progn
+                    (find-file target)
+                    (when line
+                      (goto-char (point-min))
+                      (forward-line (1- line))
+                      (recenter)))
+                (message "File not found: %s" filename)))
           (message "No file found at point"))))))
 
 (defun crs--github-diff-link (pr-url filename &optional side line)

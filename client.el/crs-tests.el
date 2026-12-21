@@ -67,7 +67,8 @@
   "Cross-module internal helpers resolve after loading."
   (dolist (fn '(crs--send-request crs--render-and-update crs--render-diff
                 crs--get-comment-context crs--get-current-review-info
-                crs--review-buffer-name crs--parse-hunk-header
+                crs--review-buffer-name crs--worktree-path crs--resolve-review-file
+                crs--parse-hunk-header
                 crs--hunks-touch-p crs--file-hunk-headers crs--plan-hunk-expansion
                 crs--expand-hunk-in-diff crs--expanded-diff-lines
                 crs--show-hunk-expansions crs--refuse-expanded-line
@@ -5596,6 +5597,139 @@ above it went, yet point stays on its detail line."
             (should (= renders 2))))
       (when (get-buffer buf-name)
         (kill-buffer buf-name)))))
+
+(ert-deftest crs-test-visit-file-prefers-worktree ()
+  "`crs-visit-file' opens the file from the PR's worktree when available."
+  (let* ((wt-dir (make-temp-file "crs-wt-" t))
+         (repo-dir (make-temp-file "crs-repo-" t))
+         (wt-file (expand-file-name "src/app.go" wt-dir))
+         (repo-file (expand-file-name "src/app.go" repo-dir))
+         (wt-only-file (expand-file-name "src/new.go" wt-dir))
+         (opened nil)
+         (opened-line nil))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory wt-file) t)
+          (make-directory (file-name-directory repo-file) t)
+          (with-temp-file wt-file (insert "line1\nline2\nline3\n"))
+          (with-temp-file repo-file (insert "old1\nold2\n"))
+          (with-temp-file wt-only-file (insert "brand new\n"))
+          (with-temp-buffer
+            (rename-buffer (crs--review-buffer-name "acme" "widgets" 42) t)
+            (setq default-directory (file-name-as-directory repo-dir))
+            (setq crs--buffer-metadata (list (cons 'worktree_path wt-dir)))
+            (insert "Title: #42: Test\n\n"
+                    "modified     src/app.go\n"
+                    "@@ -1,2 +1,3 @@\n"
+                    " line1\n"
+                    "+line2\n"
+                    " line3\n"
+                    "\n"
+                    "new file     src/new.go\n"
+                    "@@ -0,0 +1,1 @@\n"
+                    "+brand new\n")
+            ;; Pressing RET on a diff line opens the worktree copy at that line.
+            (goto-char (point-min))
+            (search-forward "+line2")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _)
+                         (setq opened path)
+                         (set-buffer (generate-new-buffer " *crs-visit-target*"))
+                         (insert-file-contents path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (save-current-buffer
+                (crs-visit-file)
+                (setq opened-line (line-number-at-pos))
+                (kill-buffer (current-buffer))))
+            (should (equal opened wt-file))
+            (should (= opened-line 2))
+            ;; Pressing RET on a file header for a new file only in the worktree opens it.
+            (setq opened nil)
+            (goto-char (point-min))
+            (search-forward "new file     src/new.go")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (crs-visit-file))
+            (should (equal opened wt-only-file))))
+      (delete-directory wt-dir t)
+      (delete-directory repo-dir t))))
+
+(ert-deftest crs-test-visit-file-falls-back-to-default-directory ()
+  "`crs-visit-file' falls back to `default-directory' when worktree or file is unavailable."
+  (let* ((wt-dir (make-temp-file "crs-wt-" t))
+         (repo-dir (make-temp-file "crs-repo-" t))
+         (repo-file (expand-file-name "deleted.go" repo-dir))
+         (opened nil)
+         (last-msg nil))
+    (unwind-protect
+        (progn
+          (with-temp-file repo-file (insert "still on main\n"))
+          (with-temp-buffer
+            (rename-buffer (crs--review-buffer-name "acme" "widgets" 43) t)
+            (setq default-directory (file-name-as-directory repo-dir))
+            (insert "Title: #43: Test\n\n"
+                    "deleted      deleted.go\n"
+                    "@@ -1,1 +0,0 @@\n"
+                    "-still on main\n"
+                    "\n"
+                    "modified     missing.go\n"
+                    "@@ -1,1 +1,1 @@\n"
+                    "+nope\n")
+            ;; File absent from worktree falls back to default-directory.
+            (setq crs--buffer-metadata (list (cons 'worktree_path wt-dir)))
+            (goto-char (point-min))
+            (search-forward "deleted      deleted.go")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (crs-visit-file))
+            (should (equal opened repo-file))
+            ;; Non-existent worktree directory also falls back to default-directory.
+            (setq opened nil)
+            (setq crs--buffer-metadata
+                  (list (cons 'worktree_path (expand-file-name "no-such-dir" wt-dir))))
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'recenter) #'ignore))
+              (crs-visit-file))
+            (should (equal opened repo-file))
+            ;; File missing in both worktree and default-directory reports not found.
+            (setq opened nil)
+            (goto-char (point-min))
+            (search-forward "modified     missing.go")
+            (beginning-of-line)
+            (cl-letf (((symbol-function 'find-file)
+                       (lambda (path &rest _) (setq opened path)))
+                      ((symbol-function 'message)
+                       (lambda (fmt &rest args) (setq last-msg (apply #'format fmt args)))))
+              (crs-visit-file))
+            (should-not opened)
+            (should (equal last-msg "File not found: missing.go"))))
+      (delete-directory wt-dir t)
+      (delete-directory repo-dir t))))
+
+(ert-deftest crs-test-worktree-path-header-fallback ()
+  "`crs--worktree-path' reads the header line only when metadata is absent."
+  (let ((wt-dir (make-temp-file "crs-wt-" t)))
+    (unwind-protect
+        (with-temp-buffer
+          ;; Header fallback works when `crs--buffer-metadata' is nil.
+          (insert (format "Title: #1: Test\nWorktree: %s\n\nBody\n" wt-dir))
+          (should (equal (crs--worktree-path) wt-dir))
+          ;; A Worktree: line after the header blank line is ignored.
+          (erase-buffer)
+          (insert (format "Title: #1: Test\n\nWorktree: %s\n" wt-dir))
+          (should-not (crs--worktree-path))
+          ;; When metadata is present without worktree_path, header is not scraped.
+          (erase-buffer)
+          (insert (format "Title: #1: Test\nWorktree: %s\n\nBody\n" wt-dir))
+          (setq crs--buffer-metadata '((number . 1)))
+          (should-not (crs--worktree-path)))
+      (delete-directory wt-dir t))))
 
 (provide 'crs-tests)
 ;;; crs-tests.el ends here

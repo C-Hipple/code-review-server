@@ -1132,30 +1132,44 @@ outline alike."
   (get-text-property (if (and (eolp) (not (bolp))) (1- (point)) (point))
                      'crs-dashboard-item))
 
+(defun crs--rerunnable-section-p (name)
+  "Non-nil when NAME is a configured section that can be re-run.
+Excludes nil, empty/blank names, and the synthetic \"pinned\" section."
+  (and (stringp name)
+       (let ((trimmed (string-trim name)))
+         (and (not (string-empty-p trimmed))
+              (not (equal trimmed "pinned"))))))
+
 (defun crs-dashboard-section-at-point ()
-  "The section title of the heading, PR row or detail line at point, or nil."
-  (or (get-text-property (line-beginning-position) 'crs-dashboard-section)
-      (when-let ((item (crs-dashboard-item-at-point)))
-        (crs-dashboard--get item 'section))))
+  "The re-runnable section title at point (heading, row or detail), or nil."
+  (let ((name (or (get-text-property (line-beginning-position) 'crs-dashboard-section)
+                  (when-let ((item (crs-dashboard-item-at-point)))
+                    (crs-dashboard--get item 'section)))))
+    (when (crs--rerunnable-section-p name)
+      name)))
 
 (defun crs--section-at-point ()
-  "The section title at point in a reviews buffer, or nil."
-  (cond
-   ((derived-mode-p 'crs-dashboard-mode) (crs-dashboard-section-at-point))
-   ((derived-mode-p 'crs-list-mode) (crs-list--section-at-point))))
+  "The re-runnable section title at point in a reviews buffer, or nil."
+  (let ((name (cond
+               ((derived-mode-p 'crs-dashboard-mode) (crs-dashboard-section-at-point))
+               ((derived-mode-p 'crs-list-mode) (crs-list--section-at-point)))))
+    (when (crs--rerunnable-section-p name)
+      name)))
 
 (defun crs--known-sections ()
-  "Section titles currently shown in the reviews buffer, in order."
+  "Re-runnable section titles currently shown in the reviews buffer, in order."
   (let ((buffer (or (and (derived-mode-p 'crs-dashboard-mode 'crs-list-mode)
                          (current-buffer))
                     (crs--reviews-list-buffer))))
     (when buffer
-      (with-current-buffer buffer
-        (cond
-         ((derived-mode-p 'crs-dashboard-mode)
-          (mapcar #'car (crs-dashboard--sections crs-dashboard--items)))
-         ((derived-mode-p 'crs-list-mode)
-          (crs-list--section-names)))))))
+      (seq-filter
+       #'crs--rerunnable-section-p
+       (with-current-buffer buffer
+         (cond
+          ((derived-mode-p 'crs-dashboard-mode)
+           (mapcar #'car (crs-dashboard--sections crs-dashboard--items)))
+          ((derived-mode-p 'crs-list-mode)
+           (crs-list--section-names))))))))
 
 (defun crs--format-rerun-section-message (section result)
   "Human-readable summary for a completed RerunSection RESULT on SECTION."

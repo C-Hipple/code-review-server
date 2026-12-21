@@ -5391,16 +5391,63 @@ above it went, yet point stays on its detail line."
     (should (equal (crs--known-sections)
                    '("Needs Review" "Waiting on Author" "Recently Merged")))))
 
+(ert-deftest crs-test-rerun-section-excludes-synthetic-sections-dashboard ()
+  "The synthetic \"pinned\" section and empty section names are not offered for re-run."
+  (let ((items
+         (list
+          '((section . "pinned") (status . "TODO") (tags . "widgets")
+            (title . "Pinned PR") (owner . "acme") (repo . "widgets")
+            (number . 40) (author . "alice") (pinned . t)
+            (url . "https://github.com/acme/widgets/pull/40"))
+          '((section . "Needs Review") (status . "TODO") (tags . "widgets")
+            (title . "Open PR") (owner . "acme") (repo . "widgets")
+            (number . 42) (author . "bob")
+            (url . "https://github.com/acme/widgets/pull/42"))
+          '((section . "") (status . "TODO") (tags . "widgets")
+            (title . "Sectionless PR") (owner . "acme") (repo . "widgets")
+            (number . 43) (author . "carol")
+            (url . "https://github.com/acme/widgets/pull/43"))))
+        (buffer (generate-new-buffer " *crs-rerun-synthetic-test*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () 120)))
+          (crs-dashboard-show (list (cons 'items (vconcat items)) (cons 'content "")) buffer)
+          (with-current-buffer buffer
+            ;; Point on the "pinned" heading and its PR row both return nil.
+            (goto-char (point-min))
+            (crs-dashboard-next-section)
+            (should (equal (get-text-property (line-beginning-position) 'crs-dashboard-section) "pinned"))
+            (should-not (crs-dashboard-section-at-point))
+            (should-not (crs--section-at-point))
+            (crs-test--dashboard-goto-row 40)
+            (should-not (crs-dashboard-section-at-point))
+            (should-not (crs--section-at-point))
+            ;; Sectionless PR row returns nil.
+            (crs-test--dashboard-goto-row 43)
+            (should-not (crs-dashboard-section-at-point))
+            (should-not (crs--section-at-point))
+            ;; Real section still resolves and is the only completion candidate.
+            (crs-test--dashboard-goto-row 42)
+            (should (equal (crs--section-at-point) "Needs Review"))
+            (should (equal (crs--known-sections) '("Needs Review")))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
 (ert-deftest crs-test-rerun-section-at-point-org ()
   "The org outline resolves the enclosing level-1 section heading."
   (with-temp-buffer
-    (insert "* TODO Needs Review [1/2] :urgent:\n"
+    (insert "* TODO pinned [0/1]\n"
+            "** TODO Pinned PR\n"
+            "* TODO Needs Review [1/2] :urgent:\n"
             "** TODO First PR\n"
             "https://github.com/acme/widgets/pull/1\n"
             "* My PRs [0/1]\n"
             "** TODO Second PR\n")
     (crs-list-mode)
     (goto-char (point-min))
+    (should-not (crs--section-at-point))
+    (forward-line 1)
+    (should-not (crs--section-at-point))
+    (forward-line 1)
     (should (equal (crs--section-at-point) "Needs Review"))
     (forward-line 2)
     (should (equal (crs--section-at-point) "Needs Review"))

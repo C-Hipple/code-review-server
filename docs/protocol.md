@@ -302,6 +302,7 @@ the reply wholesale instead of patching local state.
 | `content`           | string         | Formatted PR response (diff, comments, metadata)                            |
 | `metadata`          | PRMetadata     | Structured PR metadata                                                      |
 | `diff`              | string         | Raw diff content                                                            |
+| `head_sha`          | string         | The head commit `diff` is of; send it back as `AddComment`'s `HeadSHA`. Empty when it isn't known |
 | `comments`          | []CommentJSON  | Structured PR active comments                                               |
 | `outdated_comments` | []CommentJSON  | Structured PR outdated comments                                             |
 | `reviews`           | []ReviewJSON   | Submitted reviews                                                           |
@@ -807,6 +808,7 @@ Adds a new local (pending) comment to a pull request. The comment is stored loca
 | `Position`  | int64   | Yes      | Line position in the diff                                |
 | `Body`      | string  | Yes      | Comment body text                                        |
 | `ReplyToID` | *int64  | No       | If replying to an existing comment, the comment ID       |
+| `HeadSHA`   | string  | No       | The `head_sha` of the payload whose diff `Position` was counted in. Without it the comment is taken to be on the diff the server has now, which a push may have replaced since. [`crs -local-comments`](cli.md#-local-comments) reads the comment's line from it |
 
 **Reply** (`AddCommentReply`): [the PR payload](#the-pr-payload), plus:
 

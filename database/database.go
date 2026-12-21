@@ -44,9 +44,9 @@ type LocalComment struct {
 	Position  int64
 	Body      *string
 	ReplyToID *int64 // ID of the comment being replied to, or nil if top-level
-	// HeadSHA is the PR's head as cached when the comment was written: the
-	// commit whose diff Position counts rows of. Empty for a comment written
-	// before it was recorded, or on a PR that wasn't cached.
+	// HeadSHA is the head of the PR whose diff Position counts rows of. Empty
+	// for a comment written before it was recorded, or on a PR that wasn't
+	// cached.
 	HeadSHA string
 }
 
@@ -1667,11 +1667,19 @@ func (db *DB) DeleteItemsNotInList(sectionID int64, identifiers []string) error 
 	return err
 }
 
+// InsertLocalComment stores a comment on a row of the PR's diff as it is
+// cached now.
 func (db *DB) InsertLocalComment(owner, repo string, number int, filename string, position int64, body *string, replyToID *int64) (LocalComment, error) {
 	headSHA, _, err := db.GetPullRequestSHAs(number, repo)
 	if err != nil {
 		slog.Warn("Error reading the head a local comment is on", "repo", repo, "pr", number, "error", err)
 	}
+	return db.InsertLocalCommentAt(owner, repo, number, filename, position, body, replyToID, headSHA)
+}
+
+// InsertLocalCommentAt stores a comment on a row of the PR's diff at headSHA,
+// which a push may have moved the PR past since the reviewer opened it.
+func (db *DB) InsertLocalCommentAt(owner, repo string, number int, filename string, position int64, body *string, replyToID *int64, headSHA string) (LocalComment, error) {
 	stmt, err := db.conn.Prepare("INSERT INTO LocalComment (owner, repo, number, filename, position, body, reply_to_id, head_sha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
 	if err != nil {
 		slog.Error("Failed to prepare statement", "error", err)

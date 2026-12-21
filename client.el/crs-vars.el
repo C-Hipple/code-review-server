@@ -273,6 +273,8 @@ A line drawn from a body, or a diff line, can match it too: see
 The same row while the review buffer shows the full diff; on a filtered diff,
 the same line's row in the full one, worked out when the comment buffer
 opened (see `crs--full-diff-position').")
+(defvar-local crs--comment-head-sha nil
+  "The head of the full diff `crs--comment-full-position' is a row of.")
 (defvar-local crs--comment-reply-to-id nil)
 (defvar-local crs--comment-editing-id nil
   "When non-nil, we're editing an existing local comment with this ID.")
@@ -289,6 +291,10 @@ re-enters the review buffer's major mode, which would otherwise reset it.")
 (put 'crs--buffer-owner 'permanent-local t)
 (defvar-local crs--buffer-diff nil
   "The raw diff content for the current PR.")
+(defvar-local crs--buffer-head-sha nil
+  "The head the PR's full diff in this buffer is of, sent with a comment on it.
+The server may have fetched a newer one since.")
+(put 'crs--buffer-head-sha 'permanent-local t)
 (defvar-local crs--buffer-comments nil
   "The comments list for the current PR.")
 (defvar-local crs--buffer-outdated-comments nil

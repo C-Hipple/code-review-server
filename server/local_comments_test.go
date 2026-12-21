@@ -142,6 +142,46 @@ func TestALocalCommentKeepsItsLineWhenTheHeadMoves(t *testing.T) {
 	}
 }
 
+// The reviewer's page may still show the diff from before a push the server has
+// already fetched: the head it sends back is the one the position is of.
+func TestAddCommentIsPlacedOnTheDiffTheClientShows(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	if err := db.UpsertRequestedReviewers(aiNumber, aiRepo, `{"users": [], "teams": []}`); err != nil {
+		t.Fatal(err)
+	}
+	h := &RPCHandler{}
+	var opened GetPRReply
+	if err := h.GetPR(&GetPRstructArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber}, &opened); err != nil || opened.HeadSHA != "sha-1" {
+		t.Fatalf("GetPR head_sha = %q, %v; want sha-1", opened.HeadSHA, err)
+	}
+	moved := strings.Replace(aiTestDiff, "@@ -3,7 +3,8 @@\n", "@@ -3,7 +3,9 @@\n+// A greeting.\n", 1)
+	if err := db.UpsertPullRequest(aiNumber, aiRepo, "sha-2", "base-1", moved); err != nil {
+		t.Fatal(err)
+	}
+
+	args := AddCommentArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber, Filename: "src/greet.ts", Position: 3, Body: "Optional?", HeadSHA: opened.HeadSHA}
+	var reply AddCommentReply
+	if err := h.AddComment(&args, &reply); err != nil || reply.HeadSHA != "sha-2" {
+		t.Fatalf("AddComment head_sha = %q, %v; want sha-2", reply.HeadSHA, err)
+	}
+	if got := onlyThread(t); got.Commit != "sha-1" || !got.Outdated || !strings.Contains(got.Excerpt, "> 5 +     punctuation: string;") {
+		t.Errorf("thread = %+v, want sha-1's third row, outdated", got)
+	}
+
+	// A client that doesn't say is taken to show what the server has.
+	if err := db.DeleteLocalComment(reply.ID); err != nil {
+		t.Fatal(err)
+	}
+	args.HeadSHA = ""
+	if err := h.AddComment(&args, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyThread(t); got.Commit != "sha-2" || got.Outdated || !strings.Contains(got.Excerpt, "> 5       name: string;") {
+		t.Errorf("thread = %+v, want sha-2's third row, current", got)
+	}
+}
+
 // A row the cached diff can't place says so rather than naming a wrong line.
 func TestALocalCommentWhoseDiffIsGoneNamesNoLine(t *testing.T) {
 	db := aiTestSetup(t, nil)

@@ -817,6 +817,8 @@ type PRDetails struct {
 	Reviews          []ReviewJSON  `json:"reviews"`
 	Commits          []CommitJSON  `json:"commits"`
 
+	// headSHA is the head Diff is of (PRPayload.HeadSHA); "" when unknown.
+	headSHA string
 	// What GetPRDetails knew about its inputs, for the AI features (see
 	// aiDiscussion); never serialized. commentsLoaded is true when the GitHub
 	// comments came from the cache or from fetches that all succeeded — a PR
@@ -1490,8 +1492,9 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 
 	// 3. Fetch Diff (with caching)
 	var diff string
+	diffHead := headSHA
 	if !skipCache && cachedDiffErr == nil && cachedDiff != "" {
-		diff = cachedDiff
+		diff, diffHead = cachedDiff, cachedHeadSHA
 	}
 	if diff == "" {
 		missState.missedFields = append(missState.missedFields, "diff")
@@ -1646,6 +1649,7 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 		OutdatedComments: outdatedCommentJSONs,
 		Reviews:          reviews,
 		Commits:          commits,
+		headSHA:          diffHead,
 		commentsLoaded:   commentsLoaded,
 		reviewThreads:    reviewThreads,
 	}, nil

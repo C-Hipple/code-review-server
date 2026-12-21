@@ -383,6 +383,7 @@ function payload(pr: PRFixture) {
             ),
         },
         diff: pr.diff,
+        head_sha: headSha(pr),
         comments: all.filter(c => !c.outdated),
         outdated_comments: all.filter(c => c.outdated),
         reviews: pr.reviews,
@@ -391,6 +392,12 @@ function payload(pr: PRFixture) {
         annotations: pluginAnnotations(pr),
         images: [],
     };
+}
+
+// The PR's head: another one after each push (E2E.UpdatePR's `ReplaceInDiff`).
+function headSha(pr: PRFixture): string {
+    const pushes = state.pushes.get(key(pr.item.owner, pr.item.repo, pr.item.number)) ?? [];
+    return `head-${pushes.length + 1}`;
 }
 
 // Every plugin result's annotations, by plugin in name order, as the server's

@@ -145,6 +145,8 @@ export interface CommitInfo {
 export interface PRResponse {
     content: string;
     diff: string;
+    // The head `diff` is of. Absent from older servers.
+    head_sha?: string;
     comments: Comment[];
     outdated_comments: Comment[];
     reviews: ReviewData[];

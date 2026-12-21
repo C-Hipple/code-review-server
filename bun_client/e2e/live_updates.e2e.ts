@@ -86,6 +86,36 @@ test.describe('live updates', () => {
         await expect(toast(page)).toHaveText('Refreshed with the latest changes');
     });
 
+    test('a comment goes out with the head of the diff it was written on', async ({
+        page,
+        backend,
+    }) => {
+        await openReview(page);
+        await connected(page);
+        await page.getByTitle('Add comment to src/main.ts:5').click();
+        const draft = page.getByPlaceholder('Write a comment...');
+        await draft.fill('On the diff before the push');
+
+        await backend.updatePR(PR42, {
+            ReplaceInDiff: ["console.log('hello');", "console.log('hello, world');"],
+            Event: 'pull_request.synchronize',
+            Changes: ['pr', 'head'],
+            Actor: 'alice',
+            Summary: 'alice pushed new commits',
+        });
+        await expect(toast(page)).toContainText('It will refresh once you finish your comment.');
+        await page.getByRole('button', { name: 'Add Comment' }).click();
+        await expect(diffRow(page, "console.log('hello, world');")).toBeVisible();
+
+        await page.getByTitle('Add comment to src/main.ts:5').click();
+        await draft.fill('On the diff after it');
+        await page.getByRole('button', { name: 'Add Comment' }).click();
+        await expect.poll(async () => (await backend.calls('AddComment')).length).toBe(2);
+
+        const sent = (await backend.calls('AddComment')).map(c => c.params.HeadSHA);
+        expect(sent).toEqual(['head-1', 'head-2']);
+    });
+
     test('a change to the list rows alone leaves the review be', async ({ page, backend }) => {
         await openReview(page);
         await connected(page);

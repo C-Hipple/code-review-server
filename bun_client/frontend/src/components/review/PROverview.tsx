@@ -46,10 +46,13 @@ interface PROverviewProps {
     onOpenThread: (rootId: string, path: string) => void;
     // A reply, edit or delete is in flight.
     busy?: boolean;
+    // Thread ID currently being resolved/unresolved on GitHub, if any.
+    resolvingThreadId?: string | null;
     // Resolve to true once the comment is saved, so the composer can close.
     onReply?: (thread: ThreadSummary, body: string) => Promise<boolean>;
     onEdit?: (comment: Comment, body: string) => Promise<boolean>;
     onDelete?: (comment: Comment) => void;
+    onResolve?: (thread: ThreadSummary, resolve: boolean) => Promise<void>;
     // The review toolbar's actions, shown down the sidebar under the
     // reviewers while the toolbar itself is below the fold.
     sideActions?: ReactNode;
@@ -58,12 +61,14 @@ interface PROverviewProps {
 interface ThreadActions {
     composer: ThreadComposerState | null;
     busy: boolean;
+    resolvingThreadId: string | null;
     onStartReply?: (thread: ThreadSummary) => void;
     onStartEdit?: (thread: ThreadSummary, comment: Comment) => void;
     onChangeComposer: (body: string) => void;
     onCancelComposer: () => void;
     onSubmitComposer: (thread: ThreadSummary) => void;
     onDelete?: (comment: Comment) => void;
+    onResolve?: (thread: ThreadSummary, resolve: boolean) => Promise<void>;
 }
 
 const fullTime = (iso: string): string | undefined =>
@@ -479,15 +484,19 @@ function TimelineThread({
     const {
         composer,
         busy,
+        resolvingThreadId,
         onStartReply,
         onStartEdit,
         onChangeComposer,
         onCancelComposer,
         onSubmitComposer,
         onDelete,
+        onResolve,
     } = threadActions;
     const composingHere = composer?.rootId === thread.rootId;
     const canReply = Boolean(onStartReply && thread.path !== '');
+    const canResolve = Boolean(onResolve && thread.threadId);
+    const actionsDisabled = busy || Boolean(resolvingThreadId);
     return (
         <div className={'tl-thread' + (thread.resolved ? ' is-resolved' : '')}>
             <ThreadHead thread={thread} onOpenThread={onOpenThread}>
@@ -522,7 +531,7 @@ function TimelineThread({
                             />
                         ))}
                     </div>
-                    {(composingHere || canReply) && (
+                    {(composingHere || canReply || canResolve) && (
                         <div className="tl-thread-reply">
                             {composingHere ? (
                                 <ThreadComposer
@@ -534,14 +543,39 @@ function TimelineThread({
                                     onSubmit={() => onSubmitComposer(thread)}
                                 />
                             ) : (
-                                <button
-                                    type="button"
-                                    className="ct-reply-prompt"
-                                    disabled={busy}
-                                    onClick={() => onStartReply?.(thread)}
-                                >
-                                    Reply…
-                                </button>
+                                <div className="ct-thread-footer">
+                                    {canReply && (
+                                        <button
+                                            type="button"
+                                            className="ct-reply-prompt"
+                                            disabled={actionsDisabled}
+                                            onClick={() => onStartReply?.(thread)}
+                                        >
+                                            Reply…
+                                        </button>
+                                    )}
+                                    {canResolve && (
+                                        <button
+                                            type="button"
+                                            className="ct-resolve-btn"
+                                            disabled={actionsDisabled}
+                                            title={
+                                                thread.resolved
+                                                    ? 'Unresolve conversation on GitHub'
+                                                    : 'Resolve conversation on GitHub'
+                                            }
+                                            onClick={() => onResolve?.(thread, !thread.resolved)}
+                                        >
+                                            {resolvingThreadId === thread.threadId
+                                                ? thread.resolved
+                                                    ? 'Unresolving…'
+                                                    : 'Resolving…'
+                                                : thread.resolved
+                                                  ? 'Unresolve'
+                                                  : 'Resolve'}
+                                        </button>
+                                    )}
+                                </div>
                             )}
                         </div>
                     )}
@@ -894,9 +928,11 @@ export default function PROverview({
     onToggleCollapsed,
     onOpenThread,
     busy = false,
+    resolvingThreadId = null,
     onReply,
     onEdit,
     onDelete,
+    onResolve,
     sideActions,
 }: PROverviewProps) {
     const [composer, setComposer] = useState<ThreadComposerState | null>(null);
@@ -920,6 +956,7 @@ export default function PROverview({
     const threadActions: ThreadActions = {
         composer,
         busy,
+        resolvingThreadId,
         onStartReply: onReply
             ? thread => setComposer({ rootId: thread.rootId, mode: 'reply', body: '' })
             : undefined,
@@ -941,6 +978,7 @@ export default function PROverview({
                   onDelete(comment);
               }
             : undefined,
+        onResolve,
     };
 
     const events = useMemo(

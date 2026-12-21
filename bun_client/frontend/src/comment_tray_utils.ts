@@ -23,6 +23,8 @@ export interface TrayLine {
 
 export interface TrayThread {
     rootId: string;
+    /** GitHub GraphQL review-thread node ID, empty when not a GitHub review thread. */
+    threadId: string;
     /** The file the thread is on; '' for a PR-level conversation comment. */
     path: string;
     /** The root's position in the PR's full diff ('' when it has none). */
@@ -162,6 +164,7 @@ export function buildTrayGroups(
         if (!line && root.path) line = hunkTail(root.diff_hunk);
         return {
             rootId: root.id,
+            threadId: summary.threadId,
             path: root.path || '',
             position: root.position || '',
             comments: thread,

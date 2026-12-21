@@ -33,6 +33,7 @@
                 crs-next-pr crs-prev-pr crs-start-review-at-point
                 crs-toggle-section crs-toggle-comments crs-visit-file
                 crs-add-or-edit-comment crs-add-comment crs-delete-local-comment
+                crs-resolve-thread
                 crs-submit-comment crs-abort-comment
                 crs-submit-review crs-approve-review crs-comment-review
                 crs-request-changes-review crs-set-review-feedback
@@ -5730,6 +5731,113 @@ above it went, yet point stays on its detail line."
           (setq crs--buffer-metadata '((number . 1)))
           (should-not (crs--worktree-path)))
       (delete-directory wt-dir t))))
+
+(ert-deftest crs-test-resolve-thread-keybindings ()
+  "`crs-resolve-thread' is bound in review and discussion keymaps."
+  (should (eq (keymap-lookup my-code-review-mode-map "r") #'crs-resolve-thread))
+  (should (eq (keymap-lookup crs-discussion-mode-map "r") #'crs-resolve-thread)))
+
+(ert-deftest crs-test-resolve-thread-from-review-buffer ()
+  "`crs-resolve-thread' sends ResolveThread for the thread at point and updates the buffer."
+  (let* ((buf-name (crs--review-buffer-name "acme" "widgets" 42))
+         (buf (get-buffer-create buf-name))
+         (sent-method nil)
+         (sent-params nil)
+         (rendered nil)
+         (open-thread (list '((id . "101") (author . "bob") (path . "a.go")
+                              (position . "2") (body . "Fix x")
+                              (thread_id . "PRRT_101") (resolved . :json-false))))
+         (resolved-thread (list '((id . "101") (author . "bob") (path . "a.go")
+                                  (position . "2") (body . "Fix x")
+                                  (thread_id . "PRRT_101") (resolved . t)))))
+    (unwind-protect
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert (crs--render-comment-tree open-thread))
+            (goto-char (point-min))
+            (search-forward "┌─")
+            (cl-letf (((symbol-function 'crs--send-request)
+                       (lambda (method params cb)
+                         (setq sent-method method sent-params params)
+                         (funcall cb '((comments . [])))))
+                      ((symbol-function 'crs--render-and-update)
+                       (lambda (b res &rest _)
+                         (setq rendered (list b res)))))
+              (crs-resolve-thread))
+            (should (equal sent-method "RPCHandler.ResolveThread"))
+            (let ((arg (aref sent-params 0)))
+              (should (equal (cdr (assq 'Owner arg)) "acme"))
+              (should (equal (cdr (assq 'Repo arg)) "widgets"))
+              (should (equal (cdr (assq 'Number arg)) 42))
+              (should (equal (cdr (assq 'ThreadID arg)) "PRRT_101"))
+              (should (eq (cdr (assq 'Unresolve arg)) :json-false))
+              (should (eq (cdr (assq 'OmitContent arg)) t)))
+            (should (eq (car rendered) buf))
+            ;; On a resolved thread, Unresolve is t and the header shows "resolved".
+            (erase-buffer)
+            (insert (crs--render-comment-tree resolved-thread))
+            (should (string-match-p "· resolved" (buffer-string)))
+            (goto-char (point-min))
+            (search-forward "┌─")
+            (cl-letf (((symbol-function 'crs--send-request)
+                       (lambda (method params cb)
+                         (setq sent-method method sent-params params)
+                         (funcall cb '((comments . [])))))
+                      ((symbol-function 'crs--render-and-update) #'ignore))
+              (crs-resolve-thread))
+            (should (eq (cdr (assq 'Unresolve (aref sent-params 0))) t))))
+      (when (buffer-live-p buf)
+        (kill-buffer buf)))))
+
+(ert-deftest crs-test-resolve-thread-from-discussion-buffer ()
+  "`crs-resolve-thread' works from a thread's location line in `crs-discussion-mode'."
+  (let* ((review-buf (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42)))
+         (disc-buf (get-buffer-create "*CRS Test Discussion*"))
+         (sent-params nil)
+         (thread (list '((id . "101") (author . "bob") (path . "a.go")
+                         (position . "2") (body . "Fix x")
+                         (thread_id . "PRRT_101") (resolved . :json-false)))))
+    (unwind-protect
+        (with-current-buffer disc-buf
+          (crs-discussion-mode)
+          (setq crs--discussion-review-buffer review-buf)
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert (crs--discussion-location-line '(:file "a.go" :position 2) "a.go:2" nil) "\n")
+            (insert (crs--render-comment-tree thread))
+            (crs--discussion-mark-threads)
+            ;; Point on the location line above the comment block.
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 'crs--send-request)
+                       (lambda (_method params cb)
+                         (setq sent-params params)
+                         (funcall cb '((comments . [])))))
+                      ((symbol-function 'crs--render-and-update) #'ignore))
+              (crs-resolve-thread))
+            (should (equal (cdr (assq 'ThreadID (aref sent-params 0))) "PRRT_101"))
+            (should (eq (cdr (assq 'Unresolve (aref sent-params 0))) :json-false))))
+      (when (buffer-live-p disc-buf) (kill-buffer disc-buf))
+      (when (buffer-live-p review-buf) (kill-buffer review-buf)))))
+
+(ert-deftest crs-test-resolve-thread-errors-without-thread-id ()
+  "`crs-resolve-thread' signals a user-error on a local-only comment or outside a thread."
+  (let ((buf (get-buffer-create (crs--review-buffer-name "acme" "widgets" 42))))
+    (unwind-protect
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert "plain diff line\n")
+            (goto-char (point-min))
+            (should-error (crs-resolve-thread) :type 'user-error)
+            (erase-buffer)
+            (insert (crs--render-comment-tree
+                     (list '((id . "9001") (author . "local") (path . "a.go")
+                             (position . "2") (body . "Local note")))))
+            (goto-char (point-min))
+            (search-forward "┌─")
+            (should-error (crs-resolve-thread) :type 'user-error)))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (provide 'crs-tests)
 ;;; crs-tests.el ends here

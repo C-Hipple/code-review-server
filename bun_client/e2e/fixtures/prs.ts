@@ -284,6 +284,7 @@ export function buildFixtures(): PRFixture[] {
                         '+    punctuation: string;',
                     ].join('\n'),
                     review_id: 700,
+                    thread_id: 'PRRT_5001',
                 }),
                 comment({
                     id: '5002',
@@ -292,6 +293,7 @@ export function buildFixtures(): PRFixture[] {
                     path: 'src/greet.ts',
                     position: '3',
                     in_reply_to: 5001,
+                    thread_id: 'PRRT_5001',
                 }),
             ],
             commits: [

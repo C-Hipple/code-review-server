@@ -476,6 +476,73 @@ If not on a local comment, displays a warning message."
                      (crs--render-and-update review-buffer result))
                    (message "Local comment deleted")))))))))))
 
+(defun crs--thread-at-point ()
+  "Return the review comment thread at point as a list of comments, or nil.
+Works inside a comment block in a review buffer, and anywhere on a thread
+\(including its location or code line) in a discussion buffer."
+  (or (when-let ((block-start (crs--comment-block-start)))
+        (get-text-property block-start 'crs-thread))
+      (when-let ((key (get-text-property (line-beginning-position) 'crs-discussion-thread)))
+        (save-excursion
+          (forward-line 0)
+          (while (and (not (get-text-property (point) 'crs-discussion-location))
+                      (zerop (forward-line -1))))
+          (let ((found nil))
+            (while (and (not found)
+                        (not (eobp))
+                        (equal (get-text-property (point) 'crs-discussion-thread) key))
+              (setq found (get-text-property (point) 'crs-thread))
+              (forward-line 1))
+            found)))))
+
+(defun crs-resolve-thread ()
+  "Resolve the GitHub review thread at point, or unresolve it if already resolved.
+Calls `RPCHandler.ResolveThread' on the server, which updates GitHub and
+syncs the PR, then redraws the review buffer (and any discussion buffer
+beside it)."
+  (interactive)
+  (let* ((review-info (if (derived-mode-p 'crs-discussion-mode)
+                          (let ((review crs--discussion-review-buffer))
+                            (unless (buffer-live-p review)
+                              (user-error "The review buffer this discussion came from is gone"))
+                            (with-current-buffer review (crs--get-current-review-info)))
+                        (crs--get-current-review-info)))
+         (owner (nth 0 review-info))
+         (repo (nth 1 review-info))
+         (number (nth 2 review-info))
+         (thread (crs--thread-at-point)))
+    (unless thread
+      (user-error "No review thread at point"))
+    (let* ((thread-id (seq-some (lambda (c)
+                                  (let ((id (cdr (assq 'thread_id c))))
+                                    (and (stringp id) (not (string-empty-p id)) id)))
+                                thread))
+           (resolved (seq-some (lambda (c) (eq (cdr (assq 'resolved c)) t)) thread))
+           (unresolve (if resolved t :json-false))
+           (verb (if resolved "Unresolving" "Resolving"))
+           (done (if resolved "Thread unresolved" "Thread resolved")))
+      (unless thread-id
+        (user-error "This comment has no GitHub review thread to resolve"))
+      (message "%s thread..." verb)
+      (crs--send-request
+       "RPCHandler.ResolveThread"
+       (vector (list (cons 'Owner owner)
+                     (cons 'Repo repo)
+                     (cons 'Number number)
+                     (cons 'ThreadID thread-id)
+                     (cons 'Unresolve unresolve)
+                     (cons 'OmitContent t)))
+       (lambda (result)
+         (let ((err (cdr (assq 'error result))))
+           (if err
+               (message "Error %s thread: %s"
+                        (downcase verb)
+                        (if (stringp err) err (cdr (assq 'message err))))
+             (let ((review-buffer (get-buffer (crs--review-buffer-name owner repo number))))
+               (when review-buffer
+                 (crs--render-and-update review-buffer result))
+               (message "%s" done)))))))))
+
 
 (defun crs--find-current-hunk-info ()
   "Return info about the hunk at point in the current review buffer.

@@ -135,4 +135,8 @@ type Reviewing interface {
 	// MergePR merges the PR with method ("merge", "squash" or "rebase"),
 	// handing back the forge's answer for the caller to read.
 	MergePR(owner, repo string, number int, method string) (*PullRequestMergeResult, error)
+	// SetReviewThreadResolved marks a review thread resolved (when resolved is
+	// true) or unresolved (when false). threadID is the thread's forge ID
+	// (ReviewThread.ID, a GitHub GraphQL node ID).
+	SetReviewThreadResolved(owner, repo string, number int, threadID string, resolved bool) error
 }

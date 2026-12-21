@@ -85,6 +85,7 @@
   "a" #'crs-add-annotation-as-comment
   "c" #'crs-add-or-edit-comment
   "d" #'crs-delete-local-comment
+  "r" #'crs-resolve-thread
   "C-c C-c" #'crs-submit-review
   ;; "ra" #'crs-approve-review
   ;; "rc" #'crs-comment-review
@@ -127,6 +128,7 @@
   "[" #'crs-discussion-previous-thread
   "TAB" #'crs-toggle-section
   "<tab>" #'crs-toggle-section
+  "r" #'crs-resolve-thread
   "g" #'crs-discussion-sync)
 
 (define-keymap :keymap comment-edit-mode-map
@@ -262,6 +264,7 @@
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
     "rv" #'crs-show-auto-approve
+    "rt" #'crs-resolve-thread
     "p" #'crs-get-plugin-output
     "P" #'crs-get-single-plugin-output
     "D" #'crs-run-on-demand-plugin
@@ -298,6 +301,7 @@
     "rg" #'crs-sync-pr
     "rf" #'crs-set-review-feedback
     "rv" #'crs-show-auto-approve
+    "rt" #'crs-resolve-thread
     "p" #'crs-get-plugin-output
     "P" #'crs-get-single-plugin-output
     "D" #'crs-run-on-demand-plugin
@@ -334,6 +338,7 @@
     (kbd "<tab>") #'crs-toggle-section
     "]" #'crs-discussion-next-thread
     "[" #'crs-discussion-previous-thread
+    "r" #'crs-resolve-thread
     "gr" #'crs-discussion-sync
     "q" #'quit-window)
   ;; comment-edit-mode

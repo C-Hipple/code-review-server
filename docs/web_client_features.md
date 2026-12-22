@@ -95,7 +95,7 @@ status 500).
 | `/api/add-comment` | `RPCHandler.AddComment` | |
 | `/api/edit-comment` | `RPCHandler.EditComment` | |
 | `/api/delete-comment` | `RPCHandler.DeleteComment` | |
-| `/api/remove-pr-comments` | `RPCHandler.RemovePRComments` | Bridged but unused by the current UI |
+| `/api/remove-pr-comments` | `RPCHandler.RemovePRComments` | |
 | `/api/set-feedback` | `RPCHandler.SetFeedback` | |
 | `/api/submit-review` | `RPCHandler.SubmitReview` | |
 | `/api/list-plugins` | `RPCHandler.ListPlugins` | `GET` or `POST`; bridged but unused by the current UI |
@@ -479,16 +479,18 @@ client treats `author === 'local'` as "mine, still editable".
   answers the thread's last comment GitHub knows about (`replyTargetFor`), with the
   root's file and full-diff position; your pending (local) comments carry *Edit* and
   *Delete*. A new comment, typed under a line or adopted from an annotation, opens
-  the tray on its thread (on desktop).
+  the tray on its thread (on desktop). While you have any pending comments, **Delete
+  local (n)** at the top of the tray deletes them all, after asking, whichever tab is
+  showing (`RemovePRComments`).
 - **Outdated comments** — surfaced per file via a warning button on the file header,
   which opens a right-hand drawer listing each outdated comment with its stored
   `diff_hunk` as syntax-highlighted context.
 - **Review feedback draft** — a collapsible PR-level body persisted with
   `SetFeedback`, which pre-fills the Submit Review modal.
 
-Calls used: `AddComment`, `EditComment`, `DeleteComment`, `SetFeedback`. Each returns
-a full refreshed PR payload, which the client applies wholesale rather than patching
-local state.
+Calls used: `AddComment`, `EditComment`, `DeleteComment`, `RemovePRComments`,
+`SetFeedback`. Each returns a full refreshed PR payload, which the client applies
+wholesale rather than patching local state.
 
 **Body rendering (`GitHubMarkdown.tsx`)** — every body written by a person on the PR
 (description, review body, comment) goes through one component, because GitHub
@@ -948,13 +950,13 @@ or × closes it. On a touch screen the button toggles it.
 Called by the current client:
 
 `GetAllReviews`, `GetPR`, `GetAdjacentPR`, `SyncPR`, `AddComment`, `EditComment`,
-`DeleteComment`, `SetFeedback`, `SubmitReview`, `GetPluginOutput`, `RerunPlugins`,
+`DeleteComment`, `RemovePRComments`, `SetFeedback`, `SubmitReview`, `GetPluginOutput`, `RerunPlugins`,
 `GetHunkContext`, `GetConfig`, `UpdateConfig`, `ListAIFeatures`, `RunAIFeature`,
 `GetAIOutput`, and the review chat's `ListChatBackends`, `ListChats`, `StartChat`,
 `SendChatMessage`, `GetChat`, `StopChat`, `ForkChat`, `RenameChat` and `DeleteChat`
 (through `/api/rpc`), and `GetChatImage` (through `/api/chat-image`).
 
-Bridged in `server.ts` but not called by the UI: `RemovePRComments`, `ListPlugins`.
+Bridged in `server.ts` but not called by the UI: `ListPlugins`.
 
 **Available in the protocol but unimplemented in this client** — the obvious feature
 gaps if you're building a more complete one:
@@ -965,7 +967,6 @@ gaps if you're building a more complete one:
 | `GetRateLimitStatus` | A rate-limit indicator; the server throttles below 100 remaining and blocks below 10. |
 | `CheckRepoExists` | A cleaner LSP-availability check than relying on `metadata.repo_path`. |
 | `Hello` | Health check / connection probe. |
-| `RemovePRComments` | "Discard all pending comments" button. |
 
 ### Two calls beyond the core review loop
 

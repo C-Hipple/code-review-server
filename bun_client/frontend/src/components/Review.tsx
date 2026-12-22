@@ -1041,6 +1041,29 @@ export default function Review({
         }
     };
 
+    const handleDeleteAllLocalComments = async (): Promise<boolean> => {
+        const key = prRef;
+        setIsAddingComment(true);
+        try {
+            const res = await rpcCall<PRResponse>('RPCHandler.RemovePRComments', [
+                { Owner: owner, Repo: repo, Number: number },
+            ]);
+            showToast(`Deleted your local comments on ${key}`, 'success');
+            // The reviewer may have moved on: this is the other PR's payload.
+            if (prKey.current !== key) return false;
+            setComments(res.comments || []);
+            setOutdatedComments(res.outdated_comments || []);
+            setReviews(res.reviews || []);
+            return true;
+        } catch (e) {
+            console.error(e);
+            showToast(`Error deleting local comments on ${key}`, 'danger');
+            return false;
+        } finally {
+            setIsAddingComment(false);
+        }
+    };
+
     // An edit to one of your pending comments, written in the tray.
     const handleEditComment = async (comment: Comment, body: string): Promise<boolean> => {
         if (!body.trim()) return false;
@@ -2515,6 +2538,7 @@ export default function Review({
                     onReply={(thread, body) => replyToThread(thread, body, { openTray: true })}
                     onEdit={handleEditComment}
                     onDelete={c => handleDeleteComment(parseInt(c.id, 10))}
+                    onDeleteAllLocal={handleDeleteAllLocalComments}
                     onResolve={handleResolveThread}
                     onJumpToFile={file => {
                         if (isMobile) setTrayOpen(false);

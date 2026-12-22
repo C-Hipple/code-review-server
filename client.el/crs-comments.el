@@ -480,6 +480,35 @@ If not on a local comment, displays a warning message."
                      (crs--render-and-update review-buffer result))
                    (message "Local comment deleted")))))))))))
 
+(defun crs-delete-all-local-comments ()
+  "Delete every local comment on this PR, after asking.
+Local comments are the ones not submitted to GitHub yet, replies included.
+Works in a review buffer and in the discussion buffer beside one."
+  (interactive)
+  (pcase-let ((`(,owner ,repo ,number)
+               (if (derived-mode-p 'crs-discussion-mode)
+                   (let ((review crs--discussion-review-buffer))
+                     (unless (buffer-live-p review)
+                       (user-error "The review buffer this discussion came from is gone"))
+                     (with-current-buffer review (crs--get-current-review-info)))
+                 (crs--get-current-review-info))))
+    (when (yes-or-no-p (format "Delete all local comments on %s/%s #%d? " owner repo number))
+      (crs--send-request
+       "RPCHandler.RemovePRComments"
+       (vector (list (cons 'Owner owner)
+                     (cons 'Repo repo)
+                     (cons 'Number number)
+                     (cons 'OmitContent t)))
+       (lambda (result)
+         (let ((err (cdr (assq 'error result))))
+           (if err
+               (message "Error deleting local comments: %s"
+                        (if (stringp err) err (cdr (assq 'message err))))
+             (let ((review-buffer (get-buffer (crs--review-buffer-name owner repo number))))
+               (when review-buffer
+                 (crs--render-and-update review-buffer result))
+               (message "Local comments deleted")))))))))
+
 (defun crs--thread-at-point ()
   "Return the review comment thread at point as a list of comments, or nil.
 Works inside a comment block in a review buffer, and anywhere on a thread

@@ -43,6 +43,7 @@ const render = (comments: Comment[], selectedId: string | null = null) =>
             onReply={async () => true}
             onEdit={async () => true}
             onDelete={() => {}}
+            onDeleteAllLocal={async () => true}
             onResolve={async () => {}}
             onJumpToFile={() => {}}
             onClose={() => {}}
@@ -50,6 +51,16 @@ const render = (comments: Comment[], selectedId: string | null = null) =>
     );
 
 describe('CommentTray', () => {
+    test('offers to delete local comments only when there are some', () => {
+        expect(render([comment({ id: '1' })])).not.toContain('Delete local (');
+        const html = render([
+            comment({ id: '1' }),
+            comment({ id: '9001', author: 'local', in_reply_to: 1 }),
+            comment({ id: '9002', author: 'local', position: '2' }),
+        ]);
+        expect(html).toContain('Delete local (2)');
+    });
+
     test('lists every thread under its file, with the line it is on', () => {
         const html = render([
             comment({ id: '1', body: 'Why 4?' }),

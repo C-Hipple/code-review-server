@@ -3,6 +3,7 @@ import {
     authorHue,
     authorInitials,
     clampTrayWidth,
+    countLocalComments,
     countTrayThreads,
     displayAuthor,
     filterTrayGroups,
@@ -36,6 +37,8 @@ interface CommentTrayProps {
     onReply: (thread: TrayThread, body: string) => Promise<boolean>;
     onEdit: (comment: Comment, body: string) => Promise<boolean>;
     onDelete: (comment: Comment) => void;
+    // Delete every pending comment on the PR; resolves to true once they're gone.
+    onDeleteAllLocal: () => Promise<boolean>;
     onResolve?: (thread: TrayThread, resolve: boolean) => Promise<void>;
     onJumpToFile: (path: string) => void;
     onClose: () => void;
@@ -149,6 +152,7 @@ export default function CommentTray({
     onReply,
     onEdit,
     onDelete,
+    onDeleteAllLocal,
     onResolve,
     onJumpToFile,
     onClose,
@@ -160,6 +164,7 @@ export default function CommentTray({
     const listRef = useRef<HTMLDivElement | null>(null);
 
     const counts = useMemo(() => countTrayThreads(groups), [groups]);
+    const localCount = useMemo(() => countLocalComments(groups), [groups]);
     const shown = useMemo(() => filterTrayGroups(groups, filter), [groups, filter]);
     const order = useMemo(() => trayOrder(shown), [shown]);
     const byId = useMemo(() => {
@@ -239,6 +244,19 @@ export default function CommentTray({
                 ? await onEdit(composer.comment, composer.body)
                 : await onReply(thread, composer.body);
         if (ok) setComposer(null);
+    };
+
+    const deleteAllLocal = async () => {
+        const what = localCount === 1 ? 'your local comment' : `all ${localCount} local comments`;
+        if (!window.confirm(`Delete ${what} on this PR? This can't be undone.`)) return;
+        if (!(await onDeleteAllLocal())) return;
+        // An edit, or a reply in a thread you started, has nothing left to go
+        // to; a reply being written to a GitHub thread is kept.
+        setComposer(open =>
+            open && (open.mode === 'edit' || byId.get(open.rootId)?.comments[0]?.author === 'local')
+                ? null
+                : open
+        );
     };
 
     const renderComment = (c: Comment) => (
@@ -537,20 +555,33 @@ export default function CommentTray({
                         </button>
                     </span>
                 </div>
-                <div className="ct-filters" role="tablist" aria-label="Which threads to show">
-                    {FILTERS.map(f => (
+                <div className="ct-filter-row">
+                    <div className="ct-filters" role="tablist" aria-label="Which threads to show">
+                        {FILTERS.map(f => (
+                            <button
+                                key={f.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={filter === f.id}
+                                className={'ct-filter' + (filter === f.id ? ' is-active' : '')}
+                                onClick={() => setFilter(f.id)}
+                            >
+                                {f.label}
+                                <span className="ct-filter-count">{counts[f.id]}</span>
+                            </button>
+                        ))}
+                    </div>
+                    {localCount > 0 && (
                         <button
-                            key={f.id}
                             type="button"
-                            role="tab"
-                            aria-selected={filter === f.id}
-                            className={'ct-filter' + (filter === f.id ? ' is-active' : '')}
-                            onClick={() => setFilter(f.id)}
+                            className="ct-link-btn ct-danger ct-delete-local"
+                            disabled={busy}
+                            title="Delete every comment of yours on this PR that isn't on GitHub yet"
+                            onClick={deleteAllLocal}
                         >
-                            {f.label}
-                            <span className="ct-filter-count">{counts[f.id]}</span>
+                            Delete local ({localCount})
                         </button>
-                    ))}
+                    )}
                 </div>
             </header>
             <div className="ct-list" ref={listRef}>

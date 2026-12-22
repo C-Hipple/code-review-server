@@ -1873,7 +1873,11 @@ export default function Review({
             </div>
 
             {/* File index — jump to any file in the diff */}
-            <FileIndex parsed={parsedLines} onSelectFile={scrollToFile} />
+            <FileIndex
+                parsed={parsedLines}
+                testFiles={metadata?.diff_breakdown?.test_files}
+                onSelectFile={scrollToFile}
+            />
 
             {/* Dock zone for floating modal drag-to-dock */}
             {dockedTabs.length > 0 ? (

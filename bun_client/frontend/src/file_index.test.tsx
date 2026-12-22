@@ -24,4 +24,27 @@ describe('FileIndex', () => {
         expect(html).toContain(`<span class="file-index-name">${LONG_PATH}</span>`);
         expect(html).not.toContain('…');
     });
+
+    const file = (path: string, rows: string) =>
+        `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,2 @@\n${rows}\n`;
+    const totals = (diff: string, testFiles?: string[]) =>
+        renderToStaticMarkup(
+            <FileIndex parsed={parseDiff(diff)} testFiles={testFiles} onSelectFile={() => {}} />
+        )
+            .replace(/<button.*/s, '')
+            .replace(/<[^>]+>/g, '');
+
+    test('counts the lines of tests apart from the rest', () => {
+        const diff =
+            file('app/views.py', '+a\n+b\n-c') +
+            file('tests/test_views.py', '+d') +
+            // Not in the server's list, as a file only a filtered diff holds.
+            file('src/gone.test.ts', '-e\n-f');
+        expect(totals(diff, ['tests/test_views.py'])).toBe('3 filescode +2 −1 · tests +1 −2');
+    });
+
+    test('shows one pair of counts when nothing is a test, and names a tests-only diff', () => {
+        expect(totals(file('app/views.py', '+a\n-c'), [])).toBe('1 file+1 −1');
+        expect(totals(file('a_test.go', '+a'), ['a_test.go'])).toBe('1 filetests +1 −0');
+    });
 });

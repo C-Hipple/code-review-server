@@ -400,8 +400,8 @@ var (
 	// testFileName matches the test naming conventions of the common
 	// languages; a name like ABTest.java is left alone, since it may well be
 	// production code about experiments.
-	testFileName = regexp.MustCompile(`^(?:test_.+\.py|conftest\.py|.+_test\.(?:go|py|rb|exs|dart|cc|cpp)|.+_spec\.rb|.+\.(?:test|spec)\.[cm]?[jt]sx?)$`)
-	testDirs     = map[string]bool{"test": true, "tests": true, "__tests__": true, "testdata": true, "e2e": true}
+	testFileName = regexp.MustCompile(`^(?:test_.+\.py|conftest\.py|.+_test\.(?:go|py|rb|exs|dart|cc|cpp)|.+_spec\.rb|.+\.(?:test|spec|e2e|cy)\.[cm]?[jt]sx?|.+_unittest\.(?:cc|cpp)|.+-tests?\.el|.+Tests\.(?:java|kt|cs|swift|php)|.+\.snap)$`)
+	testDirs     = map[string]bool{"test": true, "tests": true, "__tests__": true, "testdata": true, "e2e": true, "__snapshots__": true}
 
 	docExtensions = map[string]bool{".md": true, ".markdown": true, ".rst": true, ".adoc": true}
 	docDirs       = map[string]bool{"docs": true, "doc": true}
@@ -415,14 +415,21 @@ var (
 		"packages.lock.json": true, "gradle.lockfile": true, "flake.lock": true}
 )
 
+// IsTestPath reports whether the file at p is a test, or something only tests
+// use, going by its name and directories. The server splits a PR's size by it
+// too (server/diff_breakdown.go).
+func IsTestPath(p string) bool {
+	return testFileName.MatchString(path.Base(p)) || containsAny(strings.Split(path.Dir(p), "/"), testDirs)
+}
+
 // pathCategory is the path rule that decides a whole file, or "" when the
 // model must judge it.
 func pathCategory(p string) string {
-	base := path.Base(p)
-	dirs := strings.Split(path.Dir(p), "/")
-	if testFileName.MatchString(base) || containsAny(dirs, testDirs) {
+	if IsTestPath(p) {
 		return CategoryTest
 	}
+	base := path.Base(p)
+	dirs := strings.Split(path.Dir(p), "/")
 	if ext := strings.ToLower(path.Ext(base)); docExtensions[ext] {
 		// Markdown elsewhere may be read at run time — a template, a prompt —
 		// so only the usual places for documentation count.

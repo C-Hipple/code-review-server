@@ -75,6 +75,19 @@ export type {
     PRAnnotation,
 } from '../../plugin_utils';
 
+// How much of a diff some of its files make up.
+export interface DiffSize {
+    files: number;
+    additions: number;
+    deletions: number;
+}
+
+export interface DiffBreakdown {
+    code: DiffSize; // Everything that isn't a test
+    tests: DiffSize;
+    test_files: string[]; // The paths counted under tests
+}
+
 export interface PRMetadata {
     number: number;
     title: string;
@@ -102,6 +115,8 @@ export interface PRMetadata {
     changed_files?: number;
     additions?: number;
     deletions?: number;
+    // The same split into tests and the rest, counted from the diff.
+    diff_breakdown?: DiffBreakdown;
     // When the PR was opened, merged and closed (RFC 3339), and who merged it:
     // the start and end of the timeline. Absent when unknown — metadata cached
     // before the server kept them, or a merger only a single-PR fetch names.

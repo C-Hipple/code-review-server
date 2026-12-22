@@ -736,6 +736,18 @@ describe('PRToolsView', () => {
         expect(t).toContain('Rate-limit the public API per token #42');
         expect(t).toContain('mona wants to merge mona/limits into main');
         expect(t).toContain('+412 −58 7 files changed Hard to review');
+        const split = {
+            code: { files: 5, additions: 1300, deletions: 50 },
+            tests: { files: 2, additions: 112, deletions: 8 },
+            test_files: ['a_test.go', 'b_test.go'],
+        };
+        const splitPayload = {
+            ...PAYLOAD,
+            metadata: { ...PAYLOAD.metadata, diff_breakdown: split },
+        } as PRPayload;
+        expect(text(view({ payload: loaded(splitPayload) }))).toContain(
+            'code +1,300 −50 tests +112 −8 7 files changed'
+        );
         expect(t).toContain('Sync');
         // AI features: a card per report feature, then file ordering; review ease is the pill.
         expect(t).toContain('AI features 4');

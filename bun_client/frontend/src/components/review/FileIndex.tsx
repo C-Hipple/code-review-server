@@ -1,13 +1,16 @@
-import type { ParsedLine } from '../../diff_utils';
-import { getFileStatusInfo } from './types';
+import { isTestFile, type ParsedLine } from '../../diff_utils';
+import LineCounts from './LineCounts';
+import { type DiffSize, getFileStatusInfo } from './types';
 
 interface FileIndexProps {
     parsed: ParsedLine[];
+    // The PR's files that are tests, as the server tells them apart.
+    testFiles?: string[];
     onSelectFile: (file: string) => void;
 }
 
 // File index — jump to any file in the diff, with per-file +/- counts.
-export default function FileIndex({ parsed, onSelectFile }: FileIndexProps) {
+export default function FileIndex({ parsed, testFiles, onSelectFile }: FileIndexProps) {
     const fileHeaders = parsed.filter(p => p.lineType === 'file-header' && p.file);
     if (fileHeaders.length === 0) return null;
 
@@ -27,8 +30,17 @@ export default function FileIndex({ parsed, onSelectFile }: FileIndexProps) {
         }
     }
 
-    const totalAdd = [...counts.values()].reduce((s, c) => s + c.add, 0);
-    const totalDel = [...counts.values()].reduce((s, c) => s + c.del, 0);
+    const testPaths = new Set(testFiles);
+    const code: DiffSize = { files: 0, additions: 0, deletions: 0 };
+    const tests: DiffSize = { files: 0, additions: 0, deletions: 0 };
+    for (const [file, c] of counts) {
+        // A filtered diff can hold a file the PR's own diff, which the server
+        // sorted, no longer does.
+        const size = testPaths.has(file) || isTestFile(file) ? tests : code;
+        size.files++;
+        size.additions += c.add;
+        size.deletions += c.del;
+    }
 
     return (
         <div className="file-index" aria-label="Files changed">
@@ -44,28 +56,9 @@ export default function FileIndex({ parsed, onSelectFile }: FileIndexProps) {
             >
                 {fileHeaders.length} file{fileHeaders.length === 1 ? '' : 's'}
             </span>
-            {totalAdd > 0 && (
-                <span
-                    style={{
-                        color: 'var(--text-success)',
-                        fontSize: '11px',
-                        alignSelf: 'center',
-                    }}
-                >
-                    +{totalAdd}
-                </span>
-            )}
-            {totalDel > 0 && (
-                <span
-                    style={{
-                        color: 'var(--text-danger)',
-                        fontSize: '11px',
-                        alignSelf: 'center',
-                    }}
-                >
-                    −{totalDel}
-                </span>
-            )}
+            <span className="file-index-counts">
+                <LineCounts code={code} tests={tests} />
+            </span>
             {fileHeaders.map(p => {
                 if (!p.file) return null;
                 const info = getFileStatusInfo(p.fileStatus);

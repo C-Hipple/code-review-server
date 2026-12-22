@@ -50,10 +50,14 @@ const comment = (over: Partial<Comment> & { id: string }): Comment => ({
     ...over,
 });
 
-const render = (comments: Comment[], outdatedComments: Comment[] = []) =>
+const render = (
+    comments: Comment[],
+    outdatedComments: Comment[] = [],
+    over: Partial<PRMetadata> = {}
+) =>
     renderToStaticMarkup(
         <PROverview
-            metadata={metadata}
+            metadata={{ ...metadata, ...over }}
             reviews={[review]}
             comments={comments}
             outdatedComments={outdatedComments}
@@ -117,5 +121,24 @@ describe('PROverview discussion replies', () => {
         ]);
         expect(html.match(/ct-resolve-btn/g)).toHaveLength(1);
         expect(html).toContain('>Resolve<');
+    });
+});
+
+describe('PROverview size', () => {
+    const size = (over: Partial<PRMetadata>) =>
+        render([], [], { changed_files: 3, additions: 30, deletions: 5, ...over })
+            .match(/<span class="pro-size">.*?<\/span><\/span><\/span>/s)?.[0]
+            .replace(/<[^>]+>/g, '');
+
+    test("splits the lines into code and tests when the server's breakdown has tests", () => {
+        const code = { files: 2, additions: 10, deletions: 4 };
+        const tests = { files: 1, additions: 20, deletions: 1 };
+        expect(size({ diff_breakdown: { code, tests, test_files: ['a_test.go'] } })).toBe(
+            '3 files code +10 −4 · tests +20 −1'
+        );
+    });
+
+    test('shows the totals without one', () => {
+        expect(size({})).toBe('3 files +30 −5');
     });
 });

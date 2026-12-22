@@ -1,6 +1,6 @@
 import { pullUrl, type PullRef } from '../github_url';
 import type { RpcError } from '../rpc';
-import type { PRMetadata, PRPayload, ReviewEase, ReviewItem } from '../types';
+import type { DiffSize, PRMetadata, PRPayload, ReviewEase, ReviewItem } from '../types';
 import { Button } from './Button';
 import { usePanel } from './context';
 import { ErrorCard } from './ErrorCard';
@@ -10,6 +10,29 @@ import type { Resource } from './resource';
 import { SkeletonLine } from './Skeleton';
 import { Pill } from './StatusChip';
 import { CardNotice } from './ToolCard';
+
+/** Lines added and removed, named when they are only part of the PR's. */
+function DiffStat({
+    label,
+    size,
+}: {
+    label?: 'code' | 'tests';
+    size: Pick<DiffSize, 'additions' | 'deletions'>;
+}) {
+    const title =
+        label === 'code'
+            ? 'Lines added and removed outside tests'
+            : label === 'tests'
+              ? 'Lines added and removed in tests'
+              : 'Lines added and removed';
+    return (
+        <span className="diffstat" title={title}>
+            {label && <span className="muted">{label}</span>}
+            <span className="added">+{size.additions.toLocaleString()}</span>
+            <span className="removed">−{size.deletions.toLocaleString()}</span>
+        </span>
+    );
+}
 
 export interface PRSummaryProps {
     pr: PullRef;
@@ -55,6 +78,7 @@ export function PRSummary({
 }: PRSummaryProps) {
     const { target } = usePanel();
     const meta = payload.value?.metadata ?? null;
+    const split = meta?.diff_breakdown;
     const url = meta?.url || listItem?.url || pullUrl(pr);
 
     if (!meta) {
@@ -123,10 +147,14 @@ export function PRSummary({
                 )}
             </p>
             <div className="summary-stats">
-                <span className="diffstat" title="Lines added and removed">
-                    <span className="added">+{meta.additions.toLocaleString()}</span>
-                    <span className="removed">−{meta.deletions.toLocaleString()}</span>
-                </span>
+                {split && split.tests.files > 0 ? (
+                    <>
+                        {split.code.files > 0 && <DiffStat label="code" size={split.code} />}
+                        <DiffStat label="tests" size={split.tests} />
+                    </>
+                ) : (
+                    <DiffStat size={meta} />
+                )}
                 <span className="muted">
                     {meta.changed_files} {meta.changed_files === 1 ? 'file' : 'files'} changed
                 </span>

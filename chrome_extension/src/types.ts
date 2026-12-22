@@ -80,6 +80,22 @@ export interface PRMetadata {
     changed_files: number;
     additions: number;
     deletions: number;
+    /** The same split into tests and the rest; absent without a diff. */
+    diff_breakdown?: DiffBreakdown;
+}
+
+/** How much of a diff some of its files make up (DiffSize). */
+export interface DiffSize {
+    files: number;
+    additions: number;
+    deletions: number;
+}
+
+/** A PR's size as code, which is everything but tests, and tests (DiffBreakdown). */
+export interface DiffBreakdown {
+    code: DiffSize;
+    tests: DiffSize;
+    test_files: string[];
 }
 
 /** An annotation on a diff line, as a plugin declares it (Annotation). */

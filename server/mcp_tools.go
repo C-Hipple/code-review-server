@@ -279,6 +279,10 @@ func (c toolPR) overview(details *PRDetails, rawComments string, local int) stri
 		state = "draft"
 	}
 	fmt.Fprintf(&b, "\nState: %s, by @%s, %s into %s, at %s\n", state, md.Author, md.HeadRef, md.BaseRef, cmp.Or(shortSHA(details.headSHA), "an unknown head"))
+	if s := diffBreakdown(details.Diff); s != nil {
+		fmt.Fprintf(&b, "Size: +%d -%d in %d code files, +%d -%d in %d test files\n",
+			s.Code.Additions, s.Code.Deletions, s.Code.Files, s.Tests.Additions, s.Tests.Deletions, s.Tests.Files)
+	}
 	for _, f := range []struct {
 		name   string
 		values []string

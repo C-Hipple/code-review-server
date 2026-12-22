@@ -1042,19 +1042,22 @@ export default function Review({
     };
 
     const handleDeleteAllLocalComments = async (): Promise<boolean> => {
+        const key = prRef;
         setIsAddingComment(true);
         try {
             const res = await rpcCall<PRResponse>('RPCHandler.RemovePRComments', [
                 { Owner: owner, Repo: repo, Number: number },
             ]);
+            showToast(`Deleted your local comments on ${key}`, 'success');
+            // The reviewer may have moved on: this is the other PR's payload.
+            if (prKey.current !== key) return false;
             setComments(res.comments || []);
             setOutdatedComments(res.outdated_comments || []);
             setReviews(res.reviews || []);
-            showToast('Deleted your local comments', 'success');
             return true;
         } catch (e) {
             console.error(e);
-            showToast('Error deleting local comments', 'danger');
+            showToast(`Error deleting local comments on ${key}`, 'danger');
             return false;
         } finally {
             setIsAddingComment(false);

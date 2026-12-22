@@ -446,6 +446,29 @@ test.describe('review view', () => {
         expect(calls[0].params).toMatchObject({ Owner: 'acme', Repo: 'widgets', Number: 42 });
     });
 
+    test('deleting local comments leaves the PR moved on to alone', async ({ page, backend }) => {
+        await openReview(page);
+        await page.getByTitle('Add comment to src/main.ts:4').click();
+        await page.getByPlaceholder('Write a comment...').fill('Why here?');
+        await page.getByRole('button', { name: 'Add Comment' }).click();
+
+        await backend.holdNext('RemovePRComments');
+        page.once('dialog', d => d.accept());
+        await tray(page)
+            .getByRole('button', { name: /^Delete local/ })
+            .click();
+        await page.getByRole('button', { name: 'Next PR →' }).click();
+        await expect(page).not.toHaveURL(/number=42/);
+        await expect(trayThread(page, 'Why here?')).toHaveCount(0);
+        await backend.release('RemovePRComments');
+
+        // The reply is the first PR's; only its toast shows here.
+        await expect(
+            page.getByText('Deleted your local comments on acme/widgets#42')
+        ).toBeVisible();
+        await expect(trayThread(page, 'Should punctuation have a default?')).toHaveCount(0);
+    });
+
     test('replies, edits and deletes a comment from the Discussion panel', async ({
         page,
         backend,

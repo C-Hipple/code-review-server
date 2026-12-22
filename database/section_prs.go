@@ -78,6 +78,22 @@ func (db *DB) RemoveSectionPR(pr SectionPR) (bool, error) {
 	return n > 0, err
 }
 
+// RenameSectionPR moves a record to the name its repository goes by now, and
+// reports whether there was one to move: a record removed in the meantime
+// isn't brought back.
+func (db *DB) RenameSectionPR(pr SectionPR, owner, repo string) (bool, error) {
+	res, err := db.conn.Exec(
+		`UPDATE OR REPLACE SectionPRs SET owner = ?, repo = ?
+		 WHERE section_name = ? AND owner = ? AND repo = ? AND pr_number = ?`,
+		owner, repo, pr.Section, pr.Owner, pr.Repo, pr.Number,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // HasSectionPR reports whether a PR was put into a section.
 func (db *DB) HasSectionPR(pr SectionPR) (bool, error) {
 	var n int

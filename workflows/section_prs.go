@@ -218,6 +218,24 @@ func (w SectionPRsWorkflow) fetch(db *database.DB, ref database.SectionPR) *adde
 		return nil
 	}
 
+	// The row goes by the repository's current name, and the record has to
+	// match it. The row under the old name, left without a record, goes when
+	// the cycle ends.
+	if now := keyAsServed(key, pr); !strings.EqualFold(now.Owner, key.Owner) || !strings.EqualFold(now.Repo, key.Repo) {
+		found, err := db.RenameSectionPR(ref, now.Owner, now.Repo)
+		if err != nil {
+			slog.Error("Failed to follow a renamed repository; keeping its PR as it is", "section", w.SectionTitle,
+				"owner", ref.Owner, "repo", ref.Repo, "pr", ref.Number, "error", err)
+			return nil
+		}
+		if !found {
+			return nil // Taken out of the section since the records were read.
+		}
+		slog.Info("The repository of a PR added to a section was renamed", "section", w.SectionTitle,
+			"owner", ref.Owner, "repo", ref.Repo, "new_owner", now.Owner, "new_repo", now.Repo, "pr", ref.Number)
+		key = now
+	}
+
 	// The manager's prefetch warms a new or pushed PR's caches and runs its
 	// hooks only for the PRs it lists, which these needn't be among.
 	moved := prNeedsCacheWarm(db, key, pr)
@@ -225,8 +243,17 @@ func (w SectionPRsWorkflow) fetch(db *database.DB, ref database.SectionPR) *adde
 	if moved {
 		req = warmRequirement(req)
 	}
-	prefetchAuxDataForPRs(f, w.GetName(), ref.Owner, ref.Repo, []*github.PullRequest{pr}, req)
+	prefetchAuxDataForPRs(f, w.GetName(), key.Owner, key.Repo, []*github.PullRequest{pr}, req)
 	return &addedPR{pr: pr, key: key, moved: moved}
+}
+
+// keyAsServed is asked, the key pr was fetched by, with its repository named as
+// the forge names it, which differs in case or after a rename.
+func keyAsServed(asked PRKey, pr *github.PullRequest) PRKey {
+	if repo := pr.GetBase().GetRepo(); repo.GetName() != "" && repo.GetOwner().GetLogin() != "" {
+		asked.Owner, asked.Repo = repo.GetOwner().GetLogin(), repo.GetName()
+	}
+	return asked
 }
 
 // sectionPRClaims adds to owned, which maps each configured workflow to its
@@ -318,10 +345,7 @@ func AddPRToSection(section string, ref forge.PRRef) (*github.PullRequest, error
 
 	// As the forge spells it, whatever was typed: the caches and the row are
 	// looked up by these names.
-	key := PRKey{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number}
-	if repo := pr.GetBase().GetRepo(); repo.GetName() != "" && repo.GetOwner().GetLogin() != "" {
-		key.Owner, key.Repo = repo.GetOwner().GetLogin(), repo.GetName()
-	}
+	key := keyAsServed(PRKey{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number}, pr)
 	if err := db.AddSectionPR(database.SectionPR{Section: section, Owner: key.Owner, Repo: key.Repo, Number: key.Number}); err != nil {
 		return nil, fmt.Errorf("recording %s: %w", ref, err)
 	}

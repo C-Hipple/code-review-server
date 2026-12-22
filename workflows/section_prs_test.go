@@ -22,6 +22,9 @@ type fakePR struct {
 	down  bool
 	// forkGone is a PR whose head repository was deleted.
 	forkGone bool
+	// renamed is the repository's new name, once it has one. GitHub goes on
+	// answering to the old one.
+	renamed string
 }
 
 func (f *fakePR) set(change func(*fakePR)) {
@@ -33,6 +36,11 @@ func (f *fakePR) set(change func(*fakePR)) {
 func (f *fakePR) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	repo := "widgets"
+	if f.renamed != "" {
+		repo = f.renamed
+		r.URL.Path = strings.Replace(r.URL.Path, "/acme/"+f.renamed, "/acme/widgets", 1)
+	}
 	switch {
 	case f.down:
 		http.Error(w, `{"message": "unavailable"}`, http.StatusBadGateway)
@@ -48,8 +56,8 @@ func (f *fakePR) serve(w http.ResponseWriter, r *http.Request) {
 		  "number": 7, "title": "Try a thing", "state": %q, "draft": true, "mergeable": true, "mergeable_state": "draft",
 		  "user": {"login": "agent"}, "html_url": "https://github.com/acme/widgets/pull/7",
 		  "head": {"sha": %q, "ref": "thing", "label": "acme:thing", "repo": %s},
-		  "base": {"sha": "base-sha", "ref": "main", "repo": {"name": "widgets", "full_name": "acme/widgets", "owner": {"login": "acme"}}}
-		}`, f.state, f.head, headRepo)
+		  "base": {"sha": "base-sha", "ref": "main", "repo": {"name": %q, "full_name": %q, "owner": {"login": "acme"}}}
+		}`, f.state, f.head, headRepo, repo, "acme/"+repo)
 	case strings.HasSuffix(r.URL.Path, "/pulls/7/reviews"), strings.HasSuffix(r.URL.Path, "/comments"),
 		strings.HasSuffix(r.URL.Path, "/commits"), strings.HasSuffix(r.URL.Path, "/widgets/pulls"):
 		w.Header().Set("Content-Type", "application/json")
@@ -210,6 +218,33 @@ func TestAnAddedPRWhoseForkWasDeleted(t *testing.T) {
 	}
 	if tags, _ := item.GetTags(); !slices.Equal(tags, []string{"widgets", "draft"}) {
 		t.Errorf("tags = %v, want the base repository's name", tags)
+	}
+}
+
+// A renamed repository's PR moves to a row under the new name, once.
+func TestAnAddedPRWhoseRepositoryIsRenamed(t *testing.T) {
+	db, pr, _ := sectionPRTestSetup(t)
+	if _, err := AddPRToSection("Agents", forge.PRRef{Owner: "acme", Repo: "widgets", Number: 7}); err != nil {
+		t.Fatal(err)
+	}
+	pr.set(func(f *fakePR) { f.renamed = "gadgets" })
+	var rowID int64
+	for i := range 3 {
+		cycle()
+		if itemInSection(t, db, "Agents", agentPR) != nil {
+			t.Errorf("cycle %d: the row under the old name is still there", i)
+		}
+		item := itemInSection(t, db, "Agents", "acme/gadgets-7")
+		if item == nil {
+			t.Fatalf("cycle %d: no row under the new name", i)
+		}
+		if rowID != 0 && item.ID != rowID {
+			t.Errorf("cycle %d: the row was dropped and added again", i)
+		}
+		rowID = item.ID
+	}
+	if _, err := RemovePRFromSection("Agents", forge.PRRef{Owner: "acme", Repo: "gadgets", Number: 7}); err != nil {
+		t.Error(err)
 	}
 }
 

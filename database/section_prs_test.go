@@ -2,6 +2,7 @@ package database
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -77,4 +78,37 @@ func TestSectionPRRequestOfAServerThatWentAwayIsClaimedAgain(t *testing.T) {
 	if req := claimSectionPR(t, db); req == nil || req.ID != id {
 		t.Errorf("claim = %+v, want the abandoned request", req)
 	}
+}
+
+func TestRenameSectionPR(t *testing.T) {
+	db := sectionPRTestDB(t)
+	old := SectionPR{Section: "Agents", Owner: "acme", Repo: "widgets", Number: 7}
+	renamed := SectionPR{Section: "Agents", Owner: "acme", Repo: "gadgets", Number: 7}
+	want := func(prs ...SectionPR) {
+		t.Helper()
+		got, err := db.GetSectionPRs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, prs) {
+			t.Errorf("records = %+v, want %+v", got, prs)
+		}
+	}
+
+	// One that was removed stays removed.
+	if found, err := db.RenameSectionPR(old, "acme", "gadgets"); err != nil || found {
+		t.Errorf("renaming without a record = %v, %v", found, err)
+	}
+	want()
+
+	// Added under both names, it is on record once.
+	for _, pr := range []SectionPR{old, renamed} {
+		if err := db.AddSectionPR(pr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found, err := db.RenameSectionPR(old, "acme", "gadgets"); err != nil || !found {
+		t.Errorf("renaming = %v, %v", found, err)
+	}
+	want(renamed)
 }

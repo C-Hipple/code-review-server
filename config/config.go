@@ -1,11 +1,13 @@
 package config
 
 import (
+	"cmp"
 	"crs/database"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -810,6 +812,44 @@ type WebhookSettings struct {
 	PubSub PubSubSettings `toml:"PubSub,omitempty"`
 }
 
+// MCPSettings is the [MCP] table: whether the server offers its MCP (Model
+// Context Protocol) tools to the coding agents on this machine — the review
+// list, a PR's plugins and AI features, the comments written locally on it —
+// and where. Off unless Enabled, over HTTP and as `crs -mcp` alike.
+type MCPSettings struct {
+	Enabled bool `toml:"Enabled,omitempty"`
+	// Address is the host:port a running server listens on; empty means
+	// DefaultMCPAddress. Whoever reaches it can read the reviews, write local
+	// comments and run plugins without signing in, so only a loopback address
+	// is listened on.
+	Address string `toml:"Address,omitempty"`
+}
+
+const (
+	// DefaultMCPAddress is where MCP is served when [MCP] doesn't set Address.
+	DefaultMCPAddress = "127.0.0.1:8791"
+	// MCPPath is the URL path it is served at.
+	MCPPath = "/mcp"
+)
+
+// ListenAddress is where a running server listens for MCP clients.
+func (s MCPSettings) ListenAddress() string {
+	return cmp.Or(strings.TrimSpace(s.Address), DefaultMCPAddress)
+}
+
+// CheckMCPAddress says what is wrong with an address to serve MCP on, if
+// anything: it has to be host:port, on this machine only.
+func CheckMCPAddress(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%q is not host:port (e.g. %q)", addr, DefaultMCPAddress)
+	}
+	if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("%q is not a loopback address: anyone who reaches it can read your reviews and run plugins, so it is only served on this machine (e.g. %q)", addr, DefaultMCPAddress)
+	}
+	return nil
+}
+
 // PubSubSettings is the [Webhooks.PubSub] table: for an organization that
 // receives GitHub's webhooks with a service of its own and publishes each
 // delivery to a Google Cloud Pub/Sub topic, the subscription the server pulls
@@ -999,6 +1039,9 @@ type Config struct {
 	// agent is run; empty, the chat talks to the built-in agent when its API
 	// key is set, else to a fallback that is installed (Claude Code first).
 	Chat ChatSettings
+	// MCP offers the server's tools to other agents on this machine; empty,
+	// it doesn't.
+	MCP MCPSettings
 	// DefaultForge is the ID of the forge workflows that name none talk to,
 	// and Forges configures each forge by ID (see forges.go). Both empty, every
 	// workflow talks to GitHub, as before forges could be named.
@@ -1105,6 +1148,7 @@ func parseConfig(data []byte) (*Config, error) {
 		GitHubAPI            GitHubAPISettings
 		Webhooks             WebhookSettings
 		Chat                 ChatSettings
+		MCP                  MCPSettings
 		DefaultForge         string
 		Forges               map[string]ForgeSettings
 		// The legacy keys; see legacyLLMKeys.
@@ -1188,6 +1232,7 @@ func parseConfig(data []byte) (*Config, error) {
 		GitHubAPI:            intermediate_config.GitHubAPI,
 		Webhooks:             intermediate_config.Webhooks,
 		Chat:                 intermediate_config.Chat,
+		MCP:                  intermediate_config.MCP,
 		DefaultForge:         intermediate_config.DefaultForge,
 		Forges:               intermediate_config.Forges,
 		legacy: legacyLLMKeys{
@@ -1240,6 +1285,29 @@ func loadConfig() (*Config, error) {
 	}
 
 	return parseConfig(the_bytes)
+}
+
+// ReadMCPSettings reads the [MCP] table as the config file has it now. A
+// process the background sync doesn't run in only reloads its config when a
+// client edits it, and one that kept to the settings it started with would go
+// on offering MCP after the file says not to.
+func ReadMCPSettings() (MCPSettings, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return MCPSettings{}, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return MCPSettings{}, nil // the built-in defaults, which leave it off
+	}
+	if err != nil {
+		return MCPSettings{}, fmt.Errorf("failed to read config file at %s: %w", path, err)
+	}
+	var file struct{ MCP MCPSettings }
+	if err := toml.Unmarshal(data, &file); err != nil {
+		return MCPSettings{}, fmt.Errorf("failed to parse config file: %w", err)
+	}
+	return file.MCP, nil
 }
 
 // Reload reloads the configuration from the config file.

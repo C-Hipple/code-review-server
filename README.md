@@ -27,6 +27,7 @@ Full documentation is available at [https://code-review-server.readthedocs.io/en
 - [Filters](https://code-review-server.readthedocs.io/en/latest/filters/)
 - [Plugins](https://code-review-server.readthedocs.io/en/latest/plugins/)
 - [AI Features](https://code-review-server.readthedocs.io/en/latest/ai_features/)
+- [MCP Server](https://code-review-server.readthedocs.io/en/latest/mcp/)
 - [Protocol](https://code-review-server.readthedocs.io/en/latest/protocol/)
 
 ## Quickstart

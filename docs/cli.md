@@ -4,7 +4,7 @@ The `crs` binary can be used directly as a CLI tool to query the database withou
 
 ## Basic Usage
 
-All CLI flags exit immediately after printing results. Configuration is loaded from `~/.config/codereviewserver.toml` and the SQLite database from `~/.crs/codereviewserver.db`.
+All CLI flags but `-mcp` exit immediately after printing results. Configuration is loaded from `~/.config/codereviewserver.toml` and the SQLite database from `~/.crs/codereviewserver.db`.
 
 ```bash
 # List all PRs
@@ -18,6 +18,9 @@ crs -pr owner/repo/123
 
 # Print the comments you wrote on a PR and haven't sent to GitHub
 crs -local-comments -pr owner/repo/123
+
+# Serve MCP on stdin and stdout, for an agent to start
+crs -mcp
 
 # Print the built-in default configuration
 crs -print-default-config
@@ -129,6 +132,10 @@ A PR the dashboard has never loaded is an error, not an empty answer. Only warni
 | `threads[].github_comments[]` | The thread's comments already on GitHub: `id`, `author`, `body`, `created_at`, `url` |
 | `threads[].local_comments[]` | Yours that aren't: `id`, `body`, and `reply_to` for a reply |
 
+### `-mcp`
+
+Serves the [MCP tools](mcp.md) on stdin and stdout until they close, for an MCP client to start. It needs `[MCP] Enabled = true` in the config and `CRS_GITHUB_TOKEN` in its environment, and exits with an error on stderr without either. It takes no other flags. A `crs` that keeps running serves the same tools over HTTP.
+
 ### `-print-default-config`
 
 Prints the configuration the server runs when `~/.config/codereviewserver.toml` does not exist (see [Configuration](configuration.md#running-without-a-config-file)) and exits. Unlike the other flags this one touches neither the config file nor the database, so it works on a machine that has neither — which is the point:
@@ -158,6 +165,8 @@ mkdir -p ~/.gemini/config/skills && ln -s "$PWD/.agents/skills/crs-local-comment
 ```
 
 The agent has to run on the machine the dashboard runs on, with `crs` on its `PATH`. Your comments stay in the dashboard until you submit or delete them.
+
+An agent that speaks MCP can do the same, and more — reply to your comments, run plugins, add comments of its own — through the [MCP server](mcp.md).
 
 ### Shell Scripting
 

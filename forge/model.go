@@ -3,6 +3,7 @@ package forge
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -39,6 +40,28 @@ type PRRef struct {
 
 func (r PRRef) String() string {
 	return fmt.Sprintf("%s/%s#%d", r.Owner, r.Repo, r.Number)
+}
+
+// ParsePRRef reads a PR as people and agents name one: owner/repo/number,
+// owner/repo#number, or its URL, as `gh pr create` prints it.
+func ParsePRRef(s string) (PRRef, error) {
+	path := strings.TrimSpace(s)
+	if u, err := url.Parse(path); err == nil && u.Host != "" {
+		path = strings.Replace(strings.TrimPrefix(u.Path, "/"), "/pull/", "/", 1)
+		// The tab a browser was on: .../pull/123/files.
+		if parts := strings.Split(path, "/"); len(parts) > 3 {
+			path = strings.Join(parts[:3], "/")
+		}
+	}
+	parts := strings.Split(strings.Replace(path, "#", "/", 1), "/")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
+		return PRRef{}, fmt.Errorf("invalid PR format %q, expected owner/repo/number", s)
+	}
+	number, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return PRRef{}, fmt.Errorf("invalid PR number %q: %w", parts[2], err)
+	}
+	return PRRef{Owner: parts[0], Repo: parts[1], Number: number}, nil
 }
 
 // ReviewThread is the resolution state of one review-comment thread, keyed back

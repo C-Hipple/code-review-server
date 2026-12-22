@@ -1155,8 +1155,9 @@ const handlers: Record<string, (args: any) => unknown> = {
     },
 
     'RPCHandler.RemovePRComments': args => {
-        locals(findPR(args)).splice(0);
-        return { okay: true };
+        const pr = findPR(args);
+        locals(pr).splice(0);
+        return payload(pr);
     },
 
     'RPCHandler.GetHunkContext': args => {

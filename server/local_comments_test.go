@@ -259,3 +259,32 @@ func TestLocalReviewsTellNothingWrittenFromAnUnknownPR(t *testing.T) {
 		t.Errorf("an unknown PR: err = %v", err)
 	}
 }
+
+func TestRemovePRCommentsDeletesOnlyThatPRsLocalComments(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	first := addLocalComment(t, db, "src/main.ts", 2, "Why?", 0)
+	addLocalComment(t, db, "src/main.ts", 2, "Never mind.", first)
+	addLocalComment(t, db, "src/greet.ts", 1, "Agreed.", 5002)
+	other := "On another PR"
+	if _, err := db.InsertLocalComment(aiOwner, aiRepo, aiNumber+1, "a.go", 1, &other, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var reply RemovePRCommentsReply
+	if err := (&RPCHandler{}).RemovePRComments(&RemovePRCommentsArgs{Owner: aiOwner, Repo: aiRepo, Number: aiNumber}, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Comments) == 0 {
+		t.Error("the reply lost the PR's GitHub comments")
+	}
+	for _, c := range reply.Comments {
+		if c.Author == "local" {
+			t.Errorf("the reply still has local comment %+v", c)
+		}
+	}
+	left, err := db.GetAllLocalComments()
+	if err != nil || len(left) != 1 || left[0].Number != aiNumber+1 {
+		t.Errorf("left = %+v, %v; want only the other PR's comment", left, err)
+	}
+}

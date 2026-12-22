@@ -33,6 +33,7 @@
                 crs-next-pr crs-prev-pr crs-start-review-at-point
                 crs-toggle-section crs-toggle-comments crs-visit-file
                 crs-add-or-edit-comment crs-add-comment crs-delete-local-comment
+                crs-delete-all-local-comments
                 crs-resolve-thread
                 crs-submit-comment crs-abort-comment
                 crs-submit-review crs-approve-review crs-comment-review
@@ -2543,6 +2544,34 @@ Not a reply to a comment drawn above the block, nor an edit of a local one."
                    (setq shown (apply #'format-message format-string args)))))
         (crs-delete-local-comment))
       (should (equal shown "Not on a local comment")))))
+
+(ert-deftest crs-test-delete-all-local-comments ()
+  "Every local comment goes in one request, once confirmed, and the reply is drawn."
+  (crs-test--with-annotated-review
+    (let ((answer nil) (sent nil) (callback nil))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) answer))
+                ((symbol-function 'crs--send-request)
+                 (lambda (method params &optional cb)
+                   (push (list method params) sent)
+                   (setq callback cb))))
+        (crs-delete-all-local-comments)
+        (should-not sent)
+        (setq answer t)
+        (crs-delete-all-local-comments))
+      (should (equal (length sent) 1))
+      (should (equal (nth 0 (car sent)) "RPCHandler.RemovePRComments"))
+      (let ((args (aref (nth 1 (car sent)) 0))
+            (info (crs--get-current-review-info)))
+        (should (equal (list (cdr (assq 'Owner args)) (cdr (assq 'Repo args))
+                             (cdr (assq 'Number args)))
+                       info)))
+      (let ((drawn nil))
+        (cl-letf (((symbol-function 'crs--render-and-update)
+                   (lambda (buf result &rest _) (setq drawn (list buf result)))))
+          (funcall callback '((error . "nope")))
+          (should-not drawn)
+          (funcall callback '((comments . []))))
+        (should (equal drawn (list buffer '((comments . [])))))))))
 
 (ert-deftest crs-test-add-annotation-as-comment-from-a-block-below-a-comment ()
   "`a' in an expanded block adds its annotation on its own line, replying to nothing."

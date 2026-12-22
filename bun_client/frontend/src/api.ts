@@ -35,6 +35,7 @@ const SPECIALIZED_ENDPOINTS: Record<string, string> = {
     'RPCHandler.AddComment': '/api/add-comment',
     'RPCHandler.EditComment': '/api/edit-comment',
     'RPCHandler.DeleteComment': '/api/delete-comment',
+    'RPCHandler.RemovePRComments': '/api/remove-pr-comments',
     'RPCHandler.ResolveThread': '/api/resolve-thread',
     'RPCHandler.SyncPR': '/api/sync-pr',
     'RPCHandler.SubmitReview': '/api/submit-review',

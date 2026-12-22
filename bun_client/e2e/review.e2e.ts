@@ -414,6 +414,38 @@ test.describe('review view', () => {
         });
     });
 
+    test('deletes every local comment from the top of the tray', async ({ page, backend }) => {
+        await openReview(page);
+        await page.getByRole('button', { name: /Comments \(1 open\)/ }).click();
+        const deleteAll = tray(page).getByRole('button', { name: /^Delete local/ });
+        // Nothing of yours yet, so nothing to delete.
+        await expect(deleteAll).toHaveCount(0);
+
+        const thread = trayThread(page, 'Should punctuation have a default?');
+        await thread.getByRole('button', { name: 'Reply…' }).click();
+        await thread.getByRole('textbox', { name: 'Write a reply' }).fill('Fair enough.');
+        await thread.getByRole('button', { name: 'Reply', exact: true }).click();
+        await page.getByTitle('Add comment to src/main.ts:4').click();
+        await page.getByPlaceholder('Write a comment...').fill('Why here?');
+        await page.getByRole('button', { name: 'Add Comment' }).click();
+        await expect(trayThread(page, 'Why here?')).toBeVisible();
+        await expect(deleteAll).toHaveText('Delete local (2)');
+
+        page.once('dialog', d => d.dismiss());
+        await deleteAll.click();
+        expect(await backend.calls('RemovePRComments')).toHaveLength(0);
+
+        page.once('dialog', d => d.accept());
+        await deleteAll.click();
+        await expect(trayThread(page, 'Why here?')).toHaveCount(0);
+        await expect(thread).toBeVisible();
+        await expect(thread).not.toContainText('Fair enough.');
+        await expect(deleteAll).toHaveCount(0);
+        const calls = await backend.calls('RemovePRComments');
+        expect(calls).toHaveLength(1);
+        expect(calls[0].params).toMatchObject({ Owner: 'acme', Repo: 'widgets', Number: 42 });
+    });
+
     test('replies, edits and deletes a comment from the Discussion panel', async ({
         page,
         backend,

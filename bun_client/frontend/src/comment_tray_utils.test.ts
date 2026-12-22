@@ -4,6 +4,7 @@ import {
     authorInitials,
     buildTrayGroups,
     clampTrayWidth,
+    countLocalComments,
     countTrayThreads,
     displayAuthor,
     fileOrderOf,
@@ -189,6 +190,20 @@ describe('filters and counts', () => {
 
     test('counts open, resolved and pending threads', () => {
         expect(countTrayThreads(groups)).toEqual({ all: 3, open: 2, resolved: 1, pending: 1 });
+    });
+
+    test('counts every local comment, replies too', () => {
+        expect(countLocalComments(groups)).toBe(1);
+        const replies = ['9001', '9002'].map(id =>
+            comment({ id, author: 'local', in_reply_to: 1 })
+        );
+        const thread = buildTrayGroups(
+            [comment({ id: '1' }), ...replies],
+            [],
+            rows,
+            fileOrderOf(rows)
+        );
+        expect(countLocalComments(thread)).toBe(2);
     });
 
     test('drops a group the filter empties', () => {

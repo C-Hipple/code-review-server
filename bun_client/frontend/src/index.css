@@ -3015,6 +3015,18 @@ canvas {
     cursor: default;
 }
 
+.ct-filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.ct-delete-local {
+    white-space: nowrap;
+}
+
 .ct-filters {
     display: flex;
     gap: 2px;

@@ -240,6 +240,12 @@ export function countTrayThreads(groups: TrayGroup[]): TrayCounts {
     return counts;
 }
 
+/** How many of your own comments, replies included, aren't on GitHub yet. */
+export function countLocalComments(groups: TrayGroup[]): number {
+    return groups.flatMap(g => g.threads.flatMap(t => t.comments)).filter(c => c.author === 'local')
+        .length;
+}
+
 /** Every thread's root id, in the order the tray lists them. */
 export function trayOrder(groups: TrayGroup[]): string[] {
     return groups.flatMap(g => g.threads.map(t => t.rootId));

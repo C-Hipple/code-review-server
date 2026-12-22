@@ -187,6 +187,7 @@ func (db *DB) initSchema() error {
 		repo TEXT NOT NULL,
 		teams_json TEXT NOT NULL,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		pr_updated_at TEXT NOT NULL DEFAULT '',
 		UNIQUE(pr_number, repo)
 	);
 
@@ -656,6 +657,15 @@ func (db *DB) initSchema() error {
 		_, err = db.conn.Exec("ALTER TABLE APICallStats ADD COLUMN reactions INTEGER NOT NULL DEFAULT 0")
 		if err != nil {
 			slog.Warn("Error adding reactions column to APICallStats", "error", err)
+		}
+	}
+
+	// Migration: Add pr_updated_at to PRTeamReviews (see GetPRTeamReviewsAsOf).
+	err = db.conn.QueryRow("SELECT COUNT(*) FROM pragma_table_info('PRTeamReviews') WHERE name='pr_updated_at'").Scan(&count)
+	if err == nil && count == 0 {
+		_, err = db.conn.Exec("ALTER TABLE PRTeamReviews ADD COLUMN pr_updated_at TEXT NOT NULL DEFAULT ''")
+		if err != nil {
+			slog.Warn("Error adding pr_updated_at column to PRTeamReviews", "error", err)
 		}
 	}
 
@@ -2379,14 +2389,34 @@ func (db *DB) GetPRTeamReviews(prNumber int, repo string) (string, error) {
 	return teamsJSON, nil
 }
 
-func (db *DB) UpsertPRTeamReviews(prNumber int, repo, teamsJSON string) error {
+// GetPRTeamReviewsAsOf returns the updated_at the forge gave the PR when the
+// reviews behind its cached required-team statuses were fetched, so a PR that
+// still has it has had no review since. Empty when that isn't known.
+func (db *DB) GetPRTeamReviewsAsOf(prNumber int, repo string) (string, error) {
+	var prUpdatedAt string
+	err := db.conn.QueryRow(
+		"SELECT pr_updated_at FROM PRTeamReviews WHERE pr_number = ? AND repo = ?",
+		prNumber, repo,
+	).Scan(&prUpdatedAt)
+
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return prUpdatedAt, err
+}
+
+// UpsertPRTeamReviews caches a PR's required-team review statuses. prUpdatedAt
+// is what GetPRTeamReviewsAsOf returns for them; empty for statuses worked out
+// from anything but reviews fetched just now.
+func (db *DB) UpsertPRTeamReviews(prNumber int, repo, teamsJSON, prUpdatedAt string) error {
 	_, err := db.conn.Exec(
-		`INSERT INTO PRTeamReviews (pr_number, repo, teams_json, updated_at)
-		 VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+		`INSERT INTO PRTeamReviews (pr_number, repo, teams_json, pr_updated_at, updated_at)
+		 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
 		 ON CONFLICT(pr_number, repo) DO UPDATE SET
 			teams_json = excluded.teams_json,
+			pr_updated_at = excluded.pr_updated_at,
 			updated_at = CURRENT_TIMESTAMP`,
-		prNumber, repo, teamsJSON,
+		prNumber, repo, teamsJSON, prUpdatedAt,
 	)
 	return err
 }

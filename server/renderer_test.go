@@ -1138,7 +1138,7 @@ func TestReviewItemsCarryRequiredTeams(t *testing.T) {
 	// The workflow layer caches under the short repo name (see the cache key
 	// convention), which is what the item's Repo field carries.
 	seed := `[{"name":"Platform","slug":"platform","org":"C-Hipple","status":"changes_requested","mine":true,"personal":false}]`
-	if err := db.UpsertPRTeamReviews(83, "code-review-server", seed); err != nil {
+	if err := db.UpsertPRTeamReviews(83, "code-review-server", seed, ""); err != nil {
 		t.Fatalf("failed to seed team reviews: %v", err)
 	}
 

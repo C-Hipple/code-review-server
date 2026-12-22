@@ -611,6 +611,17 @@ All it needs besides the guide is an LLM: a Gemini API key, or an OpenRouter key
 
     Say what each rule covers. The validation phase rejects a rule applied outside its scope, and it judges scope from the file's path, its headings and the text around the rule: a file named `frontend/react.md`, or a heading like "## Backend (Python)", does that job.
 
+    A rule can also ask for judgement, as long as it says what does and doesn't count. For example, to flag overly defensive code:
+    ```markdown
+    ## Overly defensive code (all languages, not tests)
+
+    - Don't add code for a situation that can't happen, or would happen less than
+      once in the life of the project. Name the exact sequence of events the code
+      defends against and why it doesn't occur, and suggest the simpler version.
+    - This doesn't cover checks on user input, network or disk failures, security
+      checks, or races between requests that production traffic makes likely.
+    ```
+
 3. **Choose the LLM.** The plugin's model is set in its own `[[Plugins]]` entry, like the other bundled plugins' (see [Choosing a Model](#choosing-a-model)). The `[AI]` table doesn't apply: it configures the [AI features](ai_features.md#providers), and its `command` provider, which runs a program such as `claude -p`, is not something a plugin uses.
 
     | Provider | In the entry | Export | Model |
@@ -630,7 +641,7 @@ All it needs besides the guide is an LLM: a Gemini API key, or an OpenRouter key
     Name = "Style Guidelines"
     Command = "style_guidelines"
     IncludeDiff = true
-    IncludeHeaders = true   # the PR's title and description, for the prompt
+    IncludeHeaders = true   # the PR's title and description, and where its checkout is
     # To run it on OpenRouter instead of Gemini:
     # Provider = "openrouter"
     # Model = "anthropic/claude-sonnet-4.5"
@@ -642,6 +653,8 @@ The tool loop is the plugin kit's [agent harness](#agent-harness), compiled into
 
 - `search_style_guide` — a case-insensitive regular expression search over the guide (or one file of it), returning `file:line: text` for each match.
 - `read_style_guide` — a guide file, or a range of its lines, numbered.
+
+With `IncludeHeaders` and a local clone of the repository, it also gets the harness's read-only [file and git tools](#agent-harness) on the PR's checkout. That's what lets a rule depend on code outside the diff, such as whether anything calls a function in the way a new guard defends against. Without a checkout, the model is told to leave out findings it can't settle from the diff.
 
 A guide of up to about 40 KB goes into the prompt whole; a larger one is given as an index of its files and their headings, and the model reads the sections that bear on the diff with the tools. Each phase ends when the model calls its submit tool; the loop checks the answer and hands any problem back as the tool's result, so the model can correct it and submit again.
 

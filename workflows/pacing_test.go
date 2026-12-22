@@ -32,9 +32,11 @@ func warmPacer(charged int, now time.Time) *cyclePacer {
 	return p
 }
 
-// freshCyclePace gives the test the process's pacer as it starts out.
+// freshCyclePace gives the test the process's pacer as it starts out, with
+// nothing other tests sent left to count as the next cycle's.
 func freshCyclePace(t *testing.T) {
 	t.Helper()
+	takeTrafficSinceLastRow()
 	old := cyclePace
 	cyclePace = cyclePacer{}
 	t.Cleanup(func() { cyclePace = old })
@@ -385,6 +387,38 @@ func TestACycleWaitsWhenTheLastOneLeftNoRoom(t *testing.T) {
 	resumeCyclePace(db)
 	if left := cyclePace.carried.Remaining; left == 0 || left > 1500 || len(cyclePace.full.costs) != 1 {
 		t.Errorf("a new process carries on with %+v, costs %+v", cyclePace.carried, cyclePace.full.costs)
+	}
+}
+
+// What another tool on the same token spends of the GraphQL budget while a cycle
+// runs isn't the cycle's cost: one that sends no queries, as webhook cycles
+// don't, must not come to wait for a budget it doesn't use.
+func TestACycleIsNotChargedForGraphQLOthersSpent(t *testing.T) {
+	db := warmTestDB(t)
+	freshCyclePace(t)
+	config.SetC(config.Config{
+		DB: db, GithubUsername: "me", Repos: []string{"acme/widgets"}, SleepDuration: 10 * time.Minute,
+		RawWorkflows: []config.RawWorkflow{{WorkflowType: "SyncReviewRequestsWorkflow", Name: "all", SectionTitle: "Reviews"}},
+	})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	cfg := config.C()
+
+	// The readings outlast the test, so both are above the other tests' own.
+	graphQLLeft, reset := 4900, time.Now().Add(10*time.Minute).Unix()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/acme/widgets/pulls", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("[]")) })
+	mux.HandleFunc("/rate_limit", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"resources": {"graphql": {"limit": 5000, "remaining": %d, "reset": %d}}}`, graphQLLeft, reset)
+	})
+	serveGitHub(t, mux)
+	if err := git_tools.ReadRateLimits(git_tools.GetGithubClient()); err != nil {
+		t.Fatal(err)
+	}
+
+	graphQLLeft = 4800
+	runCycle(NewManagerService(MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, ""), false, cfg.SleepDuration))
+	if costs := cyclePace.full.costs; len(costs) != 1 || costs[0].sent == 0 || costs[0].graphQL != 0 {
+		t.Errorf("a cycle that sent no GraphQL queries is down as costing %+v", costs)
 	}
 }
 

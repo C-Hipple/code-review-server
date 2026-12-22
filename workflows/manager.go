@@ -932,7 +932,8 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	// next, which must not be paced by it, here or in the process after this
 	// one. Nor may what it sent be left for the next cycle's row, which would
 	// make that one look as dear as every cycle of the outage together.
-	if sent := git_tools.GetRequestCounts().Sub(requestsAtStart); sent.MostlyUnanswered() {
+	sent := git_tools.GetRequestCounts().Sub(requestsAtStart)
+	if sent.MostlyUnanswered() {
 		slog.Warn("GitHub answered few of the cycle's requests; leaving it out of the API statistics",
 			"mode", mode, "unanswered", sent.Unanswered, "requests", sent.Core+sent.Search+sent.GraphQL)
 		takeTrafficSinceLastRow()
@@ -979,8 +980,10 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 		graphQL: int(traffic.GraphQL),
 	}
 	// A GraphQL query can cost more than one point, which the budget shows as
-	// long as it didn't reset meanwhile.
-	if graphQL.ResetAt.Equal(graphQLAtStart.ResetAt) {
+	// long as it didn't reset meanwhile. If none were sent while the cycle ran,
+	// whatever the budget went down by was spent by something else using the
+	// token.
+	if sent.GraphQL > 0 && graphQL.ResetAt.Equal(graphQLAtStart.ResetAt) {
 		cost.graphQL = max(cost.graphQL, graphQLAtStart.Remaining-graphQL.Remaining)
 	}
 	cyclePace.finished(mode, cost, hourlyBudgets{core: core, graphQL: graphQL}, cycleStart, time.Now())

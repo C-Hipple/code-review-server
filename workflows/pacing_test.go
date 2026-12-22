@@ -1,0 +1,342 @@
+package workflows
+
+import (
+	"crs/config"
+	"crs/database"
+	"crs/git_tools"
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+)
+
+const (
+	pollingCycle = database.CycleModePolling
+	fullRefresh  = database.CycleModeFullRefresh
+	webhookCycle = database.CycleModeWebhook
+)
+
+// budgetOf is a 5,000-request budget with remaining left, resetting in reset.
+func budgetOf(remaining int, now time.Time, reset time.Duration) git_tools.RateLimitStatus {
+	return git_tools.RateLimitStatus{Remaining: remaining, Limit: 5000, ResetAt: now.Add(reset)}
+}
+
+// warmPacer is a pacer whose process has run full cycles before, the last one
+// at now, each charged charged requests of the 2,000 it sent.
+func warmPacer(charged int, now time.Time) *cyclePacer {
+	p := &cyclePacer{}
+	p.full.costs = []cycleCost{{sent: 2000, charged: 2000}, {sent: 2000, charged: charged, warm: true}}
+	p.full.ranAt = now
+	return p
+}
+
+// freshCyclePace gives the test the process's pacer as it starts out.
+func freshCyclePace(t *testing.T) {
+	t.Helper()
+	old := cyclePace
+	cyclePace = cyclePacer{}
+	t.Cleanup(func() { cyclePace = old })
+}
+
+func TestFullCyclesAreSpreadOverWhatIsLeftOfTheHour(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name      string
+		charged   int
+		remaining int
+		reset     time.Duration
+		want      time.Duration
+	}{
+		// 3,500 above the reserve: 35 more cycles.
+		{"plenty left", 100, 4500, time.Hour, time.Hour / 36},
+		// 3,000 above it: two more, then one at the reset.
+		{"dear cycles", 1300, 4000, time.Hour, 20 * time.Minute},
+		{"room for one more", 1300, 2400, 40 * time.Minute, 20 * time.Minute},
+		{"no room before the reset", 1300, 2200, 30 * time.Minute, 30 * time.Minute},
+		{"into the reserve", 100, 900, 25 * time.Minute, 25 * time.Minute},
+		{"used up", 100, 0, 50 * time.Minute, 50 * time.Minute},
+		{"already reset", 1300, 5000, -time.Minute, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := warmPacer(tt.charged, now)
+			left := hourlyBudgets{core: budgetOf(tt.remaining, now, tt.reset), graphQL: budgetOf(5000, now, tt.reset)}
+			p.finished(pollingCycle, cycleCost{sent: 2000, charged: tt.charged}, left, now, now)
+			got := p.fullNotBefore.Sub(now.Round(0))
+			if diff := got - tt.want; diff < -time.Second || diff > resetGrace {
+				t.Errorf("next cycle due in %v, want %v", got, tt.want)
+			}
+			// Nothing else having spent any, it can run then.
+			if left.core.ResetAt.Before(now.Add(got)) {
+				left.core = budgetOf(5000, now, tt.reset+time.Hour)
+			}
+			if hold := p.hold(pollingCycle, left, now.Add(got)); hold > 0 {
+				t.Errorf("held %v more once it was due", hold)
+			}
+		})
+	}
+}
+
+func TestSpendingSinceTheLastCycleHoldsTheNext(t *testing.T) {
+	now := time.Now()
+	p := warmPacer(500, now)
+	p.fullNotBefore = now.Add(-time.Second) // it was fine when the last one ended
+
+	left := hourlyBudgets{core: budgetOf(1600, now, 20*time.Minute), graphQL: budgetOf(5000, now, time.Hour)}
+	if hold := p.hold(pollingCycle, left, now); hold != 0 {
+		t.Errorf("held %v with room for a cycle", hold)
+	}
+	left.core.Remaining = 1400 // the reserve would be spent from
+	if hold := p.hold(pollingCycle, left, now); hold != 20*time.Minute+resetGrace {
+		t.Errorf("held %v, want until the reset", hold)
+	}
+	// A webhook cycle costs next to nothing, so that still leaves room for it.
+	p.webhook.costs = []cycleCost{{sent: 8, charged: 3}}
+	if hold := p.hold(webhookCycle, left, now); hold != 0 {
+		t.Errorf("held a webhook cycle %v with room for it", hold)
+	}
+	left.core.Remaining = 950
+	if hold := p.hold(webhookCycle, left, now); hold != 20*time.Minute+resetGrace {
+		t.Errorf("held a webhook cycle %v with only the reserve left, want until the reset", hold)
+	}
+}
+
+func TestCyclesArePacedByGraphQLToo(t *testing.T) {
+	now := time.Now()
+	left := hourlyBudgets{core: budgetOf(4900, now, time.Hour), graphQL: budgetOf(1500, now, 30*time.Minute)}
+
+	p := warmPacer(100, now)
+	p.finished(pollingCycle, cycleCost{sent: 2000, charged: 100, graphQL: 600}, left, now, now)
+	if got := p.fullNotBefore.Sub(now); got < 29*time.Minute {
+		t.Errorf("next cycle due in %v, before GraphQL's budget has room for it", got)
+	}
+	if hold := p.hold(pollingCycle, left, now); hold < 29*time.Minute {
+		t.Errorf("held %v, want until GraphQL's budget resets", hold)
+	}
+
+	// Cycles that don't use it don't wait for it.
+	left.graphQL.Remaining = 0
+	p = warmPacer(100, now)
+	p.finished(pollingCycle, cycleCost{sent: 2000, charged: 100}, left, now, now)
+	if hold := p.hold(pollingCycle, left, now.Add(5*time.Minute)); hold > 0 {
+		t.Errorf("held %v for a budget cycles don't spend", hold)
+	}
+}
+
+// The first cycle of a process finds nothing cached and pays for everything;
+// judging the ones after it by that would hold them back for no reason.
+func TestExpectedCost(t *testing.T) {
+	now := time.Now()
+	stats := func(mode string, requests, notModified int64) database.APICallStatsRow {
+		return database.APICallStatsRow{Mode: mode, Requests: requests, NotModified: notModified, GraphQLRequests: 4}
+	}
+	p := &cyclePacer{}
+	if core, graphQL := p.full.expected(now); core != 1 || graphQL != 0 {
+		t.Errorf("expected %d, %d with nothing to go by", core, graphQL)
+	}
+	p.resume([]database.APICallStatsRow{
+		stats("", -1, -1), // from before traffic was recorded
+		stats(pollingCycle, 9000, 8000),
+		stats(fullRefresh, 2100, 1800),
+		stats(webhookCycle, 10, 9),
+		stats(pollingCycle, 2000, 1750),
+		stats(pollingCycle, 2200, 100), // the last process's first
+		stats(pollingCycle, 2050, 1850),
+	}, now)
+
+	check := func(when string, wantCore int) {
+		t.Helper()
+		if core, graphQL := p.full.expected(now); core != wantCore || graphQL != 4 {
+			t.Errorf("%s: expected %d, %d; want %d, 4", when, core, graphQL, wantCore)
+		}
+	}
+	check("before the first cycle", 2200)
+	left := hourlyBudgets{core: budgetOf(5000, now, time.Hour), graphQL: budgetOf(5000, now, time.Hour)}
+	p.finished(pollingCycle, cycleCost{sent: 2150, charged: 2100}, left, now, now)
+	check("after the first cycle", 300)
+	p.finished(pollingCycle, cycleCost{sent: 2150, charged: 700}, left, now, now)
+	check("after a dearer one", 700)
+	if core, _ := p.webhook.expected(now); core != 10 {
+		t.Errorf("a webhook cycle is expected to cost %d, want 10", core)
+	}
+
+	now = now.Add(repliesCachedFor)
+	check("once the cached replies are old", 2150)
+}
+
+// Until this process has run a cycle, the last one's reading of the budget
+// counts: /rate_limit can say there is plenty left when there isn't.
+func TestANewProcessCarriesOnWithTheBudgetTheLastOneSaw(t *testing.T) {
+	now := time.Now()
+	row := func(remaining int, reset time.Duration) database.APICallStatsRow {
+		return database.APICallStatsRow{
+			Mode: pollingCycle, Requests: 1000, NotModified: 900,
+			RateLimitRemaining: remaining, RateLimitLimit: 5000, RateLimitResetAt: now.Add(reset).Format(time.RFC3339),
+		}
+	}
+	p := &cyclePacer{}
+	p.resume([]database.APICallStatsRow{row(10, -5*time.Minute), row(800, 20*time.Minute), row(700, 20*time.Minute)}, now)
+	left := p.left(now)
+	if left.core.Remaining != 700 {
+		t.Fatalf("%d left, want the 700 the last cycle saw", left.core.Remaining)
+	}
+	if hold := p.hold(pollingCycle, left, now); hold < 19*time.Minute || hold > 21*time.Minute {
+		t.Errorf("held %v, want until the reset", hold)
+	}
+	if left := p.left(now.Add(21 * time.Minute)); left.core.Remaining == 700 {
+		t.Error("still going by it once the budget reset")
+	}
+	p.finished(pollingCycle, cycleCost{sent: 1000, charged: 1000}, left, now, now)
+	if left := p.left(now); left.core.Remaining == 700 {
+		t.Error("still going by it after a cycle of its own")
+	}
+}
+
+// A day of cycles with a token something else uses as well. Whatever a cycle
+// costs, the budget lasts the hour; cheap cycles still run every SleepDuration,
+// and dear ones as often as the budget allows.
+func TestADayOfCyclesStaysWithinTheRateLimit(t *testing.T) {
+	const (
+		limit = 5000
+		sleep = 10 * time.Minute
+		took  = 30 * time.Second
+	)
+	for _, tt := range []struct {
+		charged, others int // a cycle's requests, and everything else's an hour
+		minCycles       int // in the day, at least
+	}{
+		{charged: 60, others: 0, minCycles: 135},
+		{charged: 400, others: 300, minCycles: 135},
+		{charged: 900, others: 300, minCycles: 72},
+		{charged: 1600, others: 600, minCycles: 40},
+		{charged: 3500, others: 300, minCycles: 23},
+		{charged: 4400, others: 100, minCycles: 23}, // more than the reserve allows
+	} {
+		t.Run(fmt.Sprintf("%d a cycle, %d an hour besides", tt.charged, tt.others), func(t *testing.T) {
+			start := time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+			now, windowEnds := start, start.Add(time.Hour)
+			used, lowest, cycles := 0, limit, 0
+			othersSince := start
+			// advance moves the clock, the other traffic spending as it goes.
+			advance := func(d time.Duration) {
+				for end := now.Add(d); now.Before(end); {
+					now = now.Add(min(time.Second, end.Sub(now)))
+					if !now.Before(windowEnds) {
+						used, windowEnds = 0, now.Add(time.Hour)
+					}
+					if tt.others > 0 && now.Sub(othersSince) >= time.Hour/time.Duration(tt.others) {
+						used, othersSince = used+1, now
+					}
+					lowest = min(lowest, limit-used)
+				}
+			}
+			left := func() hourlyBudgets {
+				core := git_tools.RateLimitStatus{Remaining: limit - used, Limit: limit, ResetAt: windowEnds}
+				return hourlyBudgets{core: core, graphQL: git_tools.RateLimitStatus{Remaining: limit, Limit: limit}}
+			}
+			p := &cyclePacer{}
+			for now.Before(start.Add(24 * time.Hour)) {
+				if hold := p.hold(pollingCycle, left(), now); hold > 0 {
+					advance(min(hold, sleep))
+					continue
+				}
+				began, cost := now, tt.charged
+				if cycles == 0 {
+					cost = min(2*tt.charged, 4400) // nothing cached yet
+				}
+				advance(took)
+				used += cost
+				lowest = min(lowest, limit-used)
+				cycles++
+				p.finished(pollingCycle, cycleCost{sent: 4400, charged: cost}, left(), began, now)
+				advance(sleep)
+			}
+			t.Logf("%d cycles, never under %d requests left", cycles, lowest)
+			if lowest < 100 { // where requests start to be throttled
+				t.Errorf("down to %d requests left", lowest)
+			}
+			if cycles < tt.minCycles {
+				t.Errorf("only %d cycles in the day, want at least %d", cycles, tt.minCycles)
+			}
+		})
+	}
+}
+
+// With webhooks on, a full refresh the rate limit has no room for leaves a
+// webhook cycle to run, rather than nothing.
+func TestAPeriodicFullRefreshWaitsForTheRateLimit(t *testing.T) {
+	newWebhookTestEnv(t)
+	cfg := config.C()
+	now := time.Now()
+	fakeListening(t, now.Add(-24*time.Hour))
+	lastFullRefresh.mu.Lock()
+	lastFullRefresh.at = now.Add(-config.DefaultWebhookFullRefresh)
+	lastFullRefresh.mu.Unlock()
+
+	cyclePace.fullNotBefore = now.Add(20 * time.Minute)
+	if mode := beginWebhookCycle(cfg, now); mode != webhookCycle {
+		t.Errorf("mode = %q with the refresh held, want webhook", mode)
+	}
+	if !webhookHandles(whKey(1)) {
+		t.Error("webhooks not trusted for the cycle that ran instead")
+	}
+	if mode := beginWebhookCycle(cfg, now.Add(20*time.Minute)); mode != fullRefresh {
+		t.Errorf("mode = %q once there is room for it, want a full refresh", mode)
+	}
+
+	// The one that catches up on what webhooks missed can't be skipped: until
+	// it has run they aren't trusted. The cycle waits instead.
+	fakeListening(t, now)
+	if mode, _, _ := cycleDue(cfg, now); mode != fullRefresh {
+		t.Errorf("mode = %q right after the listener came up, want a full refresh", mode)
+	}
+}
+
+// From a cycle against GitHub's API to the next being held.
+func TestACycleWaitsWhenTheLastOneLeftNoRoom(t *testing.T) {
+	db := warmTestDB(t)
+	freshCyclePace(t)
+	config.SetC(config.Config{
+		DB: db, GithubUsername: "me", Repos: []string{"acme/widgets"}, SleepDuration: 10 * time.Minute,
+		RawWorkflows: []config.RawWorkflow{{WorkflowType: "SyncReviewRequestsWorkflow", Name: "all", SectionTitle: "Reviews"}},
+	})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	cfg := config.C()
+
+	// As a busy repository's cycles would have cost. The budget's readings
+	// outlast the test, so what is left is enough for the other tests' cycles.
+	cyclePace.full.add(cycleCost{sent: 1000, charged: 1000})
+	reset := time.Now().Add(9 * time.Minute)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/acme/widgets/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", "1500")
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+		w.Write([]byte("[]"))
+	})
+	mux.HandleFunc("/rate_limit", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"resources": {"core": {"limit": 5000, "remaining": 4100, "reset": %d}}}`, reset.Add(30*time.Minute).Unix())
+	})
+	requested := serveGitHub(t, mux)
+
+	runCycle(NewManagerService(MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, ""), false, cfg.SleepDuration))
+	if n := len(cyclePace.full.costs); n != 2 || cyclePace.full.costs[1].charged == 0 {
+		t.Fatalf("the cycle's cost wasn't taken in: %+v", cyclePace.full.costs)
+	}
+	requested()
+
+	if hold := holdCycle(cfg); hold < 8*time.Minute {
+		t.Errorf("held %v, want until the reset", hold)
+	}
+	if got := requested(); !slices.Equal(got, []string{"/rate_limit"}) {
+		t.Errorf("deciding to hold asked GitHub for %v", got)
+	}
+
+	// The next process reads what it cost and left from the cycle's row.
+	cyclePace = cyclePacer{}
+	resumeCyclePace(db)
+	if left := cyclePace.carried.Remaining; left == 0 || left > 1500 || len(cyclePace.full.costs) != 1 {
+		t.Errorf("a new process carries on with %+v, costs %+v", cyclePace.carried, cyclePace.full.costs)
+	}
+}

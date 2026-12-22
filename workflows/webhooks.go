@@ -33,7 +33,8 @@ import (
 // PR anywhere else is polled as before. Every cycle is a polling cycle until
 // the listener is up, again for the first cycle after it comes up (anything
 // that changed while nothing was listening is missed for good), and once per
-// FullRefreshInterval after that, in case a delivery never arrived.
+// FullRefreshInterval after that, in case a delivery never arrived — less often
+// when the rate limit has no room for it (pacing.go).
 
 // webhookWorkflowName is who the action log says wrote a cache when a webhook
 // delivery did.
@@ -362,31 +363,55 @@ var lastFullRefresh struct {
 	at time.Time
 }
 
-// beginWebhookCycle decides what kind of cycle is starting now and returns it
-// as a database.CycleMode*. It leaves covered PRs to webhooks unless nothing is
-// listening (polling), or nothing has caught up since the listener came up or
-// the periodic full refresh is due (a full refresh) — both of which fetch
-// every PR.
-func beginWebhookCycle(cfg config.Config, now time.Time) string {
-	activeCoverage.Store(nil)
+// cycleDue is the kind of cycle one starting now would be, as a
+// database.CycleMode*, with what decides it: when deliveries started being
+// received, and when every PR was last refreshed. Covered PRs are left to
+// webhooks unless nothing is listening (polling), or nothing has caught up
+// since the listener came up or the periodic full refresh is due (a full
+// refresh) — both of which fetch every PR. A periodic one the rate limit has no
+// room for yet (pacing.go) isn't due.
+func cycleDue(cfg config.Config, now time.Time) (mode string, since, last time.Time) {
 	since, listening := webhooksListeningSince()
 	if !listening || !cfg.WebhooksConfigured() {
-		return database.CycleModePolling
+		return database.CycleModePolling, since, last
 	}
 	lastFullRefresh.mu.Lock()
-	last := lastFullRefresh.at
+	last = lastFullRefresh.at
 	lastFullRefresh.mu.Unlock()
+	if last.Before(since) || fullRefreshDue(cfg, last, now) &&
+		cyclePace.hold(database.CycleModeFullRefresh, cyclePace.left(now), now) <= 0 {
+		return database.CycleModeFullRefresh, since, last
+	}
+	return database.CycleModeWebhook, since, last
+}
+
+// fullRefreshDue reports whether FullRefreshInterval has passed since every PR
+// was last refreshed.
+func fullRefreshDue(cfg config.Config, last, now time.Time) bool {
+	return now.Sub(last) >= cfg.WebhookFullRefreshInterval()
+}
+
+// beginWebhookCycle opens a cycle of the kind cycleDue says is due and returns
+// which that is, leaving covered PRs to webhooks for a webhook cycle.
+func beginWebhookCycle(cfg config.Config, now time.Time) string {
+	activeCoverage.Store(nil)
+	mode, since, last := cycleDue(cfg, now)
 	switch {
-	case last.Before(since):
+	case mode == database.CycleModePolling:
+		return mode
+	case mode == database.CycleModeFullRefresh && last.Before(since):
 		slog.Info("Refreshing every PR to catch up on anything that changed before webhooks were being received")
-		return database.CycleModeFullRefresh
-	case now.Sub(last) >= cfg.WebhookFullRefreshInterval():
+		return mode
+	case mode == database.CycleModeFullRefresh:
 		slog.Info("Refreshing every PR, as webhooks' periodic full refresh", "last", last.Format(time.RFC3339))
-		return database.CycleModeFullRefresh
+		return mode
 	}
 	repos := cfg.WebhookRepos()
 	if !trustWebhooks(newWebhookCoverage(repos), since) {
 		return database.CycleModePolling
+	}
+	if fullRefreshDue(cfg, last, now) {
+		slog.Info("Putting off webhooks' periodic full refresh to stay within GitHub's rate limit", "last", last.Format(time.RFC3339))
 	}
 	slog.Info("Webhook cycle: PRs in covered repositories are listed but not re-fetched", "repos", repos)
 	return database.CycleModeWebhook

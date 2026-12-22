@@ -805,7 +805,8 @@ type WebhookSettings struct {
 	Repos []string `toml:"Repos,omitempty"`
 	// FullRefreshInterval is how many minutes may pass between cycles that
 	// refresh every PR as if webhooks were off, to catch up on deliveries that
-	// never arrived. Zero means DefaultWebhookFullRefresh.
+	// never arrived; more may when the rate limit has no room for one. Zero
+	// means DefaultWebhookFullRefresh.
 	FullRefreshInterval int `toml:"FullRefreshInterval,omitempty"`
 	// PubSub, the [Webhooks.PubSub] table, takes deliveries from a Pub/Sub
 	// subscription in place of listening for them.
@@ -1014,7 +1015,7 @@ func (c Config) WebhookRepos() []string {
 type Config struct {
 	Repos                []string // List of repositories in "owner/repo" format. Workflows can override this.
 	RawWorkflows         []RawWorkflow
-	SleepDuration        time.Duration
+	SleepDuration        time.Duration // the least time between workflow cycles
 	JiraDomain           string
 	GithubUsername       string
 	RepoLocation         string

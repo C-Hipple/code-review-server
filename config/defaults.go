@@ -18,7 +18,8 @@ const DefaultConfigTOML = `# code-review-server configuration.
 # (docs/configuration.md) for everything you can add: Repos, more workflows,
 # filters, plugins, and section ordering.
 
-# Minutes between background syncs.
+# Least minutes between background syncs; GitHub's rate limit can space them
+# further apart.
 SleepDuration = 10
 
 # Lower numbers sort first in the client.

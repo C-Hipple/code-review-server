@@ -43,7 +43,7 @@ The basic format is root level config for general fields:
 
 ```toml
 Repos: list[str] # List of "owner/repo" strings.
-SleepDuration: int (in minutes, optional, default=1 minute)
+SleepDuration: int (in minutes, optional, default=10)
 GithubUsername: str [optional]
 RepoLocation: str [optional, default="~/"]
 DesktopNotifications: bool [optional, default=false]
@@ -52,6 +52,7 @@ SectionSorting: map[string]string [optional]
 DefaultForge: str [optional, default="github"]
 ```
 
+- **SleepDuration**: The least time between background syncs, in minutes. They run further apart when GitHub's rate limit has no room for them that often: see [Staying Within the Rate Limit](#staying-within-the-rate-limit).
 - **SectionPriority**: Allows you to define the order of sections in your client. Lower numbers come first. This map keys the section title to an integer.
 - **SectionSorting**: Controls how PRs are sorted within a section. Maps the section title to a sorting method. Supported values are `"newest_first"` and `"oldest_first"`, which sort by PR creation time. If not set for a section, items will roughly appear in the order they were added to the section.
 - **Repos**: A list of repositories in the format "owner/repo". Workflows can also define their own `Repos` list which overrides this global list.
@@ -69,7 +70,7 @@ Things worth knowing before editing the config from a client:
 - **Updates are partial.** A client sends only the settings it means to change; everything else in the file — including keys the server doesn't know about — is left as it is. Sending `Workflows`, `Plugins` or `AIFeatures` replaces that whole list, which is how entries are added, removed, or reordered; sending `AI` replaces the `[AI]` table.
 - **Nothing is written unless it validates.** The server checks the configuration the update would produce and refuses to write one it can't run, reporting each problem against the field that caused it. The rules are listed below.
 - **The previous file is kept as `codereviewserver.toml.bak`.** Comments and the original key ordering are **not** preserved when the server rewrites the file, so keep your own copy if a hand-written config has comments you care about.
-- **Changes apply on the next sync.** The background workflow manager reloads the config at the start of each cycle (`SleepDuration` minutes apart), so a saved workflow starts collecting PRs on the following sync rather than instantly. Plugins and AI features read the running config each time they run, so a change to them applies from their next run.
+- **Changes apply on the next sync.** The background workflow manager reloads the config every `SleepDuration` minutes, before each cycle, so a saved workflow starts collecting PRs on the following sync rather than instantly — later still while the [rate limit](#staying-within-the-rate-limit) holds that one up. Plugins and AI features read the running config each time they run, so a change to them applies from their next run.
 - **Removed workflows leave their PRs behind until the next sync.** At the end of each cycle the server releases every claim held by a workflow the config no longer defines, then deletes the items nobody claims any more and any section left empty that no workflow writes into. Re-pointing a workflow's `SectionTitle` clears out the old section the same way. A workflow that is still in the file but fails to validate keeps its items — only a workflow actually removed from `Workflows` loses them.
 
 ### Validation Rules
@@ -534,6 +535,20 @@ The REST replies are kept in memory (up to 64 MB, compressed), so the cache star
 Without [webhooks](webhooks.md), a cycle asks again for the reviews and CI of every open PR in the repositories your workflows list, whether or not a section shows it. Drafts are the exception: one that no section shows and that isn't pinned is only asked about once it changes — a push, a review, a comment, a label. CI finishing isn't such a change, so when you open one of those from a link, **Sync** brings its checks up to date.
 
 When the REST budget is down to its last few requests, the server holds its reads until it resets, so a cycle, or a sync you ask for, can take that much longer. Submitting a review, replying and merging don't wait: they are sent, and fail at once if GitHub refuses them. What is left is judged by GitHub's own replies. Its `/rate_limit` endpoint, which `gh api rate_limit` prints, can show thousands of requests left while those for a PR's reviews and CI are being refused, since GitHub can count them apart from what it reports there.
+
+### Staying Within the Rate Limit
+
+A cycle that fetches every PR can cost hundreds of requests, so the server spaces them by what is left of the hour's budget rather than running them `SleepDuration` apart until it is gone:
+
+- **After each one**, it works out how many more the budget has room for before it resets, going by what the dearest of the last three was charged, and spreads them evenly over the time left. When that is more often than every `SleepDuration` minutes, `SleepDuration` stands: cheap cycles, or a full budget, change nothing.
+- **Before each one**, it reads the budget again, since other things spend it too. A cycle there is no longer room for waits until the budget resets, which is never more than an hour.
+- **A fifth of the budget is left alone** (1,000 of 5,000 requests), for opening and syncing PRs, submitting reviews, webhook deliveries, anything else using the token, and a cycle that costs more than expected.
+
+With [webhooks](webhooks.md) on, only the cycles that refresh every PR are spaced out; the ones that leave PRs to webhooks cost next to nothing and go on every `SleepDuration` minutes, short of the last fifth. The GraphQL budget is treated the same way when cycles use it. Running a section by hand, **Sync** on a PR and `--oneoff` don't wait.
+
+What a cycle costs is read from the ones before it, those of earlier runs of the server included. A cycle dearer than any recent one — the first after adding a workflow for a busy repository, say — can still run the budget down, and then waits for the reset like any other read.
+
+A cycle that waits logs `Holding the next cycle to stay within GitHub's rate limit`, with when it will run, what it is expected to cost and what is left. If cycles are held often, [webhooks](webhooks.md) save the most.
 
 ## GitHub Webhooks
 

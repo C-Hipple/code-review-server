@@ -1494,7 +1494,7 @@ Field names match the TOML keys. See [Configuration](configuration.md) for what 
 | Field                         | Type              | Description                                                     |
 |-------------------------------|-------------------|------------------------------------------------------------------|
 | `Repos`                       | []string          | Repositories in `owner/repo` form                               |
-| `SleepDuration`               | int               | Minutes between workflow syncs                                   |
+| `SleepDuration`               | int               | Least minutes between workflow syncs                             |
 | `JiraDomain`                  | string            | Jira domain used by `ProjectListWorkflow`                        |
 | `GithubUsername`              | string            | Login used by the "me" filters                                   |
 | `RepoLocation`                | string            | Directory holding local clones                                   |
@@ -1585,7 +1585,7 @@ The background workflow manager re-derives its workflows from the config at the 
 | Field                         | Type              | Required | Description                                      |
 |-------------------------------|-------------------|----------|--------------------------------------------------|
 | `Repos`                       | []string          | No       | Replaces the root-level repository list          |
-| `SleepDuration`               | int               | No       | Minutes between syncs                            |
+| `SleepDuration`               | int               | No       | Least minutes between syncs                      |
 | `JiraDomain`                  | string            | No       | Jira domain                                      |
 | `GithubUsername`              | string            | No       | GitHub login                                     |
 | `RepoLocation`                | string            | No       | Local clone directory                            |

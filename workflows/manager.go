@@ -919,6 +919,7 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	// workflow ran to the end, which a refresh-everything cycle must for the
 	// webhook cycles after it to build on it.
 	cycleStart := time.Now()
+	graphQLAtStart := git_tools.GetRateLimitStatusFor(git_tools.RateResourceGraphQL)
 	mode := beginWebhookCycle(config.C(), cycleStart)
 	var incomplete bool
 	defer func() { endWebhookCycle(config.C(), cycleStart, mode, !incomplete) }()
@@ -959,6 +960,18 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 		"graphql_requests_since_last_cycle", traffic.GraphQL,
 	)
 	logWebhookActivity(mode, activity)
+
+	cost := cycleCost{
+		sent:    int(traffic.Core),
+		charged: int(traffic.Core - traffic.NotModified),
+		graphQL: int(traffic.GraphQL),
+	}
+	// A GraphQL query can cost more than one point, which the budget shows as
+	// long as it didn't reset meanwhile.
+	if graphQL.ResetAt.Equal(graphQLAtStart.ResetAt) {
+		cost.graphQL = max(cost.graphQL, graphQLAtStart.Remaining-graphQL.Remaining)
+	}
+	cyclePace.finished(mode, cost, hourlyBudgets{core: core, graphQL: graphQL}, cycleStart, time.Now())
 
 	resetAt := ""
 	if !core.ResetAt.IsZero() {
@@ -1041,6 +1054,7 @@ func (ms *ManagerService) Run() {
 		pruneWorkflowActionLog()
 		notifyCycleEnded()
 	} else {
+		resumeCyclePace(config.C().DB)
 		cycle_count := 0
 		for {
 			// Reload config and workflows before each cycle
@@ -1077,6 +1091,15 @@ func (ms *ManagerService) Run() {
 					cycle_count++
 					continue
 				}
+			}
+
+			// sleepTime is the least time between cycles; one the rate limit
+			// has no room for yet waits longer. Waking every sleepTime
+			// meanwhile keeps up with the config, and with spending that moves
+			// the time it can run.
+			if hold := holdCycle(config.C()); hold > 0 {
+				time.Sleep(min(hold, ms.sleepTime))
+				continue
 			}
 
 			slog.Info("Cycle", "count", cycle_count, "sleepTime", ms.sleepTime)

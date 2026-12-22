@@ -419,6 +419,7 @@ func (db *DB) initSchema() error {
 		repo TEXT NOT NULL COLLATE NOCASE,
 		pr_number INTEGER NOT NULL,
 		added_at TEXT NOT NULL,
+		draft INTEGER NOT NULL DEFAULT 0,
 		UNIQUE(section_name, owner, repo, pr_number)
 	);
 	CREATE TABLE IF NOT EXISTS SectionPRRequests (
@@ -666,6 +667,14 @@ func (db *DB) initSchema() error {
 		_, err = db.conn.Exec("ALTER TABLE PRTeamReviews ADD COLUMN pr_updated_at TEXT NOT NULL DEFAULT ''")
 		if err != nil {
 			slog.Warn("Error adding pr_updated_at column to PRTeamReviews", "error", err)
+		}
+	}
+
+	// Migration: whether a PR put into a section by name was a draft then
+	err = db.conn.QueryRow("SELECT COUNT(*) FROM pragma_table_info('SectionPRs') WHERE name='draft'").Scan(&count)
+	if err == nil && count == 0 {
+		if _, err = db.conn.Exec("ALTER TABLE SectionPRs ADD COLUMN draft INTEGER NOT NULL DEFAULT 0"); err != nil {
+			slog.Warn("Error adding column to SectionPRs", "column", "draft", "error", err)
 		}
 	}
 

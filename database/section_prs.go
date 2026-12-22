@@ -7,12 +7,15 @@ import (
 
 // SectionPR is a pull request someone put into a section by name (crs
 // -add-pr), rather than a workflow finding it there. It stays in the section
-// until it closes or is taken out again.
+// until it closes or is taken out again, or, one added as a draft to a section
+// for drafts, until it is ready for review.
 type SectionPR struct {
 	Section string
 	Owner   string
 	Repo    string
 	Number  int
+	// Draft is whether the PR was a draft when it was last added.
+	Draft bool
 }
 
 // What a SectionPRRequest asks for.
@@ -53,13 +56,13 @@ func sectionPRTime(t time.Time) string {
 }
 
 // AddSectionPR records that a PR was put into a section. Adding one that is
-// there already changes nothing.
+// there already only updates whether it was a draft.
 func (db *DB) AddSectionPR(pr SectionPR) error {
 	_, err := db.conn.Exec(
-		`INSERT INTO SectionPRs (section_name, owner, repo, pr_number, added_at)
-		 VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(section_name, owner, repo, pr_number) DO NOTHING`,
-		pr.Section, pr.Owner, pr.Repo, pr.Number, sectionPRTime(time.Now()),
+		`INSERT INTO SectionPRs (section_name, owner, repo, pr_number, added_at, draft)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(section_name, owner, repo, pr_number) DO UPDATE SET draft = excluded.draft`,
+		pr.Section, pr.Owner, pr.Repo, pr.Number, sectionPRTime(time.Now()), pr.Draft,
 	)
 	return err
 }
@@ -76,6 +79,17 @@ func (db *DB) RemoveSectionPR(pr SectionPR) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// RemoveDraftSectionPR forgets a PR that was put into a section as a draft. One
+// added again since it became ready for review was put there as it is, and
+// stays.
+func (db *DB) RemoveDraftSectionPR(pr SectionPR) error {
+	_, err := db.conn.Exec(
+		`DELETE FROM SectionPRs WHERE section_name = ? AND owner = ? AND repo = ? AND pr_number = ? AND draft`,
+		pr.Section, pr.Owner, pr.Repo, pr.Number,
+	)
+	return err
 }
 
 // RenameSectionPR moves a record to the name its repository goes by now, and
@@ -104,9 +118,25 @@ func (db *DB) HasSectionPR(pr SectionPR) (bool, error) {
 	return n > 0, err
 }
 
+// GetSectionPR returns the record of a PR put into a section, or nil when it
+// wasn't. pr's Draft is ignored.
+func (db *DB) GetSectionPR(pr SectionPR) (*SectionPR, error) {
+	err := db.conn.QueryRow(
+		`SELECT draft FROM SectionPRs WHERE section_name = ? AND owner = ? AND repo = ? AND pr_number = ?`,
+		pr.Section, pr.Owner, pr.Repo, pr.Number,
+	).Scan(&pr.Draft)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &pr, nil
+}
+
 // GetSectionPRs returns every PR put into a section, oldest first.
 func (db *DB) GetSectionPRs() ([]SectionPR, error) {
-	rows, err := db.conn.Query(`SELECT section_name, owner, repo, pr_number FROM SectionPRs ORDER BY added_at, rowid`)
+	rows, err := db.conn.Query(`SELECT section_name, owner, repo, pr_number, draft FROM SectionPRs ORDER BY added_at, rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +145,7 @@ func (db *DB) GetSectionPRs() ([]SectionPR, error) {
 	var prs []SectionPR
 	for rows.Next() {
 		var pr SectionPR
-		if err := rows.Scan(&pr.Section, &pr.Owner, &pr.Repo, &pr.Number); err != nil {
+		if err := rows.Scan(&pr.Section, &pr.Owner, &pr.Repo, &pr.Number, &pr.Draft); err != nil {
 			return nil, err
 		}
 		prs = append(prs, pr)

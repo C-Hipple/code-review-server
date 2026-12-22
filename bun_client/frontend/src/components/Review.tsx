@@ -310,21 +310,27 @@ export default function Review({
         // Re-run once the diff renders (or changes) so the file row is measured.
     }, [diff]);
 
-    // Whether the sticky toolbar is still below the bottom of the window, as
-    // it is on opening a PR with a long description or Conversation. Its
-    // actions are then also shown down the overview's sidebar, so they are
-    // at hand without scrolling; once the toolbar comes into view (and then
-    // sticks), the sidebar's copy goes.
-    const [toolbarBelowFold, setToolbarBelowFold] = useState(false);
+    // Whether the sticky toolbar is still low in the window (in its bottom
+    // quarter) or below it, as it is on opening a PR with a long description
+    // or Conversation. Its actions then move up to the overview's sidebar, so
+    // they are at hand without scrolling; once the toolbar rises past that
+    // (and then sticks), they come back to it.
+    const [toolbarLow, setToolbarLow] = useState(false);
     const hasToolbar = !(loading && !content);
-    useEffect(() => {
+    useLayoutEffect(() => {
         const el = toolbarRef.current;
         if (!el || typeof IntersectionObserver === 'undefined') return;
-        const io = new IntersectionObserver(([entry]) => {
-            setToolbarBelowFold(
-                !entry.isIntersecting && entry.boundingClientRect.top >= window.innerHeight
-            );
-        });
+        // The observer first answers after a paint; measured here, the actions
+        // are drawn where they belong from the start.
+        setToolbarLow(el.getBoundingClientRect().top > window.innerHeight * 0.75);
+        const io = new IntersectionObserver(
+            entries => {
+                const entry = entries[entries.length - 1];
+                // Out of the window's upper three quarters, and not off its top.
+                setToolbarLow(!entry.isIntersecting && entry.boundingClientRect.top > 0);
+            },
+            { rootMargin: '0px 0px -25% 0px' }
+        );
         io.observe(el);
         return () => io.disconnect();
     }, [hasToolbar]);
@@ -1596,9 +1602,10 @@ export default function Review({
     );
     const trayCounts = useMemo(() => countTrayThreads(trayGroups), [trayGroups]);
 
-    // The toolbar's actions, drawn in the sticky toolbar above the diff and,
-    // while that toolbar is still below the fold (a long description or
-    // Conversation), down the overview's sidebar too.
+    // The toolbar's actions, drawn in the sticky toolbar above the diff or,
+    // while that toolbar is low in the window or below it (a long description
+    // or Conversation), down the overview's sidebar.
+    const actionsInSidebar = toolbarLow && !isMobile && !!metadata;
     const toolbarActions = (
         <>
             <Button onClick={handleSync} loading={loading}>
@@ -1801,7 +1808,7 @@ export default function Review({
                     onEdit={handleEditComment}
                     onDelete={c => handleDeleteComment(parseInt(c.id, 10))}
                     onResolve={handleResolveThread}
-                    sideActions={toolbarBelowFold && !isMobile ? toolbarActions : undefined}
+                    sideActions={actionsInSidebar ? toolbarActions : undefined}
                     onTogglePin={handleTogglePin}
                     pinBusy={pinBusy}
                 />
@@ -1825,7 +1832,9 @@ export default function Review({
                     zIndex: 10,
                 }}
             >
-                {toolbarActions}
+                <div className={`toolbar-actions${actionsInSidebar ? ' is-in-sidebar' : ''}`}>
+                    {toolbarActions}
+                </div>
 
                 <span
                     style={{

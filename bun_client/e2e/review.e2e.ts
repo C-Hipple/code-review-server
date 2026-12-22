@@ -82,7 +82,7 @@ test.describe('review view', () => {
         ).toBeVisible();
     });
 
-    test('puts the toolbar down the sidebar while it is below the fold', async ({
+    test('puts the toolbar down the sidebar while it is low in the window or below it', async ({
         page,
         backend,
     }) => {
@@ -138,9 +138,30 @@ test.describe('review view', () => {
         await actions.getByRole('button', { name: /^💬 Comments/ }).dispatchEvent('click');
         await expect(tray(page)).toBeVisible();
 
-        // Once the toolbar itself comes into view, the sidebar's copy goes.
-        await page.locator('.toolbar').scrollIntoViewIfNeeded();
+        // In view but only in the window's bottom quarter, the toolbar still
+        // has its actions in the sidebar, and only there; once it rises past
+        // that, they come back to it.
+        const toolbar = page.locator('.toolbar');
+        const scrollToolbarTo = (fraction: number) =>
+            toolbar.evaluate(
+                (el, f) =>
+                    window.scrollBy(0, el.getBoundingClientRect().top - window.innerHeight * f),
+                fraction
+            );
+        await scrollToolbarTo(0.8);
+        await expect(toolbar).toBeInViewport();
+        await expect(actions).toBeVisible();
+        await expect(toolbar.getByText('Submit Review')).toBeHidden();
+        await expect(toolbar.getByRole('group', { name: 'Pull requests' })).toBeVisible();
+        // Too narrow for a sidebar beside the page, the toolbar keeps them.
+        await page.setViewportSize({ width: 900, height: 500 });
+        await expect(toolbar.getByText('Submit Review')).toBeVisible();
+        await page.setViewportSize({ width: 1400, height: 500 });
+        await scrollToolbarTo(0.5);
         await expect(actions).toHaveCount(0);
+        await expect(toolbar.getByText('Submit Review')).toBeVisible();
+        await scrollToolbarTo(0.8);
+        await expect(actions).toBeVisible();
 
         // A window tall enough for the toolbar never shows it.
         await page.setViewportSize({ width: 1400, height: 2400 });

@@ -41,7 +41,7 @@ test.describe('Auto-approve', () => {
 
         // The verdict sits beside Submit Review; auto-approve gets no AI
         // toolbar button of its own.
-        const badge = page.locator('button.crs-auto-approve-button');
+        const badge = page.locator('button.crs-auto-approve-button:visible');
         await expect(badge).toHaveText('✓ Auto-approve');
         await expect(page.getByRole('button', { name: '✦ Auto-approve' })).toHaveCount(0);
 
@@ -81,7 +81,7 @@ test.describe('Auto-approve', () => {
     test('Decide again forces a fresh decision', async ({ page, backend }) => {
         await backend.setAutoApprove(true);
         await openReview(page);
-        const badge = page.locator('button.crs-auto-approve-button');
+        const badge = page.locator('button.crs-auto-approve-button:visible');
         await expect(badge).toHaveText('… Auto-approve');
         // Opening the review asks for no decision: the server makes it once
         // the section's checks have landed.

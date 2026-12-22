@@ -30,6 +30,7 @@ import (
 	"crs/git_tools"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -76,6 +77,10 @@ func ReprocessPR(owner, repo string, number int) error {
 	pr := prs[0]
 	rememberPR(key, pr)
 
+	// With the PRs put into a section by name, which may be since the
+	// snapshot was taken.
+	workflows = append(slices.Clone(workflows), sectionPRsWorkflows(cfg)...)
+
 	names := make([]string, 0, len(workflows))
 	for _, wf := range workflows {
 		names = append(names, wf.GetName())
@@ -88,7 +93,7 @@ func ReprocessPR(owner, repo string, number int) error {
 		reprocessAuxRequirements(workflows, owner, repo), pr)
 	fillCachedCIStatus(cfg.DB, key, data)
 
-	result := applyReprocessedPR(cfg.DB, workflows, key, pr, data)
+	result := applyReprocessedPR(cfg.DB, workflows, key, pr, data, reprocessSource)
 	slog.Info("Reprocessed a PR through the workflows", "owner", owner, "repo", repo, "pr", number,
 		"sections_joined", result.added, "sections_left", result.dropped)
 	return nil
@@ -96,7 +101,8 @@ func ReprocessPR(owner, repo string, number int) error {
 
 // applyReprocessedPR judges pr, with data its freshly fetched aux data, against
 // each workflow and writes the difference to its section rows (syncSections),
-// telling a client when any changed.
+// telling a client when any changed. source says what prompted it, for the
+// logs.
 //
 // It waits for a cycle in progress to finish writing its sections
 // (membershipMu): a cycle that listed the PR before the review would otherwise
@@ -104,7 +110,7 @@ func ReprocessPR(owner, repo string, number int) error {
 // GetInteractionState memoized for the PR is dropped only once it has the
 // lock, after any cycle that could have memoized it from before the review:
 // the waiting-on filters fetch it again, review included.
-func applyReprocessedPR(db *database.DB, workflows []Workflow, key PRKey, pr *github.PullRequest, data *PRAuxData) sectionSync {
+func applyReprocessedPR(db *database.DB, workflows []Workflow, key PRKey, pr *github.PullRequest, data *PRAuxData, source string) sectionSync {
 	if db == nil || pr == nil {
 		return sectionSync{}
 	}
@@ -126,7 +132,7 @@ func applyReprocessedPR(db *database.DB, workflows []Workflow, key PRKey, pr *gi
 	SetCurrentAuxDataStore(store)
 	defer SetCurrentAuxDataStore(nil)
 
-	result := syncSections(db, workflows, key, pr, reprocessSource)
+	result := syncSections(db, workflows, key, pr, source)
 	if result.changed {
 		notifyPRChanged(PRChange{
 			Key:     key,
@@ -174,6 +180,8 @@ func reprocessAuxRequirements(wfs []Workflow, owner, repo string) AuxDataRequire
 			req = mergeAuxRequirements(req, w.PostFilterAux)
 			req.Diff = req.Diff || w.IncludeDiff
 		case ProjectListWorkflow:
+			req.Diff = req.Diff || w.IncludeDiff
+		case SectionPRsWorkflow:
 			req.Diff = req.Diff || w.IncludeDiff
 		}
 	}

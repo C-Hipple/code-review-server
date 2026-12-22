@@ -847,6 +847,12 @@ func RunSection(sectionName string) (SectionRunResult, error) {
 		return SectionRunResult{}, fmt.Errorf("no workflows configured for section %q", sectionName)
 	}
 
+	for _, wf := range sectionPRsWorkflows(cfg) {
+		if wf.GetOrgSectionName() == sectionName {
+			sectionWorkflows = append(sectionWorkflows, wf)
+		}
+	}
+
 	slog.Info("Running section workflows on demand", "section", sectionName, "workflows", len(sectionWorkflows))
 
 	// Serialize with full cycles and webhook re-evaluations (which share
@@ -917,7 +923,8 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	var incomplete bool
 	defer func() { endWebhookCycle(config.C(), cycleStart, mode, !incomplete) }()
 
-	_, incomplete, _ = executeWorkflows(ms.Workflows, apiCalls, ms.workflow_chan, file_change_wg, false)
+	wfs := append(slices.Clone(ms.Workflows), sectionPRsWorkflows(config.C())...)
+	_, incomplete, _ = executeWorkflows(wfs, apiCalls, ms.workflow_chan, file_change_wg, false)
 	apiCalls.log(mode)
 
 	// Fetch authoritative rate limit status from GitHub's /rate_limit endpoint.
@@ -1121,13 +1128,15 @@ func (ms *ManagerService) Run() {
 // purpose: a workflow that is present in the TOML but fails to build (unknown
 // WorkflowType, bad filter name) is skipped by MatchWorkflows, and treating that
 // as a removal would evict its items over a typo. Only a workflow actually
-// deleted from the config should lose its claims.
+// deleted from the config should lose its claims. The claims on PRs put into
+// these sections by name are among them (sectionPRClaims).
 func configuredWorkflowSections() map[string]string {
 	raw := config.C().RawWorkflows
 	sections := make(map[string]string, len(raw))
 	for _, wf := range raw {
 		sections[wf.Name] = wf.SectionTitle
 	}
+	sectionPRClaims(sections)
 	return sections
 }
 
@@ -1152,6 +1161,7 @@ func releaseStaleWorkflowOwnership() {
 	if released > 0 {
 		slog.Info("Released ownership held by workflows no longer in the config", "items", released)
 	}
+	releaseRemovedSectionPRs(config.C().DB)
 }
 
 func releaseStaleWorkflowOwnershipInSection(sectionName string) {
@@ -1168,6 +1178,7 @@ func releaseStaleWorkflowOwnershipInSection(sectionName string) {
 	if released > 0 {
 		slog.Info("Released ownership held by workflows no longer in the config", "section", sectionName, "items", released)
 	}
+	releaseRemovedSectionPRs(config.C().DB)
 }
 
 // pruneRetiredSections deletes empty sections that no configured workflow writes

@@ -134,7 +134,7 @@ A PR the dashboard has never loaded is an error, not an empty answer. Only warni
 
 ### `-mcp`
 
-Serves the [MCP tools](mcp.md) on stdin and stdout until they close, for an MCP client to start. It needs `[MCP] Enabled = true` in the config and `CRS_GITHUB_TOKEN` in its environment, and exits with an error on stderr without either. A `crs` that keeps running serves the same tools over HTTP.
+Serves the [MCP tools](mcp.md) on stdin and stdout until they close, for an MCP client to start. It needs `[MCP] Enabled = true` in the config and `CRS_GITHUB_TOKEN` in its environment, and exits with an error on stderr without either. It takes no other flags. A `crs` that keeps running serves the same tools over HTTP.
 
 ### `-print-default-config`
 

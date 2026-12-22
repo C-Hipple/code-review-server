@@ -56,14 +56,30 @@ func TestMCPFlagServesOnStdinAndStdout(t *testing.T) {
 	}
 }
 
-func TestMCPFlagIsRefusedUnlessTheConfigTurnsItOn(t *testing.T) {
-	cmd := crs(t, "GithubUsername = \"alice\"\n", "-mcp")
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 1 {
-		t.Errorf("it ran: %v", err)
-	}
-	if stdout.Len() > 0 || !strings.Contains(stderr.String(), "set Enabled = true under [MCP]") {
-		t.Errorf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+func TestMCPFlagIsRefused(t *testing.T) {
+	const off = "GithubUsername = \"alice\"\n"
+	const on = off + "\n[MCP]\nEnabled = true\n"
+	for _, c := range []struct {
+		name, config string
+		args         []string
+		code         int
+		says         string
+	}{
+		{"unless the config turns it on", off, []string{"-mcp"}, 1, "set Enabled = true under [MCP]"},
+		{"with another command's flag", on, []string{"-mcp", "-local-comments"}, 2, "no other flags"},
+		{"with -server", on, []string{"-server", "-mcp"}, 2, "no other flags"},
+		{"with an argument", on, []string{"-mcp", "acme/widgets/42"}, 2, "no other flags or arguments"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := crs(t, c.config, c.args...)
+			var stdout, stderr strings.Builder
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != c.code {
+				t.Errorf("exit: %v, want %d", err, c.code)
+			}
+			if stdout.Len() > 0 || !strings.Contains(stderr.String(), c.says) {
+				t.Errorf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+			}
+		})
 	}
 }

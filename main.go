@@ -68,8 +68,9 @@ func main() {
 	}
 
 	if *mcpFlag {
-		if *oneOff || *serverFlag {
-			fmt.Fprintln(os.Stderr, "error: -mcp goes with neither -server nor -oneoff")
+		// What another flag prints isn't the protocol its client expects.
+		if flag.NFlag() > 1 || flag.NArg() > 0 {
+			fmt.Fprintln(os.Stderr, "error: -mcp takes no other flags or arguments")
 			os.Exit(2)
 		}
 		if err := server.CheckMCPStdio(); err != nil {

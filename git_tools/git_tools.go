@@ -1616,7 +1616,7 @@ func ciStatusForPR(pr *github.PullRequest) CIStatusInfo {
 			return info
 		}
 	}
-	return forge.ForPR(pr).CIStatus(*pr.Base.Repo.Owner.Login, *pr.Head.Repo.Name, *pr.Head.Label)
+	return forge.ForPR(pr).CIStatus(*pr.Base.Repo.Owner.Login, forge.HeadRepoName(pr), pr.GetHead().GetLabel())
 }
 
 // interactionStateCacheKey is where GetInteractionState memoizes a PR's

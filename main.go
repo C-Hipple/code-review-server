@@ -4,6 +4,7 @@ import (
 	"context"
 	"crs/ai"
 	"crs/config"
+	"crs/database"
 	"crs/forge"
 	"crs/git_tools"
 	"crs/logger"
@@ -30,13 +31,20 @@ func main() {
 	listSections := flag.Bool("list-sections", false, "List all sections from the database")
 	getPRFlag := flag.String("pr", "", "Get cached details for a specific PR (format: owner/repo/number, or its URL)")
 	localComments := flag.Bool("local-comments", false, "Print the comments, replies and review summaries written locally and not on GitHub, for every PR or just the one -pr names")
+	addPR := flag.String("add-pr", "", "Put an open PR into the section -section names and process it at once (format: owner/repo/number, or its URL)")
+	removePR := flag.String("remove-pr", "", "Take a PR that -add-pr put into the section -section names out again")
+	sectionFlag := flag.String("section", "", "The section -add-pr or -remove-pr is about")
 	jsonFlag := flag.Bool("json", false, "With -local-comments, print JSON")
 	printDefaultConfig := flag.Bool("print-default-config", false, "Print the built-in default configuration and exit")
 	flag.Parse()
 
-	// What -local-comments prints is read by agents, whose shells hand them
-	// stderr along with stdout: keep the log to what went wrong.
-	if *localComments && os.Getenv(logger.LogLevelEnv) == "" {
+	given := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	sectionPR := given["add-pr"] || given["remove-pr"]
+
+	// What these print is read by agents, whose shells hand them stderr along
+	// with stdout: keep the log to what went wrong.
+	if (*localComments || sectionPR) && os.Getenv(logger.LogLevelEnv) == "" {
 		os.Setenv(logger.LogLevelEnv, "warn")
 	}
 	log := logger.New()
@@ -55,13 +63,17 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: unexpected argument %q; name a PR with -pr\n", flag.Arg(0))
 		os.Exit(2)
 	}
-	flag.Visit(func(f *flag.Flag) {
-		// So would -pr "$(gh pr view ...)" when that command fails.
-		if *localComments && f.Name == "pr" && strings.TrimSpace(*getPRFlag) == "" {
-			fmt.Fprintln(os.Stderr, "error: -pr is empty; expected owner/repo/number")
+	// So would -pr "$(gh pr view ...)" when that command fails.
+	if *localComments && given["pr"] && strings.TrimSpace(*getPRFlag) == "" {
+		fmt.Fprintln(os.Stderr, "error: -pr is empty; expected owner/repo/number")
+		os.Exit(2)
+	}
+	if sectionPR || given["section"] {
+		if problem := sectionPRUsage(given, *addPR+*removePR, *sectionFlag, flag.Args()); problem != "" {
+			fmt.Fprintf(os.Stderr, "error: %s\n", problem)
 			os.Exit(2)
 		}
-	})
+	}
 	if *jsonFlag && !*localComments {
 		fmt.Fprintln(os.Stderr, "error: -json only goes with -local-comments")
 		os.Exit(2)
@@ -81,8 +93,9 @@ func main() {
 
 	// Lets a config that never names a GithubUsername still know who "me" is.
 	// Set before Initialize so the very first parse can use it. It asks
-	// GitHub, which -local-comments never does.
-	if !*localComments {
+	// GitHub, which -local-comments never does, and -add-pr leaves to the
+	// server.
+	if !*localComments && !sectionPR {
 		config.LoginResolver = git_tools.GetAuthenticatedLogin
 	}
 
@@ -121,6 +134,18 @@ func main() {
 
 	if *localComments {
 		if err := runLocalComments(os.Stdout, *getPRFlag, *jsonFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if sectionPR {
+		action := database.SectionPRAdd
+		if given["remove-pr"] {
+			action = database.SectionPRRemove
+		}
+		if err := server.RequestSectionPR(os.Stdout, action, *addPR+*removePR, *sectionFlag); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
@@ -197,6 +222,27 @@ func main() {
 		}
 		ms.Run()
 	}
+}
+
+// sectionPRUsage says what is wrong with how -add-pr, -remove-pr and -section
+// were given, or nothing.
+func sectionPRUsage(given map[string]bool, pr, section string, args []string) string {
+	switch {
+	case given["add-pr"] && given["remove-pr"]:
+		return "-add-pr and -remove-pr don't go together"
+	case !given["add-pr"] && !given["remove-pr"]:
+		return "-section only goes with -add-pr and -remove-pr"
+	case len(args) > 0:
+		// Half of a section's name, most likely.
+		return fmt.Sprintf("unexpected argument %q; quote a section name with spaces in it", args[0])
+	case len(given) > 2 || len(given) == 2 && !given["section"]:
+		return "-add-pr and -remove-pr take no other flag than -section"
+	case strings.TrimSpace(pr) == "":
+		return "no PR given; expected owner/repo/number"
+	case strings.TrimSpace(section) == "":
+		return "name the section with -section"
+	}
+	return ""
 }
 
 // logConfigProblems runs the same validation the config-editing RPCs use and

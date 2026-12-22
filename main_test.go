@@ -83,3 +83,34 @@ func TestMCPFlagIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestSectionPRFlagsAreRefused(t *testing.T) {
+	const config = "GithubUsername = \"alice\"\n\n[[Workflows]]\nWorkflowType = \"SyncReviewRequestsWorkflow\"\nName = \"mine\"\nRepos = [\"acme/widgets\"]\nSectionTitle = \"My PRs\"\n"
+	const pr = "acme/widgets/42"
+	for _, c := range []struct {
+		name string
+		args []string
+		code int
+		says string
+	}{
+		{"without a section", []string{"-add-pr", pr}, 2, "name the section with -section"},
+		{"for an unquoted section name", []string{"-add-pr", pr, "-section", "My", "PRs"}, 2, `unexpected argument "PRs"`},
+		{"for an empty PR", []string{"-add-pr", "", "-section", "My PRs"}, 2, "no PR given"},
+		{"both at once", []string{"-add-pr", pr, "-remove-pr", pr, "-section", "My PRs"}, 2, "don't go together"},
+		{"with another command's flag", []string{"-add-pr", pr, "-section", "My PRs", "-list-prs"}, 2, "no other flag"},
+		{"for a section on its own", []string{"-section", "My PRs"}, 2, "only goes with"},
+		{"for an unknown section", []string{"-add-pr", pr, "-section", "Mine"}, 1, `the sections are: "My PRs"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := crs(t, config, c.args...)
+			var stdout, stderr strings.Builder
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != c.code {
+				t.Errorf("exit: %v, want %d", err, c.code)
+			}
+			if stdout.Len() > 0 || !strings.Contains(stderr.String(), c.says) {
+				t.Errorf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+			}
+		})
+	}
+}

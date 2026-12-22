@@ -64,6 +64,15 @@ func ParsePRRef(s string) (PRRef, error) {
 	return PRRef{Owner: parts[0], Repo: parts[1], Number: number}, nil
 }
 
+// HeadRepoName is the short name of the repository pr's branch is in. A PR
+// whose fork was deleted has none any more; its base repository's stands in.
+func HeadRepoName(pr *github.PullRequest) string {
+	if name := pr.GetHead().GetRepo().GetName(); name != "" {
+		return name
+	}
+	return pr.GetBase().GetRepo().GetName()
+}
+
 // ReviewThread is the resolution state of one review-comment thread, keyed back
 // to REST by the database IDs of the comments it contains.
 type ReviewThread struct {

@@ -408,6 +408,31 @@ func (db *DB) initSchema() error {
 		pinned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		UNIQUE(owner, repo, pr_number)
 	);
+
+	-- PRs someone put into a section by name (crs -add-pr), which stay there
+	-- whether or not one of its workflows lists them, and the queue a running
+	-- server takes those commands from (see section_prs.go).
+	CREATE TABLE IF NOT EXISTS SectionPRs (
+		section_name TEXT NOT NULL,
+		owner TEXT NOT NULL COLLATE NOCASE,
+		repo TEXT NOT NULL COLLATE NOCASE,
+		pr_number INTEGER NOT NULL,
+		added_at TEXT NOT NULL,
+		UNIQUE(section_name, owner, repo, pr_number)
+	);
+	CREATE TABLE IF NOT EXISTS SectionPRRequests (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		action TEXT NOT NULL,
+		section_name TEXT NOT NULL,
+		owner TEXT NOT NULL COLLATE NOCASE,
+		repo TEXT NOT NULL COLLATE NOCASE,
+		pr_number INTEGER NOT NULL,
+		requested_at TEXT NOT NULL,
+		claimed_at TEXT NOT NULL DEFAULT '',
+		finished_at TEXT NOT NULL DEFAULT '',
+		failed INTEGER NOT NULL DEFAULT 0,
+		message TEXT NOT NULL DEFAULT ''
+	);
 	`
 
 	_, err := db.conn.Exec(schema)

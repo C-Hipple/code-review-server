@@ -337,7 +337,7 @@ func recordPayloadMergeability(db *database.DB, key PRKey, pr *github.PullReques
 func updateItemSummaries(db *database.DB, key PRKey, pr *github.PullRequest) {
 	// PRToOrgBridge dereferences these.
 	if pr.Number == nil || pr.Title == nil || pr.State == nil || pr.Draft == nil ||
-		pr.GetBase().GetRepo().GetFullName() == "" || pr.GetHead().GetRepo().Name == nil {
+		pr.GetBase().GetRepo().GetFullName() == "" {
 		return
 	}
 	bridge := PRToOrgBridge{PR: pr}

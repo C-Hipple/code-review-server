@@ -331,6 +331,8 @@ func reevaluateMembership(db *database.DB, key PRKey, pr *github.PullRequest) {
 		return
 	}
 
+	workflows = append(slices.Clone(workflows), sectionPRsWorkflows(config.C())...)
+
 	// The filters and Details() read the aux store, as they do in a cycle.
 	store := NewAuxDataStore()
 	store.Set(key, loadCachedAuxData(db, key, pr, AuxDataRequirement{Diff: true}))
@@ -365,7 +367,7 @@ type sectionSync struct {
 // in line: added where it now belongs, rewritten — details included — where it
 // still does, and released where it no longer does; a row no workflow claims
 // any more is pruned. source says what prompted it ("webhook", "review
-// submitted"), for the logs and the workflow action log.
+// submitted", "added to the section"), for the logs and the workflow action log.
 //
 // Every workflow is judged before anything is written, as in a cycle, so
 // workflows sharing a section all see it as it was: two that both take a new
@@ -419,8 +421,9 @@ func syncSections(db *database.DB, workflows []Workflow, key PRKey, pr *github.P
 		// A workflow on another forge never lists this PR, whatever its
 		// filters would say of it. Two names for one service (two forges of
 		// kind github, say) are the same forge here: a search on either finds
-		// the PR.
-		if !forge.Same(workflowForgeID(wf), prForge) {
+		// the PR. A PR put into the section by name is there whichever forge it
+		// is on.
+		if _, byName := wf.(SectionPRsWorkflow); !byName && !forge.Same(workflowForgeID(wf), prForge) {
 			verdict = memberNo
 		}
 

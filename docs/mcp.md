@@ -70,7 +70,7 @@ The tools say in their descriptions that the agent should write only when you as
 
 `run_plugin` waits up to three minutes. A plugin that takes longer carries on, and `get_plugin_output` has its result later.
 
-For agents that run shell commands but not MCP, the [`crs-local-comments` skill](cli.md#reviewing-an-agents-pr-without-posting-to-github) reads your local comments without any of this, and with MCP off.
+For agents that run shell commands but not MCP, the [`crs-local-comments` skill](cli.md#reviewing-an-agents-pr-without-posting-to-github) reads your local comments without any of this, and with MCP off. Putting a PR into a section is a command too, [`crs -add-pr`](cli.md#-add-pr), with no tool for it here.
 
 ## Security
 

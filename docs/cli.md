@@ -4,7 +4,7 @@ The `crs` binary can be used directly as a CLI tool to query the database withou
 
 ## Basic Usage
 
-All CLI flags but `-mcp` exit immediately after printing results. Configuration is loaded from `~/.config/codereviewserver.toml` and the SQLite database from `~/.crs/codereviewserver.db`.
+All CLI flags but `-mcp` exit after printing results. Configuration is loaded from `~/.config/codereviewserver.toml` and the SQLite database from `~/.crs/codereviewserver.db`.
 
 ```bash
 # List all PRs
@@ -18,6 +18,9 @@ crs -pr owner/repo/123
 
 # Print the comments you wrote on a PR and haven't sent to GitHub
 crs -local-comments -pr owner/repo/123
+
+# Put a PR into a section now, and run its plugins
+crs -add-pr owner/repo/123 -section "Agent PRs"
 
 # Serve MCP on stdin and stdout, for an agent to start
 crs -mcp
@@ -132,6 +135,27 @@ A PR the dashboard has never loaded is an error, not an empty answer. Only warni
 | `threads[].github_comments[]` | The thread's comments already on GitHub: `id`, `author`, `body`, `created_at`, `url` |
 | `threads[].local_comments[]` | Yours that aren't: `id`, `body`, and `reply_to` for a reply |
 
+### `-add-pr`
+
+`crs -add-pr <owner/repo/number> -section <name>` puts an open PR, draft or not, into a section and processes it at once, without waiting for a workflow to find it: the PR is fetched, its row appears in the section, and its [plugins](plugins.md) (the section's `AlwaysRunPlugins` among them), automatic [AI features](ai_features.md) and auto-approve decision run, as for a PR a workflow turned up. It takes the PR in any form `-pr` does, so the URL `gh pr create` prints will do.
+
+```bash
+$ crs -add-pr https://github.com/myorg/myrepo/pull/123 -section "Agent PRs"
+myorg/myrepo#123 is in "Agent PRs" at 1c4e9d2. Its plugins and automatic AI features run in the background.
+```
+
+- **The section** has to be one a workflow in the config writes into; an unknown one is an error that lists them. The PR doesn't have to pass that workflow's filters, or be in a repository it lists.
+- **It stays** until it is merged or closed, or taken out with `-remove-pr`. Meanwhile each cycle refreshes it like the section's other PRs, pushes included. If it also matches other sections' workflows, it lands in those too.
+- **Run it again after a push** to have the new head fetched and the plugins run on it now rather than at the next cycle.
+- **A running server does the work**: the `crs -server` your web client, Emacs or the Chrome extension started. The command passes it the request through the database, so it needs no token of its own, and prints the outcome when it is done. That takes a few seconds, or longer when a workflow cycle is running, which it waits for. After about a minute and a half the command stops waiting and says so; the server carries on.
+- **With no server running** the request is kept, and the next one to start carries it out. The command says `Queued` after ten seconds and exits with 0.
+
+It exits with 1 when the PR can't be added: it doesn't exist, is closed, or can't be fetched.
+
+### `-remove-pr`
+
+`crs -remove-pr <owner/repo/number> -section <name>` takes out a PR that `-add-pr` put into the section. If one of the section's own workflows lists the PR as well, it stays there for as long as that does, and the command says so.
+
 ### `-mcp`
 
 Serves the [MCP tools](mcp.md) on stdin and stdout until they close, for an MCP client to start. It needs `[MCP] Enabled = true` in the config and `CRS_GITHUB_TOKEN` in its environment, and exits with an error on stderr without either. It takes no other flags. A `crs` that keeps running serves the same tools over HTTP.
@@ -151,6 +175,25 @@ Logs go to stderr, so the redirect above captures only TOML.
 ### Reviewing an agent's PR without posting to GitHub
 
 An agent opens a draft PR, you comment on it in the dashboard, and the agent reads your comments with `crs -local-comments` — nothing is submitted. The repository has an agent skill for this, `crs-local-comments`, which tells the agent when to run the command and what to do with the answer. Claude Code and Antigravity both pick it up in this repository: the skill is in `.agents/skills/`, and `.claude/skills/` links to it.
+
+The agent can also put the PR on the dashboard itself, as soon as it has opened it:
+
+```bash
+crs -add-pr "$(gh pr create --draft --fill)" -section "Agent PRs"
+```
+
+Your plugins start on it right away, and it is there to review whether or not a workflow would have listed it. Any section will do. For one of its own, give it a workflow, which can list your drafts by itself besides:
+
+```toml
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Agent PRs"
+Filters = ["FilterMyPRs", "FilterIsDraft"]
+SectionTitle = "Agent PRs"
+AlwaysRunPlugins = ["security_check"]   # plugins to run on every PR here
+```
+
+Tell the agent which section to use, in its instructions (`CLAUDE.md`, `AGENTS.md`) say; the skill covers the command.
 
 To use it in your other repositories, link it into each agent's own skills directory. From your code-review-server checkout, for Claude Code:
 

@@ -181,7 +181,7 @@ func (prb PRToOrgBridge) Identifier() string {
 }
 
 func (prb PRToOrgBridge) GetTags() []string {
-	tags := []string{*prb.PR.Head.Repo.Name}
+	tags := []string{forge.HeadRepoName(prb.PR)}
 	if *prb.PR.Draft {
 		tags = append(tags, "draft")
 	} else if prb.PR.MergedAt != nil {
@@ -233,7 +233,7 @@ func (prb PRToOrgBridge) Details() []string {
 
 	details = append(details, author_string+"\n")
 
-	details = append(details, fmt.Sprintf("Branch: %s\n", *prb.PR.Head.Label))
+	details = append(details, fmt.Sprintf("Branch: %s\n", prb.PR.GetHead().GetLabel()))
 
 	reviewers := strings.Join(utils.Map(prb.PR.RequestedReviewers, getReviewerName), ", ")
 	if reviewers != "" {
@@ -284,7 +284,7 @@ func (prb PRToOrgBridge) Details() []string {
 		if auxData != nil && auxData.CIStatus != nil {
 			ciInfo = *auxData.CIStatus
 		} else {
-			ciInfo = forge.ForPR(prb.PR).CIStatus(*prb.PR.Base.Repo.Owner.Login, *prb.PR.Head.Repo.Name, *prb.PR.Head.Label)
+			ciInfo = forge.ForPR(prb.PR).CIStatus(*prb.PR.Base.Repo.Owner.Login, forge.HeadRepoName(prb.PR), prb.PR.GetHead().GetLabel())
 		}
 		if len(ciInfo.Statuses) > 0 {
 			details = append(details, fmt.Sprintf("*** %s CI Status\n", ciInfo.OverallStatus))

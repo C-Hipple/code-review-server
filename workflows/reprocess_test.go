@@ -63,7 +63,7 @@ func seedReprocessAuxData(t *testing.T, owner, repo string, number int) {
 // nothing found about it.
 func reprocess(db *database.DB, wfs []Workflow, pr *github.PullRequest) sectionSync {
 	key := PRKey{Owner: pr.GetBase().GetRepo().GetOwner().GetLogin(), Repo: pr.GetBase().GetRepo().GetName(), Number: pr.GetNumber()}
-	return applyReprocessedPR(db, wfs, key, pr, reprocessAuxData())
+	return applyReprocessedPR(db, wfs, key, pr, reprocessAuxData(), reprocessSource)
 }
 
 func matchAllFilter(prs []*github.PullRequest) []*github.PullRequest {

@@ -2,6 +2,7 @@ package git_tools
 
 import (
 	"bytes"
+	"compress/gzip"
 	"container/list"
 	"io"
 	"log/slog"
@@ -26,13 +27,17 @@ import (
 // is in the rate limit, not the round trip.
 
 const (
-	// responseCacheMaxBytes bounds the bodies held across every entry. A
-	// cycle revalidates a few hundred replies, most of them a few kilobytes;
-	// diffs are the big ones.
+	// responseCacheMaxBytes bounds the bodies held across every entry, as
+	// compressed. It has to hold everything a cycle asks for, since the next
+	// one asks for it all again: once that doesn't fit, much of it is gone by
+	// the time it is wanted, and is charged for every cycle. With a few
+	// hundred PRs and busy CI it can be more than this as GitHub sends it,
+	// most of it check runs, which compress to a tenth or less.
 	responseCacheMaxBytes = 64 << 20
-	// responseCacheMaxEntryBytes is the largest body kept. A bigger one — the
-	// diff of a huge PR — passes through uncached rather than evicting a
-	// hundred small entries to make room for itself.
+	// responseCacheMaxEntryBytes is the largest body kept, before it is
+	// compressed. A bigger one — the diff of a huge PR — passes through
+	// uncached rather than evicting a hundred small entries to make room for
+	// itself.
 	responseCacheMaxEntryBytes = 8 << 20
 	// responseCacheEntryOverhead approximates what an entry's key and headers
 	// cost on top of its body, so a cache of tiny bodies is bounded too.
@@ -53,7 +58,8 @@ type HTTPCacheStats struct {
 	// replaced an older copy there.
 	Stored  int64
 	Entries int
-	Bytes   int64
+	// Bytes is what the entries take up, their bodies compressed.
+	Bytes int64
 }
 
 // GetHTTPCacheStats reports the REST response cache's counters.
@@ -68,11 +74,24 @@ type cachedResponse struct {
 	etag         string
 	lastModified string
 	header       http.Header
-	body         []byte
+	gzipped      []byte // the body
+	length       int64  // the body's, uncompressed
 }
 
 func (e *cachedResponse) size() int64 {
-	return int64(len(e.body)) + responseCacheEntryOverhead
+	return int64(len(e.gzipped)) + responseCacheEntryOverhead
+}
+
+// compress gzips a body for keeping, as fast as gzip goes: at that, GitHub's
+// JSON already shrinks some tenfold and a diff threefold, in well under a
+// millisecond for most.
+func compress(body []byte) []byte {
+	var buf bytes.Buffer
+	// Neither a valid level nor a write to memory can fail.
+	w, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	w.Write(body)
+	w.Close()
+	return bytes.Clone(buf.Bytes()) // without the buffer's spare capacity
 }
 
 // headersOfTheBody describe the stored body, so a 304's copies of them — if it
@@ -89,7 +108,11 @@ var headersOfTheBody = map[string]bool{
 // replyTo turns GitHub's 304 for req into the cached reply. The 304's own
 // headers — its rate limit reading above all — replace the stored ones, except
 // those describing the body, which is the stored one.
-func (e *cachedResponse) replyTo(req *http.Request, notModified *http.Response) *http.Response {
+func (e *cachedResponse) replyTo(req *http.Request, notModified *http.Response) (*http.Response, error) {
+	body, err := gzip.NewReader(bytes.NewReader(e.gzipped))
+	if err != nil {
+		return nil, err
+	}
 	header := e.header.Clone()
 	for name, values := range notModified.Header {
 		if !headersOfTheBody[name] {
@@ -106,17 +129,17 @@ func (e *cachedResponse) replyTo(req *http.Request, notModified *http.Response) 
 		ProtoMajor:    notModified.ProtoMajor,
 		ProtoMinor:    notModified.ProtoMinor,
 		Header:        header,
-		Body:          io.NopCloser(bytes.NewReader(e.body)),
-		ContentLength: int64(len(e.body)),
+		Body:          body,
+		ContentLength: e.length,
 		Request:       req,
-	}
+	}, nil
 }
 
 // responseCache holds replies by request, evicting the least recently used
-// once the bodies outgrow maxBytes.
+// once they outgrow maxBytes.
 type responseCache struct {
-	maxBytes      int64
-	maxEntryBytes int64
+	maxBytes      int64 // compressed
+	maxEntryBytes int64 // uncompressed
 
 	mu      sync.Mutex
 	entries map[string]*list.Element // each holding a *cachedResponse
@@ -214,7 +237,8 @@ func (c *responseCache) store(key string, resp *http.Response) (*http.Response, 
 		etag:         etag,
 		lastModified: lastModified,
 		header:       resp.Header.Clone(),
-		body:         body,
+		gzipped:      compress(body),
+		length:       int64(len(body)),
 	})
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
@@ -267,7 +291,7 @@ func (t *revalidatingRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 		resp.Body.Close()
 		t.cache.notModified.Add(1)
 		slog.Debug("GitHub reply unchanged; serving the cached copy", "url", req.URL.String())
-		return cached.replyTo(req, resp), nil
+		return cached.replyTo(req, resp)
 	case resp.StatusCode == http.StatusOK:
 		return t.cache.store(key, resp)
 	}

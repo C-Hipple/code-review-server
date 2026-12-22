@@ -529,7 +529,7 @@ Mergeability = "graphql"  # long review lists in busy repos: fifty PRs a request
 
 Review-thread resolution (the *Resolved* badges) always uses GraphQL, since REST doesn't report it.
 
-The REST replies are kept in memory (up to 64 MB), so the cache starts empty when the server does. After every cycle the `GitHub rate limit post-cycle` log line reports `not_modified_this_cycle` — how many requests GitHub answered 304 — and the GraphQL budget left (`graphql_remaining`) next to the REST one.
+The REST replies are kept in memory (up to 64 MB, compressed), so the cache starts empty when the server does. After every cycle the `GitHub rate limit post-cycle` log line reports `not_modified_this_cycle` — how many requests GitHub answered 304 — and the GraphQL budget left (`graphql_remaining`) next to the REST one.
 
 When the REST budget is down to its last few requests, the server holds its reads until it resets, so a cycle, or a sync you ask for, can take that much longer. Submitting a review, replying and merging don't wait: they are sent, and fail at once if GitHub refuses them. What is left is judged by GitHub's own replies. Its `/rate_limit` endpoint, which `gh api rate_limit` prints, can show thousands of requests left while those for a PR's reviews and CI are being refused, since GitHub can count them apart from what it reports there.
 

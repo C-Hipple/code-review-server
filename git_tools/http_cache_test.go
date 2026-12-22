@@ -234,7 +234,7 @@ func TestResponseCacheKeepsTheStoredLinkHeader(t *testing.T) {
 
 func TestResponseCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
 	entry := func(key string) *cachedResponse {
-		return &cachedResponse{key: key, etag: `"` + key + `"`, body: []byte("body")}
+		return &cachedResponse{key: key, etag: `"` + key + `"`, gzipped: compress([]byte("body"))}
 	}
 	// Room for exactly three entries.
 	cache := newResponseCache(3*entry("a").size(), 1<<10)
@@ -254,6 +254,32 @@ func TestResponseCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
 	}
 	if stats := cache.stats(); stats.Entries != 3 || stats.Bytes != 3*entry("a").size() {
 		t.Errorf("stats = %+v, want 3 entries filling the cache exactly", stats)
+	}
+}
+
+// Replies are held compressed, so ones that wouldn't fit as GitHub sent them do
+// — and they come back exactly as it did.
+func TestResponseCacheHoldsMoreThanItsSizeInReplies(t *testing.T) {
+	const maxBytes = 64 << 10
+	body := `[` + strings.Repeat(`{"name":"build","status":"completed","html_url":"https://github.com/acme/widgets/runs/1"},`, 500) + `{}]`
+	srv := newETagServer(t, body)
+	cache := newResponseCache(maxBytes, 1<<20)
+	client := cachingClient(cache)
+
+	const replies = 10
+	if len(body)*replies < 4*maxBytes {
+		t.Fatalf("%d replies of %d bytes don't test a %d byte cache", replies, len(body), maxBytes)
+	}
+	for range 2 {
+		for i := range replies {
+			resp, got := get(t, client, fmt.Sprintf("%s/commits/%d/check-runs", srv.URL, i))
+			if got != body || resp.ContentLength != int64(len(body)) {
+				t.Fatalf("reply %d = %d bytes, declared as %d, want the %d sent", i, len(got), resp.ContentLength, len(body))
+			}
+		}
+	}
+	if stats := cache.stats(); stats.NotModified != replies || stats.Entries != replies || stats.Bytes > maxBytes {
+		t.Errorf("stats = %+v, want all %d replies held and answered 304 the second time", stats, replies)
 	}
 }
 

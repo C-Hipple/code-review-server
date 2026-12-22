@@ -59,18 +59,19 @@ type TeamRef = forge.TeamRef
 // team, or the authenticated user personally, together with where its review
 // stands and how it relates to whoever is looking at the list.
 type TeamReviewStatus struct {
-	// Name is the team's display name, or the user's login for a personal
-	// request (Personal is what tells the two apart).
+	// Name is the team's display name, or the user's login for their personal
+	// entry (Personal is what tells the two apart).
 	Name string `json:"name"`
 	Slug string `json:"slug"`
 	Org  string `json:"org"`
 	// Status is one of the TeamReview* constants above.
 	Status string `json:"status"`
 	// Mine is true when the authenticated user is on this team (always true
-	// for a personal request), which is what makes a row's chip stand out.
+	// for the personal entry), which is what makes a row's chip stand out.
 	Mine bool `json:"mine"`
-	// Personal marks the pseudo-entry for a review GitHub asked the
-	// authenticated user for directly rather than through a team.
+	// Personal marks the pseudo-entry for the authenticated user themselves:
+	// GitHub asked them directly rather than through a team, or they have
+	// reviewed the PR.
 	Personal bool `json:"personal"`
 }
 
@@ -495,7 +496,8 @@ type TeamReviewInput struct {
 	// leaves every entry unhighlighted rather than guessing.
 	MyLogin string
 	// Personal is true when the user was asked to review directly rather than
-	// through a team, and PersonalPending true while that request is open.
+	// through a team, or has reviewed; PersonalPending is true while a direct
+	// request is open.
 	Personal        bool
 	PersonalPending bool
 	// Decisions is LatestReviewDecisions over the PR's reviews.

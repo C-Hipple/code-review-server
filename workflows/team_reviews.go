@@ -92,7 +92,11 @@ func resolvePRTeamReviews(f forge.Forge, apiCalls *apiCallCounter, key PRKey,
 
 	myLogin := currentLogin(f)
 	personalPending := myLogin != "" && requestedFrom(pr, myLogin)
-	personal = personal || personalPending
+	// Having reviewed puts the user on the row too, asked or not — but not on
+	// their own PR, where replying to a thread counts as a review.
+	reviewed := myLogin != "" && !strings.EqualFold(pr.GetUser().GetLogin(), myLogin) &&
+		hasReviewed(reviews, myLogin)
+	personal = personal || personalPending || reviewed
 
 	// First sight of this PR: ask for the full request history, which is the
 	// only way to learn about requests GitHub has already cleared.
@@ -176,6 +180,18 @@ func myTeamKeys(f forge.Forge) map[string]bool {
 		keys[ref] = true
 	}
 	return keys
+}
+
+// hasReviewed reports whether login has submitted a review on the PR, a
+// comment-only one included. A review still being written doesn't count.
+func hasReviewed(reviews []*github.PullRequestReview, login string) bool {
+	for _, review := range reviews {
+		if review != nil && strings.EqualFold(review.GetUser().GetLogin(), login) &&
+			!strings.EqualFold(review.GetState(), "PENDING") {
+			return true
+		}
+	}
+	return false
 }
 
 // requestedFrom reports whether login has an open personal review request on

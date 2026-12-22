@@ -465,8 +465,8 @@ func (r *OrgRenderer) mergeConflicts(status string, number int, repo string) boo
 // headCI sums up the CI on an open (TODO) or draft (WAITING) PR's head commit
 // for its row on the review list, from the caches alone: the head SHA the last
 // fetch recorded, and that commit's statuses and check runs. Each workflow
-// cycle refreshes those for the open PRs it lists (a draft's at each push),
-// and webhook deliveries patch them as checks finish. A closed or merged PR
+// cycle refreshes those for the open PRs it lists, drafts included, and
+// webhook deliveries patch them as checks finish. A closed or merged PR
 // has nothing left to fix, so it reports none. Like mergeConflicts it never
 // fails a render: anything unreadable just leaves the row without CI.
 func (r *OrgRenderer) headCI(status string, number int, repo string) git_tools.CISummary {

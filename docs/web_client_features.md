@@ -216,8 +216,8 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
   this PR a review. The color is the team's status: green approved, red changes
   requested, blue reviewed-but-unattributable, amber still waiting when it is one of
   your teams, grey when it is somebody else's. The weight and the italic carry the
-  relationship — your teams are bold, a request made of you directly is bold italic
-  and labelled `@login`, other teams are dimmed — and the tooltip spells out both.
+  relationship — your teams are bold, your own entry (asked directly, or you have
+  reviewed, drafts included) is bold italic and labelled `@login`, other teams are dimmed — and the tooltip spells out both.
   Chips appear once a workflow cycle has resolved the PR's teams.
 - **Non-PR items** — items with `number <= 0` render as "Non-PR item" and are not
   clickable.

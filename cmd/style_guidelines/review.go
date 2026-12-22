@@ -72,6 +72,9 @@ type reviewInput struct {
 	diff     string
 	metadata pluginkit.PRMetadata
 	guide    *styleGuide
+	// workspace is the repository's checkout, for the rules a diff alone can't
+	// settle; nil when there is none.
+	workspace *pluginkit.Workspace
 	// headLines is the diff's annotatable lines by file, which a finding is
 	// checked against before the model is believed about where it is.
 	headLines map[string]map[int]pluginkit.HeadLine
@@ -148,6 +151,20 @@ func verdictsTool() pluginkit.ChatTool {
 	}
 }
 
+// tools are what both phases work with: the guide, and the checkout if there
+// is one.
+func (in reviewInput) tools() []pluginkit.Tool {
+	return append(guideTools(in.guide), pluginkit.StandardTools(pluginkit.ToolOptions{Workspace: in.workspace})...)
+}
+
+// describeCheckout says, for the prompt, what can be seen beyond the diff.
+func (in reviewInput) describeCheckout() string {
+	if in.workspace == nil {
+		return "There is no checkout of the repository: the diff is all the code you can see."
+	}
+	return in.workspace.Describe()
+}
+
 // context is the part of the prompt both phases share: the PR, its diff and
 // the guide.
 func (in reviewInput) context() string {
@@ -165,9 +182,13 @@ func (in reviewInput) context() string {
 
 %s
 
+## Checkout
+
+%s
+
 ## Style Guide
 
-%s`, in.metadata.Context(), fileList, rendered, pluginkit.DiffLegend, in.guide.promptSection())
+%s`, in.metadata.Context(), fileList, rendered, pluginkit.DiffLegend, in.describeCheckout(), in.guide.promptSection())
 }
 
 const findSystem = `You are a code reviewer checking a pull request against a team's style guide.
@@ -190,6 +211,9 @@ break it.
   backend, tests, scripts) or directory does not apply to files outside it.
 - Only flag what the guide actually says. Your own taste, or conventions the
   guide doesn't state, are not findings.
+- Some rules turn on code outside the diff: who calls a function, whether a
+  state can arise. Check that in the checkout before flagging a line, and say in
+  the remark what you found. If you can't see enough to tell, don't flag it.
 - Only flag lines marked "+": the PR is not to blame for code it didn't touch.
 - filename is one of the paths under Files, copied exactly, and line is the
   number shown beside the line. Removed lines have no number and cannot be
@@ -239,7 +263,9 @@ For each finding, read the rule where the guide states it and decide:
    convention on production code.
 3. Does the line break it? Look at the line and its context in the diff.
    Reject a finding the line doesn't actually break, or one about a line the
-   PR didn't add.
+   PR didn't add. When the finding rests on code outside the diff (nothing
+   calls this, that state can't arise), look in the checkout for the case that
+   disproves it, and reject the finding if you find one or can't tell.
 4. Is it a duplicate? Keep one of several findings on the same line for the
    same rule, and reject the rest.
 
@@ -390,7 +416,7 @@ type reviewResult struct {
 // answer is a submit_findings call.
 func findViolations(ctx context.Context, model pluginkit.ChatModel, in reviewInput) (findingsAnswer, agentStats, error) {
 	var answer findingsAnswer
-	agent := pluginkit.Agent{Model: model, System: findSystem, Tools: guideTools(in.guide), MaxTurns: findTurns}
+	agent := pluginkit.Agent{Model: model, System: findSystem, Tools: in.tools(), MaxTurns: findTurns}
 	res, err := agent.Run(ctx, pluginkit.Task{
 		Prompt: in.findPrompt(),
 		Submit: &pluginkit.Submit{ChatTool: findingsTool(), Accept: in.acceptFindings(&answer)},
@@ -401,7 +427,7 @@ func findViolations(ctx context.Context, model pluginkit.ChatModel, in reviewInp
 // validateFindings runs the second phase, in a fresh conversation.
 func validateFindings(ctx context.Context, model pluginkit.ChatModel, in reviewInput, candidates []finding) (verdictsAnswer, agentStats, error) {
 	var answer verdictsAnswer
-	agent := pluginkit.Agent{Model: model, System: validateSystem, Tools: guideTools(in.guide), MaxTurns: validateTurns}
+	agent := pluginkit.Agent{Model: model, System: validateSystem, Tools: in.tools(), MaxTurns: validateTurns}
 	res, err := agent.Run(ctx, pluginkit.Task{
 		Prompt: in.validatePrompt(candidates),
 		Submit: &pluginkit.Submit{ChatTool: verdictsTool(), Accept: acceptVerdicts(len(candidates), &answer)},

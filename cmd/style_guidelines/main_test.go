@@ -271,6 +271,37 @@ func TestPromptsCarryTheGuideDiffAndContext(t *testing.T) {
 	}
 }
 
+// TestCheckoutToolsNeedACheckout: the repository tools are offered, and the
+// prompt mentions them, only when there is a checkout to read.
+func TestCheckoutToolsNeedACheckout(t *testing.T) {
+	in := newReviewInput(sampleDiff, pluginkit.PRMetadata{}, singleFileGuide())
+	names := func() string {
+		var names []string
+		for _, tl := range in.tools() {
+			names = append(names, tl.Name)
+		}
+		return strings.Join(names, " ")
+	}
+	if got := names(); got != "search_style_guide read_style_guide" {
+		t.Errorf("tools without a checkout = %s", got)
+	}
+	if !strings.Contains(in.findPrompt(), "There is no checkout") {
+		t.Error("prompt should say the diff is all there is")
+	}
+
+	workspace, err := pluginkit.NewWorkspace(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.workspace = workspace
+	if got := names(); !strings.Contains(got, "read_style_guide") || !strings.Contains(got, "search_code") {
+		t.Errorf("tools with a checkout = %s", got)
+	}
+	if prompt := in.validatePrompt(nil); !strings.Contains(prompt, workspace.Describe()) {
+		t.Error("prompt should describe the checkout")
+	}
+}
+
 func TestPromptWithoutHunks(t *testing.T) {
 	prompt := newReviewInput("not a diff at all", pluginkit.PRMetadata{}, singleFileGuide()).findPrompt()
 	if !strings.Contains(prompt, "not a diff at all") {

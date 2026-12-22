@@ -14,7 +14,8 @@ import (
 // docs/plugins.md: a markdown body holding the compliance report, plus an
 // annotation on each line of the diff that breaks one of the user's rules.
 // The review is two agentic phases (see review.go), each a tool loop over the
-// style guide, which may be one Markdown file or a directory of them.
+// style guide, which may be one Markdown file or a directory of them, and the
+// repository's checkout when there is one.
 
 const (
 	// runTimeout keeps the whole run inside the server's five-minute plugin
@@ -70,7 +71,11 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
-	result, err := review(ctx, model, newReviewInput(*diff, metadata, guide))
+	in := newReviewInput(*diff, metadata, guide)
+	if in.workspace, err = pluginkit.WorkspaceFor(metadata); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v; reviewing the diff alone\n", err)
+	}
+	result, err := review(ctx, model, in)
 	if err != nil {
 		fmt.Printf("Error calling %s: %v\n", model, err)
 		os.Exit(1)

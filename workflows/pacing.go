@@ -31,10 +31,10 @@ const (
 	// costsKept is how many cycles of each kind are remembered. It is more
 	// than costSamples because only the comparable ones count (expected).
 	costsKept = 20
-	// repliesCachedFor is how long after a cycle the next can count on most of
-	// its replies being unchanged and so free. It is longer than a cycle ever
+	// repliesFreshFor is how long after a cycle the next still finds nearly all
+	// of its replies unchanged and so free. It is longer than a cycle ever
 	// waits for a reset, which is an hour.
-	repliesCachedFor = 2 * time.Hour
+	repliesFreshFor = 2 * time.Hour
 	// costHistory is how far back a new process looks for what cycles cost.
 	costHistory = 7 * 24 * time.Hour
 	// resetGrace is how long past a budget's reset to wait, for a clock
@@ -42,16 +42,35 @@ const (
 	resetGrace = 2 * time.Second
 )
 
+// cachedReplies is what a cycle has to go on in the response cache, whose
+// replies cost nothing to ask for again while they are unchanged. It makes one
+// cycle cost many times what another does, for the same requests.
+type cachedReplies int
+
+const (
+	noReplies    cachedReplies = iota // a process's first cycle: the cache starts empty
+	oldReplies                        // the last cycle's, from hours ago, as for webhooks' periodic refreshes
+	freshReplies                      // the last cycle's, from within repliesFreshFor
+)
+
+// cachedSince is what a cycle finds cached when the last one was at last.
+func cachedSince(last, now time.Time) cachedReplies {
+	switch {
+	case last.IsZero():
+		return noReplies
+	case now.Sub(last) < repliesFreshFor:
+		return freshReplies
+	}
+	return oldReplies
+}
+
 // cycleCost is what GitHub was asked for over a cycle, with whatever else the
 // server asked for since the one before.
 type cycleCost struct {
 	sent    int // REST requests
 	charged int // the REST requests that counted: those not answered 304
 	graphQL int // GraphQL points
-	// warm is whether the cycle found most replies in the response cache,
-	// which starts empty with the process. The first cycle doesn't, and can
-	// be charged many times what the next is.
-	warm bool
+	cached  cachedReplies
 }
 
 // pastCycles is what cycles of one kind have cost, oldest first.
@@ -59,12 +78,6 @@ type pastCycles struct {
 	costs []cycleCost
 	// ranAt is when this process last finished one.
 	ranAt time.Time
-}
-
-// warm reports whether a cycle starting now would find most of its replies in
-// the response cache.
-func (c *pastCycles) warm(now time.Time) bool {
-	return !c.ranAt.IsZero() && now.Sub(c.ranAt) < repliesCachedFor
 }
 
 func (c *pastCycles) add(cost cycleCost) {
@@ -75,27 +88,25 @@ func (c *pastCycles) add(cost cycleCost) {
 }
 
 // expected is what a cycle starting now should be charged at most, in REST
-// requests and GraphQL points. One that will find its replies cached is judged
-// by others that did, when there are any; one that won't pays for every request.
+// requests and GraphQL points: what others that had as much cached were, or
+// for want of any, as if it had nothing cached and paid for every request.
 func (c *pastCycles) expected(now time.Time) (core, graphQL int) {
-	warm := c.warm(now)
-	costs := c.costs
-	if warm {
-		var comparable []cycleCost
-		for _, cost := range costs {
-			if cost.warm {
-				comparable = append(comparable, cost)
-			}
-		}
-		if len(comparable) > 0 {
-			costs = comparable
+	cached := cachedSince(c.ranAt, now)
+	var comparable []cycleCost
+	for _, cost := range c.costs {
+		if cost.cached == cached {
+			comparable = append(comparable, cost)
 		}
 	}
-	for _, cost := range costs[max(0, len(costs)-costSamples):] {
-		if warm {
-			core = max(core, cost.charged)
-		} else {
+	paysForAll := cached == noReplies || len(comparable) == 0
+	if paysForAll {
+		comparable = c.costs
+	}
+	for _, cost := range comparable[max(0, len(comparable)-costSamples):] {
+		if paysForAll {
 			core = max(core, cost.sent)
+		} else {
+			core = max(core, cost.charged)
 		}
 		graphQL = max(graphQL, cost.graphQL)
 	}
@@ -162,6 +173,7 @@ func (p *cyclePacer) left(now time.Time) hourlyBudgets {
 // resume takes in the cycles recorded before this process started, oldest
 // first: what they cost, and what they left of the REST budget.
 func (p *cyclePacer) resume(rows []database.APICallStatsRow, now time.Time) {
+	last := map[*pastCycles]time.Time{}
 	for _, row := range rows {
 		resetAt, err := time.Parse(time.RFC3339, row.RateLimitResetAt)
 		if err == nil && resetAt.After(now) && row.RateLimitLimit > 0 &&
@@ -173,13 +185,19 @@ func (p *cyclePacer) resume(rows []database.APICallStatsRow, now time.Time) {
 		if row.Requests < 0 {
 			continue // from before a cycle's traffic was recorded
 		}
-		p.cycles(row.Mode).add(cycleCost{
+		cycles := p.cycles(row.Mode)
+		cost := cycleCost{
 			sent:    int(row.Requests),
 			charged: int(row.Requests - row.NotModified),
 			graphQL: int(row.GraphQLRequests),
-			// The row doesn't say, but its replies do.
-			warm: row.NotModified*2 >= row.Requests,
-		})
+		}
+		// The row doesn't say whether it was its process's first, but one with
+		// nothing cached is charged for most of what it asks for.
+		if row.NotModified*2 >= row.Requests {
+			cost.cached = cachedSince(last[cycles], row.RecordedAt)
+		}
+		last[cycles] = row.RecordedAt
+		cycles.add(cost)
 	}
 }
 
@@ -191,7 +209,7 @@ func (p *cyclePacer) finished(mode string, cost cycleCost, left hourlyBudgets, s
 	now = now.Round(0)
 	p.carried = git_tools.RateLimitStatus{}
 	cycles := p.cycles(mode)
-	cost.warm = cycles.warm(start)
+	cost.cached = cachedSince(cycles.ranAt, start)
 	cycles.add(cost)
 	cycles.ranAt = now
 	if mode == database.CycleModeWebhook {

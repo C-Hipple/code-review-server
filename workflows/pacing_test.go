@@ -26,7 +26,7 @@ func budgetOf(remaining int, now time.Time, reset time.Duration) git_tools.RateL
 // at now, each charged charged requests of the 2,000 it sent.
 func warmPacer(charged int, now time.Time) *cyclePacer {
 	p := &cyclePacer{}
-	p.full.costs = []cycleCost{{sent: 2000, charged: 2000}, {sent: 2000, charged: charged, warm: true}}
+	p.full.costs = []cycleCost{{sent: 2000, charged: 2000}, {sent: 2000, charged: charged, cached: freshReplies}}
 	p.full.ranAt = now
 	return p
 }
@@ -128,7 +128,7 @@ func TestCyclesArePacedByGraphQLToo(t *testing.T) {
 func TestExpectedCost(t *testing.T) {
 	now := time.Now()
 	stats := func(mode string, requests, notModified int64) database.APICallStatsRow {
-		return database.APICallStatsRow{Mode: mode, Requests: requests, NotModified: notModified, GraphQLRequests: 4}
+		return database.APICallStatsRow{Mode: mode, RecordedAt: now, Requests: requests, NotModified: notModified, GraphQLRequests: 4}
 	}
 	p := &cyclePacer{}
 	if core, graphQL := p.full.expected(now); core != 1 || graphQL != 0 {
@@ -160,8 +160,54 @@ func TestExpectedCost(t *testing.T) {
 		t.Errorf("a webhook cycle is expected to cost %d, want 10", core)
 	}
 
-	now = now.Add(repliesCachedFor)
+	now = now.Add(repliesFreshFor)
 	check("once the cached replies are old", 2150)
+}
+
+// Webhooks' periodic full refreshes run hours apart. Replies are still cached by
+// then, though more of them have changed, so one is judged by what the others
+// were charged, not by everything it asks for.
+func TestARefreshHoursLaterIsJudgedByOthersLikeIt(t *testing.T) {
+	const apart = 6 * time.Hour
+	now := time.Now()
+	plenty := func() hourlyBudgets {
+		return hourlyBudgets{core: budgetOf(5000, now, time.Hour), graphQL: budgetOf(5000, now, time.Hour)}
+	}
+	check := func(p *cyclePacer, when string, want int) {
+		t.Helper()
+		if core, _ := p.full.expected(now); core != want {
+			t.Errorf("%s: expected %d, want %d", when, core, want)
+		}
+	}
+
+	p := &cyclePacer{}
+	p.finished(fullRefresh, cycleCost{sent: 4000, charged: 4000}, plenty(), now, now)
+	now = now.Add(10 * time.Minute)
+	p.finished(fullRefresh, cycleCost{sent: 4000, charged: 200}, plenty(), now, now)
+	now = now.Add(apart)
+	check(p, "with only a refresh minutes after another to go by", 4000)
+	p.finished(fullRefresh, cycleCost{sent: 4000, charged: 900}, plenty(), now, now)
+	check(p, "minutes after it", 200)
+	now = now.Add(apart)
+	check(p, "with one hours after another to go by", 900)
+	left := hourlyBudgets{core: budgetOf(2500, now, 30*time.Minute), graphQL: budgetOf(5000, now, time.Hour)}
+	if hold := p.hold(fullRefresh, left, now); hold > 0 {
+		t.Errorf("held %v with room for what it should be charged", hold)
+	}
+
+	// Rows say how far apart cycles ran, so a new process knows it too.
+	var rows []database.APICallStatsRow
+	for i, charged := range []int64{4000, 200, 900} {
+		at := now.Add([]time.Duration{-apart - 20*time.Minute, -apart - 10*time.Minute, 0}[i])
+		rows = append(rows, database.APICallStatsRow{Mode: fullRefresh, RecordedAt: at, Requests: 4000, NotModified: 4000 - charged})
+	}
+	p = &cyclePacer{}
+	p.resume(rows, now)
+	check(p, "before a new process's first cycle", 4000)
+	p.full.ranAt = now
+	check(p, "minutes after a new process's cycle", 200)
+	p.full.ranAt = now.Add(-apart)
+	check(p, "hours after a new process's cycle", 900)
 }
 
 // Until this process has run a cycle, the last one's reading of the budget
@@ -248,7 +294,7 @@ func TestADayOfCyclesStaysWithinTheRateLimit(t *testing.T) {
 				used += cost
 				lowest = min(lowest, limit-used)
 				cycles++
-				p.finished(pollingCycle, cycleCost{sent: 4400, charged: cost}, left(), began, now)
+				p.finished(pollingCycle, cycleCost{sent: min(2*tt.charged, 4400), charged: cost}, left(), began, now)
 				advance(sleep)
 			}
 			t.Logf("%d cycles, never under %d requests left", cycles, lowest)

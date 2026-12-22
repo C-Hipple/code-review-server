@@ -540,7 +540,7 @@ When the REST budget is down to its last few requests, the server holds its read
 
 A cycle that fetches every PR can cost hundreds of requests, so the server spaces them by what is left of the hour's budget rather than running them `SleepDuration` apart until it is gone:
 
-- **After each one**, it works out how many more the budget has room for before it resets, going by what the dearest of the last three was charged, and spreads them evenly over the time left. When that is more often than every `SleepDuration` minutes, `SleepDuration` stands: cheap cycles, or a full budget, change nothing.
+- **After each one**, it works out how many more the budget has room for before it resets, going by what the dearest of the last three like it was charged (a cycle that finds GitHub's earlier replies cached costs far less than the first after a restart), and spreads them evenly over the time left. When that is more often than every `SleepDuration` minutes, `SleepDuration` stands: cheap cycles, or a full budget, change nothing.
 - **Before each one**, it reads the budget again, since other things spend it too. A cycle there is no longer room for waits until the budget resets, which is never more than an hour.
 - **A fifth of the budget is left alone** (1,000 of 5,000 requests), for opening and syncing PRs, submitting reviews, webhook deliveries, anything else using the token, and a cycle that costs more than expected.
 

@@ -42,13 +42,24 @@ func sectionPRsWorkflowName(section string) string {
 }
 
 // SectionPRsWorkflow keeps the PRs someone put into a section there, until
-// they close or are taken out.
+// they close or are taken out, or stop being the drafts they were added as in a
+// section for drafts.
 type SectionPRsWorkflow struct {
 	SectionTitle string
 	IncludeDiff  bool
 	// Notify is whether a PR joining the section is worth a desktop
 	// notification: it is when it would be for any workflow writing into it.
 	Notify bool
+	// DraftsOnly is whether every configured workflow writing into the
+	// section takes only drafts. A PR added to such a section as a draft
+	// leaves it once it is ready for review, as one they list does.
+	DraftsOnly bool
+}
+
+// outgrown reports whether pr, on record as added, was added as a draft to a
+// section for drafts and is ready for review now.
+func (w SectionPRsWorkflow) outgrown(added database.SectionPR, pr *github.PullRequest) bool {
+	return w.DraftsOnly && added.Draft && !pr.GetDraft()
 }
 
 // sectionPRsWorkflows returns a workflow for each section of cfg that PRs
@@ -81,12 +92,14 @@ func sectionPRsWorkflows(cfg config.Config) []Workflow {
 // false when no configured workflow writes into the section.
 func sectionPRsWorkflow(cfg config.Config, section string) (wf SectionPRsWorkflow, ok bool) {
 	wf.SectionTitle = section
+	wf.DraftsOnly = true
 	for _, raw := range cfg.RawWorkflows {
 		if raw.SectionTitle != section {
 			continue
 		}
 		ok = true
 		wf.IncludeDiff = wf.IncludeDiff || raw.IncludeDiff
+		wf.DraftsOnly = wf.DraftsOnly && slices.Contains(raw.Filters, "FilterIsDraft")
 		if raw.DesktopNotifications != nil {
 			wf.Notify = wf.Notify || *raw.DesktopNotifications
 		} else {
@@ -105,29 +118,30 @@ func (w SectionPRsWorkflow) includesDiff() bool        { return w.IncludeDiff }
 // that one that can't be costs only itself.
 func (w SectionPRsWorkflow) GetPRRequirements() []PRRequirement { return nil }
 
-// membershipOf: a PR belongs while it is on record and open.
+// membershipOf: a PR belongs while it is on record and open, and hasn't
+// outgrown the section.
 func (w SectionPRsWorkflow) membershipOf(pr *github.PullRequest, _ bool) membership {
 	db := config.C().DB
 	if db == nil {
 		return memberUnknown
 	}
 	repo := pr.GetBase().GetRepo()
-	added, err := db.HasSectionPR(database.SectionPR{
+	added, err := db.GetSectionPR(database.SectionPR{
 		Section: w.SectionTitle, Owner: repo.GetOwner().GetLogin(), Repo: repo.GetName(), Number: pr.GetNumber(),
 	})
 	switch {
 	case err != nil:
 		slog.Error("Failed to look up whether a PR was added to a section", "section", w.SectionTitle, "error", err)
 		return memberUnknown
-	case added && pr.GetState() == "open":
+	case added != nil && pr.GetState() == "open" && !w.outgrown(*added, pr):
 		return memberYes
 	default:
 		return memberNo
 	}
 }
 
-// Run brings the section's added PRs up to date. One that has closed is
-// forgotten, which releases its claim when the cycle ends
+// Run brings the section's added PRs up to date. One that has closed, or
+// outgrown the section, is forgotten, which releases its claim when the cycle ends
 // (releaseRemovedSectionPRs); one that couldn't be fetched keeps its row as
 // it is.
 func (w SectionPRsWorkflow) Run(_ []*github.PullRequest, c chan FileChanges, wg *sync.WaitGroup) (RunResult, error) {
@@ -199,7 +213,7 @@ type addedPR struct {
 }
 
 // fetch gets an added PR and what its row shows, or nil when it couldn't be
-// fetched, or has closed and was forgotten.
+// fetched, or has left the section and was forgotten.
 func (w SectionPRsWorkflow) fetch(db *database.DB, ref database.SectionPR) *addedPR {
 	key := PRKey{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number}
 	f := key.Forge()
@@ -214,6 +228,13 @@ func (w SectionPRsWorkflow) fetch(db *database.DB, ref database.SectionPR) *adde
 		slog.Info("A PR added to a section has closed", "section", w.SectionTitle, "owner", ref.Owner, "repo", ref.Repo, "pr", ref.Number)
 		if _, err := db.RemoveSectionPR(ref); err != nil {
 			slog.Error("Failed to forget a closed PR added to a section", "section", w.SectionTitle, "pr", ref.Number, "error", err)
+		}
+		return nil
+	}
+	if w.outgrown(ref, pr) {
+		slog.Info("A draft added to a section for drafts is ready for review", "section", w.SectionTitle, "owner", ref.Owner, "repo", ref.Repo, "pr", ref.Number)
+		if err := db.RemoveDraftSectionPR(ref); err != nil {
+			slog.Error("Failed to forget a PR added to a section as a draft", "section", w.SectionTitle, "pr", ref.Number, "error", err)
 		}
 		return nil
 	}
@@ -307,7 +328,7 @@ func releaseSectionPR(section *database.Section, item *database.Item) {
 		SectionID:    section.ID,
 		SectionName:  section.SectionName,
 		WorkflowName: sectionPRsWorkflowName(section.SectionName),
-	}}, "closed, or taken out of the section")
+	}}, "closed, ready for review in a section for drafts, or taken out of the section")
 }
 
 // AddPRToSection puts an open PR into a section and processes it as a cycle
@@ -346,7 +367,7 @@ func AddPRToSection(section string, ref forge.PRRef) (*github.PullRequest, error
 	// As the forge spells it, whatever was typed: the caches and the row are
 	// looked up by these names.
 	key := keyAsServed(PRKey{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number}, pr)
-	if err := db.AddSectionPR(database.SectionPR{Section: section, Owner: key.Owner, Repo: key.Repo, Number: key.Number}); err != nil {
+	if err := db.AddSectionPR(database.SectionPR{Section: section, Owner: key.Owner, Repo: key.Repo, Number: key.Number, Draft: pr.GetDraft()}); err != nil {
 		return nil, fmt.Errorf("recording %s: %w", ref, err)
 	}
 	rememberPR(key, pr)

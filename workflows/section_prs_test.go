@@ -20,6 +20,8 @@ type fakePR struct {
 	head  string
 	state string
 	down  bool
+	// ready is a PR no longer a draft.
+	ready bool
 	// forkGone is a PR whose head repository was deleted.
 	forkGone bool
 	// renamed is the repository's new name, once it has one. GitHub goes on
@@ -53,11 +55,11 @@ func (f *fakePR) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{
-		  "number": 7, "title": "Try a thing", "state": %q, "draft": true, "mergeable": true, "mergeable_state": "draft",
+		  "number": 7, "title": "Try a thing", "state": %q, "draft": %t, "mergeable": true, "mergeable_state": "draft",
 		  "user": {"login": "agent"}, "html_url": "https://github.com/acme/widgets/pull/7",
 		  "head": {"sha": %q, "ref": "thing", "label": "acme:thing", "repo": %s},
 		  "base": {"sha": "base-sha", "ref": "main", "repo": {"name": %q, "full_name": %q, "owner": {"login": "acme"}}}
-		}`, f.state, f.head, headRepo, repo, "acme/"+repo)
+		}`, f.state, !f.ready, f.head, headRepo, repo, "acme/"+repo)
 	case strings.HasSuffix(r.URL.Path, "/pulls/7/reviews"), strings.HasSuffix(r.URL.Path, "/comments"),
 		strings.HasSuffix(r.URL.Path, "/commits"), strings.HasSuffix(r.URL.Path, "/widgets/pulls"):
 		w.Header().Set("Content-Type", "application/json")
@@ -315,4 +317,76 @@ func TestRemovePRFromSection(t *testing.T) {
 	if item := itemInSection(t, db, "Agents", agentPR); item == nil || !slices.Equal(item.GetWorkflows(), []string{"ready"}) {
 		t.Errorf("row = %+v, want it left to the workflow", item)
 	}
+}
+
+// A draft added to a section for drafts leaves it once it is ready for review.
+func TestAnAddedDraftLeavesADraftsSectionOnceReady(t *testing.T) {
+	ref := forge.PRRef{Owner: "acme", Repo: "widgets", Number: 7}
+	draftsWorkflow := func(name string, filters ...string) config.RawWorkflow {
+		return config.RawWorkflow{WorkflowType: "SyncReviewRequestsWorkflow", Name: name, Repos: []string{"acme/widgets"}, Filters: filters, SectionTitle: "Drafts"}
+	}
+	setup := func(t *testing.T, more ...config.RawWorkflow) (*database.DB, *fakePR) {
+		db, pr, _ := sectionPRTestSetup(t)
+		cfg := config.C()
+		cfg.RawWorkflows = append(cfg.RawWorkflows, append(more, draftsWorkflow("drafts", "FilterIsDraft"))...)
+		config.SetC(cfg)
+		return db, pr
+	}
+	add := func(t *testing.T, db *database.DB) {
+		t.Helper()
+		if _, err := AddPRToSection("Drafts", ref); err != nil {
+			t.Fatal(err)
+		}
+		if itemInSection(t, db, "Drafts", agentPR) == nil {
+			t.Fatal("the PR isn't in the section once added")
+		}
+	}
+	ready := func(f *fakePR) { f.ready = true }
+
+	t.Run("at the next cycle", func(t *testing.T) {
+		db, pr := setup(t)
+		add(t, db)
+		cycle()
+		if itemInSection(t, db, "Drafts", agentPR) == nil {
+			t.Fatal("a cycle took the draft out")
+		}
+		pr.set(ready)
+		cycle()
+		if item := itemInSection(t, db, "Drafts", agentPR); item != nil {
+			t.Errorf("the ready PR is still in the section: %v", item.GetWorkflows())
+		}
+		if prs, _ := db.GetSectionPRs(); len(prs) != 0 {
+			t.Errorf("the ready PR is still on record: %+v", prs)
+		}
+	})
+	t.Run("when it is judged on its own", func(t *testing.T) {
+		db, pr := setup(t)
+		add(t, db)
+		pr.set(ready)
+		if err := ReprocessPR("acme", "widgets", 7); err != nil {
+			t.Fatal(err)
+		}
+		if item := itemInSection(t, db, "Drafts", agentPR); item != nil {
+			t.Errorf("the ready PR is still in the section: %v", item.GetWorkflows())
+		}
+	})
+	t.Run("but not one added when ready", func(t *testing.T) {
+		db, pr := setup(t)
+		add(t, db)
+		pr.set(ready)
+		add(t, db)
+		cycle()
+		if itemInSection(t, db, "Drafts", agentPR) == nil {
+			t.Error("a PR added when ready was taken out")
+		}
+	})
+	t.Run("nor from a section that takes others too", func(t *testing.T) {
+		db, pr := setup(t, draftsWorkflow("labelled", "FilterByLabel:x"))
+		add(t, db)
+		pr.set(ready)
+		cycle()
+		if itemInSection(t, db, "Drafts", agentPR) == nil {
+			t.Error("the ready PR was taken out")
+		}
+	})
 }

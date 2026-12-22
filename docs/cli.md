@@ -145,7 +145,7 @@ myorg/myrepo#123 is in "Agent PRs" at 1c4e9d2. Its plugins and automatic AI feat
 ```
 
 - **The section** has to be one a workflow in the config writes into; an unknown one is an error that lists them. The PR doesn't have to pass that workflow's filters, or be in a repository it lists.
-- **It stays** until it is merged or closed, or taken out with `-remove-pr`. Meanwhile each cycle refreshes it like the section's other PRs, pushes included. If it also matches other sections' workflows, it lands in those too.
+- **It stays** until it is merged or closed, or taken out with `-remove-pr`. A draft also leaves once it is marked ready for review, if every workflow writing into the section has `FilterIsDraft`; a PR that was already ready when you (last) added it stays. Meanwhile each cycle refreshes it like the section's other PRs, pushes included. If it also matches other sections' workflows, it lands in those too.
 - **Run it again after a push** to have the new head fetched and the plugins run on it now rather than at the next cycle.
 - **A running server does the work**: the `crs -server` your web client, Emacs or the Chrome extension started. The command passes it the request through the database, so it needs no token of its own, and prints the outcome when it is done. That takes a few seconds, or longer when a workflow cycle is running, which it waits for. After about a minute and a half the command stops waiting and says so; the server carries on.
 - **With no server running** the request is kept, and the next one to start carries it out. The command says `Queued` after ten seconds and exits with 0.

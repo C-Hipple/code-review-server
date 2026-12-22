@@ -3930,8 +3930,29 @@ canvas {
     border-bottom: none;
 }
 
+/* The toolbar's own copy of its actions: laid out as the toolbar's items, and
+   hidden while they are in the sidebar, keeping their place so the toolbar
+   stays the size it is. Where the sidebar isn't beside the page (see the
+   1000px rule below) it can be scrolled away, so there the toolbar keeps
+   showing them too. */
+.toolbar-actions {
+    display: contents;
+}
+
+@media (min-width: 1001px) {
+    .toolbar-actions.is-in-sidebar {
+        visibility: hidden;
+    }
+
+    /* Buttons transition every property, visibility included, which would
+       leave both copies on screen for a moment. */
+    .toolbar-actions.is-in-sidebar * {
+        transition: none !important;
+    }
+}
+
 /* The review toolbar's actions, one per row, while the toolbar itself is
-   below the fold. */
+   low in the window or below it. */
 .pro-side-actions {
     display: flex;
     flex-direction: column;

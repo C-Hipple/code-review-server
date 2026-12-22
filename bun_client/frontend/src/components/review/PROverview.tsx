@@ -54,7 +54,7 @@ interface PROverviewProps {
     onDelete?: (comment: Comment) => void;
     onResolve?: (thread: ThreadSummary, resolve: boolean) => Promise<void>;
     // The review toolbar's actions, shown down the sidebar under the
-    // reviewers while the toolbar itself is below the fold.
+    // reviewers while the toolbar itself is low in the window or below it.
     sideActions?: ReactNode;
     // Pin or unpin the PR in the server DB.
     onTogglePin?: () => void;

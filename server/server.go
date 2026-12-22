@@ -229,6 +229,7 @@ func (p *PRPayload) populate(details *PRDetails, content string, owner, repo str
 	if len(details.Metadata.DismissedBy) == 0 && len(details.Reviews) > 0 {
 		details.Metadata.DismissedBy = dismissedReviewers(details.Reviews)
 	}
+	details.Metadata.DiffBreakdown = diffBreakdown(details.Diff)
 	details.Metadata.ReviewerTeams = reviewerTeams(owner, repo, number, details.Metadata, details.Reviews)
 	if db := config.C().DB; db != nil {
 		if pinned, err := db.IsPRPinned(owner, repo, number); err == nil {

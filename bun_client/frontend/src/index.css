@@ -1658,6 +1658,13 @@ body {
     margin-bottom: 12px;
 }
 
+.file-index-counts {
+    align-self: center;
+    margin-right: 4px;
+    color: var(--text-tertiary);
+    font-size: 11px;
+}
+
 .file-index-item {
     display: inline-flex;
     align-items: center;
@@ -3724,12 +3731,16 @@ canvas {
     white-space: nowrap;
 }
 
-.pro-add {
+.line-counts {
+    white-space: nowrap;
+}
+
+.line-add {
     color: var(--text-success);
     font-weight: 600;
 }
 
-.pro-del {
+.line-del {
     color: var(--text-danger);
     font-weight: 600;
 }

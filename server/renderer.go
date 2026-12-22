@@ -757,8 +757,8 @@ type PRMetadata struct {
 	Milestone          string   `json:"milestone"`
 	Labels             []string `json:"labels"`
 	Assignees          []string `json:"assignees"`
-	Reviewers          []string `json:"reviewers"`            // Requested individual reviewers
-	RequestedTeams     []string `json:"requested_teams"`      // Requested team reviewers
+	Reviewers          []string `json:"reviewers"`              // Requested individual reviewers
+	RequestedTeams     []string `json:"requested_teams"`        // Requested team reviewers
 	ApprovedBy         []string `json:"approved_by"`            // Logins of users who approved
 	ChangesRequestedBy []string `json:"changes_requested_by"`   // Logins of users who requested changes
 	CommentedBy        []string `json:"commented_by"`           // Logins of users who commented (non-approval/non-request)
@@ -782,6 +782,11 @@ type PRMetadata struct {
 	ChangedFiles int               `json:"changed_files"`
 	Additions    int               `json:"additions"`
 	Deletions    int               `json:"deletions"`
+	// DiffBreakdown splits the PR's size into tests and the rest
+	// (diff_breakdown.go). Counted from the diff for each reply to a client
+	// (PRPayload.populate), never stored with the cached metadata; absent
+	// when there is no diff.
+	DiffBreakdown *DiffBreakdown `json:"diff_breakdown,omitempty"`
 	// When the PR was opened, merged and closed (RFC 3339), and who merged
 	// it, for the start and end of the clients' timelines. Empty when GitHub
 	// gave none — a PR still open, or metadata cached before they were kept.

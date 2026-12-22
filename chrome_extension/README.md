@@ -209,7 +209,8 @@ Opening a PR calls `GetPR` first, as opening it in any client does: on a cache
 miss the server fetches the PR from GitHub, and opening it starts the
 post-update hooks — the plugins that aren't on demand, the AI features
 configured `Automatic`, and the enabled applied features. The top of the view
-shows the PR's state, title, author and branches, its diffstat, the review-ease
+shows the PR's state, title, author and branches, its diffstat (code and
+tests apart, when it has tests), the review-ease
 pill and **Conflict** when they apply, **Sync** (`SyncPR`, which refetches the
 PR from GitHub), and a link to the PR.
 

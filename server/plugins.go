@@ -381,6 +381,7 @@ func pluginErrorResult(err error, out subprocess.Output) string {
 func pluginMetadataJSON(md PRMetadata) ([]byte, error) {
 	md.AutoApprove = nil
 	md.Pinned = false
+	md.DiffBreakdown = nil
 	return json.Marshal(md)
 }
 

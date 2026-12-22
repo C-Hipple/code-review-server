@@ -137,6 +137,7 @@ func TestMCPReadsAPR(t *testing.T) {
 
 	for _, pr := range []string{mcpTestPR, "ACME/Widgets/42", "https://github.com/acme/widgets/pull/42/files"} {
 		mustContain(t, "get_pr "+pr, mustCallMCP(t, s, "get_pr", map[string]any{"pr": pr}),
+			"Size: +", "in 0 test files",
 			"# acme/widgets#42: Add greeting helper", "State: open, by @alice, alice/greeting into main, at sha-1",
 			"Local comments, not on GitHub: 1",
 			"@bob commented, ", "  A question.",

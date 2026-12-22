@@ -291,7 +291,9 @@ it.
 - **Title line** — the title and number, GitHub and Copy URL buttons, and one line
   saying what the PR is: state pill (Open / Draft / Merged / Closed),
   `alice wants to merge 3 commits into main from alice/branch · opened 3 hours ago`,
-  its size (`changed_files`, `+additions`, `−deletions`) and whether its checks pass.
+  its size (`changed_files`, and the lines added and removed, split into code and
+  tests when the PR has tests: `code +20 −3 · tests +77 −10`, `LineCounts.tsx`, from
+  `diff_breakdown`) and whether its checks pass.
 - **Description** — the PR's body, leading the overview under the title line as
   what the PR is, not as a comment in the timeline: no card or byline (the title
   line says who opened it), a size up from the comments, HTML comments stripped (PR
@@ -415,7 +417,8 @@ misplaces comments:
   stays in the diff text, where it still takes the position GitHub counts for it, so
   comments below it keep theirs; ↓ on the joined hunk grows its last part.
 - **File index** — a pill bar above the diff listing every changed file with its
-  status icon and `+/−` counts; clicking scrolls to that file, expanding it first,
+  status icon and `+/−` counts, led by the totals of the diff shown, split into code
+  and tests as in the title line; clicking scrolls to that file, expanding it first,
   with a flash highlight on arrival.
 - **Diff range** (`FilteredDiffBanner.tsx`, `diff_filter_utils.ts`) — a toolbar
   select, shown when the server answers `ListDiffFilters`, swaps the diff for a

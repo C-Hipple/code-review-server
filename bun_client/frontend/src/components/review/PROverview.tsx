@@ -22,11 +22,13 @@ import {
     type TimelineEvent,
 } from '../../pr_timeline';
 import GitHubMarkdown from '../GitHubMarkdown';
+import LineCounts from './LineCounts';
 import Reactions from './Reactions';
 import ThreadComposer, { type ThreadComposerState } from './ThreadComposer';
 import {
     type Comment,
     type CommitInfo,
+    type DiffSize,
     type PRMetadata,
     type ReviewData,
     stripHtmlComments,
@@ -59,6 +61,21 @@ interface PROverviewProps {
     // Pin or unpin the PR in the server DB.
     onTogglePin?: () => void;
     pinBusy?: boolean;
+}
+
+// The PR's size for LineCounts: the split when some of it is tests, else the
+// forge's own totals.
+function lineCounts(metadata: PRMetadata): { code: DiffSize; tests: DiffSize } {
+    const split = metadata.diff_breakdown;
+    if (split && split.tests.files > 0) return split;
+    return {
+        code: {
+            files: metadata.changed_files ?? 0,
+            additions: metadata.additions ?? 0,
+            deletions: metadata.deletions ?? 0,
+        },
+        tests: { files: 0, additions: 0, deletions: 0 },
+    };
 }
 
 interface ThreadActions {
@@ -1058,10 +1075,9 @@ export default function PROverview({
                         )}
                     </span>
                     {(metadata.changed_files ?? 0) > 0 && (
-                        <span className="pro-size" title="Files changed, lines added and removed">
+                        <span className="pro-size">
                             {metadata.changed_files} file{metadata.changed_files === 1 ? '' : 's'}{' '}
-                            <span className="pro-add">+{metadata.additions ?? 0}</span>{' '}
-                            <span className="pro-del">−{metadata.deletions ?? 0}</span>
+                            <LineCounts {...lineCounts(metadata)} />
                         </span>
                     )}
                     {ci && (

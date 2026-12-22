@@ -1837,6 +1837,22 @@ Runs only if BUFFER is still live and on GENERATION."
           (cdr (assq 'images payload))
           (cdr (assq 'feedback payload)))))
 
+(defun crs--diff-breakdown-line (breakdown)
+  "The line splitting the PR's changed lines into code and tests.
+BREAKDOWN is the metadata's `diff_breakdown'; the line is empty when it has
+no tests to tell apart."
+  (let* ((code (cdr (assq 'code breakdown)))
+         (tests (cdr (assq 'tests breakdown)))
+         (size (lambda (name part)
+                 (format "%s +%d -%d in %d file%s" name
+                         (or (cdr (assq 'additions part)) 0)
+                         (or (cdr (assq 'deletions part)) 0)
+                         (or (cdr (assq 'files part)) 0)
+                         (if (eql (cdr (assq 'files part)) 1) "" "s")))))
+    (if (> (or (cdr (assq 'files tests)) 0) 0)
+        (concat (funcall size "Code:" code) ", " (funcall size "tests:" tests) "\n")
+      "")))
+
 (defun crs--render-and-update (buffer content &optional target-line target-context)
   "Render CONTENT (which can be a string, JSON-RPC result alist, or nil) into BUFFER.
 If CONTENT is nil, re-renders from stored data (useful for toggle operations).
@@ -2045,6 +2061,7 @@ for more robust position restoration."
                                           nfiles (if (= nfiles 1) "" "s")
                                           adds (if (= adds 1) "" "s")
                                           dels (if (= dels 1) "" "s"))
+                                  (crs--diff-breakdown-line (cdr (assq 'diff_breakdown meta)))
                                   (if (and crs--buffer-diff-filter crs--buffer-filtered-diff)
                                       (concat (crs--filtered-diff-summary
                                                crs--buffer-filtered-diff

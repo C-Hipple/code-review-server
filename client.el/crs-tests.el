@@ -1710,6 +1710,26 @@ the tests of the opening view check."
     (reviews . [((id . 1) (user . "me") (state . "APPROVED"))]))
   "A SubmitReview reply: the PR as the server refetched it.")
 
+(ert-deftest crs-test-diff-breakdown-line ()
+  "The Changes section tells the tests' lines from the rest, when there are any."
+  (let ((breakdown '((code . ((files . 2) (additions . 10) (deletions . 4)))
+                     (tests . ((files . 1) (additions . 20) (deletions . 0)))
+                     (test_files . ["a_test.go"]))))
+    (should (equal (crs--diff-breakdown-line breakdown)
+                   "Code: +10 -4 in 2 files, tests: +20 -0 in 1 file\n"))
+    (should (equal (crs--diff-breakdown-line '((code . ((files . 2))) (tests . ((files . 0))))) ""))
+    (should (equal (crs--diff-breakdown-line nil) ""))
+    (crs-test--with-review-buffer nil
+      (cl-letf (((symbol-function 'crs--send-request) #'ignore))
+        (crs--render-and-update
+         buffer `((diff . "") (metadata . ((number . 42) (title . "T") (changed_files . 3)
+                                           (additions . 30) (deletions . 4)
+                                           (diff_breakdown . ,breakdown))))))
+      (with-current-buffer buffer
+        (should (string-match-p
+                 "^3 files changed, \\+30 additions, -4 deletions\nCode: \\+10 -4 in 2 files, tests:"
+                 (buffer-string)))))))
+
 (ert-deftest crs-test-review-submitted-message ()
   "A finished submit names its PR, and the replies it left behind."
   (should (equal (crs--review-submitted-message "APPROVE" "acme/widgets #42" nil)

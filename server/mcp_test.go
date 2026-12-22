@@ -277,6 +277,41 @@ func TestMCPWritesLocalComments(t *testing.T) {
 	expectSilence(t, notes, 20*time.Millisecond)
 }
 
+// What is written locally is stored under the names the client that wrote it
+// had for the PR, which may be in another case than the PR is cached under.
+// Every tool finds what list_local_comments shows.
+func TestMCPFindsLocalCommentsWhateverTheCaseOfThePRsName(t *testing.T) {
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	body, summary := "Why drop the log?", "Close."
+	question, err := db.InsertLocalComment("Acme", "Widgets", aiNumber, "src/main.ts", 2, &body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertFeedback("Acme", "Widgets", aiNumber, &summary); err != nil {
+		t.Fatal(err)
+	}
+	s := mcpInMemory(t)
+	mustContain(t, "list_local_comments", mustCallMCP(t, s, "list_local_comments", map[string]any{"pr": mcpTestPR}), "Why drop the log?", "Close.")
+	mustContain(t, "get_pr", mustCallMCP(t, s, "get_pr", map[string]any{"pr": mcpTestPR}), "Local comments, not on GitHub: 1")
+
+	id := question.ID
+	mustContain(t, "edit_local_comment", mustCallMCP(t, s, "edit_local_comment", map[string]any{"pr": mcpTestPR, "comment_id": id, "body": "Keep the log."}), "Why drop the log?")
+	// The reply is stored with what it answers: submitting reads one spelling.
+	mustCallMCP(t, s, "reply_to_comment", map[string]any{"pr": mcpTestPR, "comment_id": id, "body": "Kept."})
+	if all, err := db.GetLocalCommentsForPR("Acme", "Widgets", aiNumber); err != nil || len(all) != 2 || *all[0].Body != "Keep the log." || *all[1].Body != "Kept." {
+		t.Errorf("stored with the comment = %+v, %v", all, err)
+	}
+	mustRefuseMCP(t, s, "delete_local_comment", map[string]any{"pr": mcpTestPR, "comment_id": id}, "replies to it")
+
+	// The summary is replaced where it is, not joined by a second one.
+	mustContain(t, "set_review_summary", mustCallMCP(t, s, "set_review_summary", map[string]any{"pr": mcpTestPR, "body": "Nearly there."}), "  Close.")
+	all, err := db.GetAllFeedback()
+	if err != nil || len(all) != 1 || all[0].Owner != "Acme" || all[0].Body != "Nearly there." {
+		t.Errorf("summaries = %+v, %v", all, err)
+	}
+}
+
 func TestMCPRunsAPluginAgainOnlyWhenTold(t *testing.T) {
 	db := aiTestSetup(t, nil)
 	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))

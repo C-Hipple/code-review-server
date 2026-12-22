@@ -252,14 +252,21 @@ func (c toolPR) overviewTool() pluginkit.Tool {
 			if err != nil {
 				return "", fmt.Errorf("reading the PR's comments: %w", err)
 			}
-			return c.overview(details, raw), nil
+			local, err := c.localComments()
+			if err != nil {
+				return "", err
+			}
+			// One that says nothing isn't listed, either.
+			local = slices.DeleteFunc(local, func(o database.LocalComment) bool { return strings.TrimSpace(bodyOf(o)) == "" })
+			return c.overview(details, raw, len(local)), nil
 		},
 	}
 }
 
-// overview is the PR as text. What people wrote is indented under who wrote
-// it, as WriteLocalReviews does, so it can't pass for the overview's own.
-func (c toolPR) overview(details *PRDetails, rawComments string) string {
+// overview is the PR as text, local being how many comments on it are only
+// here. What people wrote is indented under who wrote it, as
+// WriteLocalReviews does, so it can't pass for the overview's own.
+func (c toolPR) overview(details *PRDetails, rawComments string, local int) string {
 	md := details.Metadata
 	d := aiDiscussion(details, rawComments)
 	var b strings.Builder
@@ -285,12 +292,6 @@ func (c toolPR) overview(details *PRDetails, rawComments string) string {
 	} {
 		if values := slices.DeleteFunc(slices.Clone(f.values), func(v string) bool { return v == "" }); len(values) > 0 {
 			fmt.Fprintf(&b, "%s: %s\n", f.name, strings.Join(values, ", "))
-		}
-	}
-	local := 0
-	for _, comment := range slices.Concat(details.Comments, details.OutdatedComments) {
-		if comment.Author == "local" {
-			local++
 		}
 	}
 	if local > 0 {
@@ -416,11 +417,23 @@ func listLocalCommentsTool() pluginkit.Tool {
 	}
 }
 
+// localComments are the PR's local comments, as LocalReviews finds them:
+// stored under the names the client that wrote each had for the PR, which may
+// be in another case than the PR is cached under.
+func (c toolPR) localComments() ([]database.LocalComment, error) {
+	all, err := config.C().DB.GetAllLocalComments()
+	if err != nil {
+		return nil, fmt.Errorf("reading the pending comments: %w", err)
+	}
+	key := makePRLookupKey(c.owner, c.repo, c.number)
+	return slices.DeleteFunc(all, func(o database.LocalComment) bool { return makePRLookupKey(o.Owner, o.Repo, o.Number) != key }), nil
+}
+
 // localComment is the PR's local comment id, with the others on the PR.
 func (c toolPR) localComment(id int64) (comment database.LocalComment, all []database.LocalComment, ok bool, err error) {
-	all, err = config.C().DB.GetLocalCommentsForPR(c.owner, c.repo, c.number)
+	all, err = c.localComments()
 	if err != nil {
-		return comment, nil, false, fmt.Errorf("reading the pending comments: %w", err)
+		return comment, nil, false, err
 	}
 	if i := slices.IndexFunc(all, func(o database.LocalComment) bool { return o.ID == id }); i >= 0 {
 		return all[i], all, true, nil
@@ -486,14 +499,15 @@ func (c toolPR) replyTool() pluginkit.Tool {
 			}
 			db := config.C().DB
 			// A reply sits on the row its thread is on, in the diff that row
-			// was counted in.
+			// was counted in, and under the names a local thread is stored
+			// under: a client submits what is stored under one spelling.
 			parent, _, ok, err := c.localComment(in.ID)
 			if err != nil {
 				return "", err
 			}
 			var reply database.LocalComment
 			if ok {
-				reply, err = db.InsertLocalCommentAt(c.owner, c.repo, c.number, parent.Filename, parent.Position, &body, &in.ID, parent.HeadSHA)
+				reply, err = db.InsertLocalCommentAt(parent.Owner, parent.Repo, parent.Number, parent.Filename, parent.Position, &body, &in.ID, parent.HeadSHA)
 			} else {
 				published, perr := publishedThreads(db, forge.PRRef{Owner: c.owner, Repo: c.repo, Number: c.number})
 				if perr != nil {
@@ -608,16 +622,31 @@ func (c toolPR) setSummaryTool() pluginkit.Tool {
 				return "", err
 			}
 			db := config.C().DB
-			before, err := db.GetFeedback(c.owner, c.repo, c.number)
+			saved, err := db.GetAllFeedback()
 			if err != nil {
 				return "", fmt.Errorf("reading the review summary: %w", err)
 			}
+			// It replaces the one there is where that is stored, as with the
+			// comments (localComments), rather than adding another beside it.
+			key := makePRLookupKey(c.owner, c.repo, c.number)
+			saved = slices.DeleteFunc(saved, func(f database.Feedback) bool { return makePRLookupKey(f.Owner, f.Repo, f.Number) != key })
+			var before []string
+			for _, f := range saved {
+				if !slices.Contains(before, f.Body) {
+					before = append(before, f.Body)
+				}
+			}
+			if len(saved) == 0 {
+				saved = []database.Feedback{{Owner: c.owner, Repo: c.repo, Number: c.number}}
+			}
 			body := strings.TrimSpace(in.Body)
-			if err := db.InsertFeedback(c.owner, c.repo, c.number, &body); err != nil {
-				return "", fmt.Errorf("storing the review summary: %w", err)
+			for _, f := range saved {
+				if err := db.InsertFeedback(f.Owner, f.Repo, f.Number, &body); err != nil {
+					return "", fmt.Errorf("storing the review summary: %w", err)
+				}
 			}
 			c.notifyLocalComments("changed the review summary")
-			return "Saved the review summary. Before, it said:\n\n" + quoted(before), nil
+			return "Saved the review summary. Before, it said:\n\n" + quoted(strings.Join(before, "\n\n")), nil
 		},
 	}
 }

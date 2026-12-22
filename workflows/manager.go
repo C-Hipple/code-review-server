@@ -928,12 +928,15 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	wfs := append(slices.Clone(ms.Workflows), sectionPRsWorkflows(config.C())...)
 	_, incomplete, _ = executeWorkflows(wfs, apiCalls, ms.workflow_chan, file_change_wg, false)
 	apiCalls.log(mode)
-	// A cycle GitHub couldn't be reached for cost next to nothing, which the
-	// next must not be paced by, here or in the process after this one. What
-	// little there is to account for goes on the next cycle's row.
+	// What a cycle GitHub mostly didn't answer cost says nothing about the
+	// next, which must not be paced by it, here or in the process after this
+	// one. Nor may what it sent be left for the next cycle's row, which would
+	// make that one look as dear as every cycle of the outage together.
 	if sent := git_tools.GetRequestCounts().Sub(requestsAtStart); sent.MostlyUnanswered() {
 		slog.Warn("GitHub answered few of the cycle's requests; leaving it out of the API statistics",
 			"mode", mode, "unanswered", sent.Unanswered, "requests", sent.Core+sent.Search+sent.GraphQL)
+		takeTrafficSinceLastRow()
+		logWebhookActivity(mode, takeWebhookActivity())
 		return
 	}
 

@@ -53,7 +53,8 @@ func takeWebhookActivity() webhookActivitySummary {
 	}
 }
 
-// lastRowTraffic is the request counts as of the last cycle row.
+// lastRowTraffic is the request counts as of the last cycle row, or of the last
+// cycle left without one (GitHub answered little of it).
 var lastRowTraffic struct {
 	mu     sync.Mutex
 	counts git_tools.RequestCounts

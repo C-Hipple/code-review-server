@@ -227,7 +227,7 @@ A cycle that refreshes everything logs `Refreshing every PR ...`; one that leave
 
 ## Measuring What It Saves
 
-Each cycle writes one row to the `APICallStats` table in `~/.crs/codereviewserver.db` (one GitHub didn't answer, because this machine was offline or GitHub was down, writes none), also served by the `GetRateLimitHistory` RPC. Besides what the cycle itself fetched, by type (`pr_list`, `reviews`, `check_runs`, ... and their sum, `total`), a row records:
+Each cycle writes one row to the `APICallStats` table in `~/.crs/codereviewserver.db` (one GitHub didn't answer, because this machine was offline or GitHub was down, writes none, and what it sent isn't counted in the next one's), also served by the `GetRateLimitHistory` RPC. Besides what the cycle itself fetched, by type (`pr_list`, `reviews`, `check_runs`, ... and their sum, `total`), a row records:
 
 | Column | Meaning |
 | --- | --- |

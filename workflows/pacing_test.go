@@ -429,6 +429,7 @@ func TestACycleGitHubDidNotAnswerTeachesNothing(t *testing.T) {
 		},
 	} {
 		http.DefaultTransport = transport
+		webhookActivity.apiCalls.Add(3)
 		for range costSamples {
 			run()
 		}
@@ -443,10 +444,25 @@ func TestACycleGitHubDidNotAnswerTeachesNothing(t *testing.T) {
 		}
 	}
 
-	// GitHub answering, if only that there is no such repository, is a cycle.
+	// GitHub answering, if only that there is no such repository, is a cycle,
+	// and costs what it sent itself: not what the ones before it sent in vain.
 	http.DefaultTransport = fakeGitHub
+	before := git_tools.GetRequestCounts()
 	run()
-	if n := rowsNow(); n != 2 || cyclePace.full.ranAt.IsZero() {
-		t.Errorf("a cycle GitHub answered wasn't taken in: %d rows, last ran %v", n, cyclePace.full.ranAt)
+	sent := git_tools.GetRequestCounts().Sub(before).Core
+	rows, err := db.GetAPICallStatsSince(time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || cyclePace.full.ranAt.IsZero() {
+		t.Fatalf("a cycle GitHub answered wasn't taken in: %d rows, last ran %v", len(rows), cyclePace.full.ranAt)
+	}
+	if cost := cyclePace.full.costs[len(cyclePace.full.costs)-1]; sent == 0 || int64(cost.sent) != sent {
+		t.Errorf("the cycle after the outage is down as %d requests, want the %d it sent", cost.sent, sent)
+	}
+	if !slices.ContainsFunc(rows, func(r database.APICallStatsRow) bool {
+		return r.Requests == sent && r.WebhookAPICalls == 0
+	}) {
+		t.Errorf("no row has the %d requests the cycle after the outage sent, and no others: %+v", sent, rows)
 	}
 }

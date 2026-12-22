@@ -312,6 +312,8 @@ type RateLimitManager struct {
 	// sent counts what actually went out to GitHub — a retry after a 429 is
 	// another request — by the budget each spends. See GetRequestCounts.
 	sentCore, sentSearch, sentGraphQL atomic.Int64
+	// unanswered is how many of those GitHub didn't answer.
+	unanswered atomic.Int64
 }
 
 // countSent records one request sent to GitHub against resource.
@@ -337,6 +339,9 @@ type RequestCounts struct {
 	// NotModified is how many of the Core requests GitHub answered 304, which
 	// it doesn't charge against the rate limit.
 	NotModified int64
+	// Unanswered is how many of them all got no answer: none came, as when
+	// this machine is offline, or only that GitHub is down (a 5xx).
+	Unanswered int64
 }
 
 // GetRequestCounts returns the running totals; subtract two readings for what
@@ -348,6 +353,7 @@ func GetRequestCounts() RequestCounts {
 		Search:      m.sentSearch.Load(),
 		GraphQL:     m.sentGraphQL.Load(),
 		NotModified: globalResponseCache.notModified.Load(),
+		Unanswered:  m.unanswered.Load(),
 	}
 }
 
@@ -358,7 +364,15 @@ func (r RequestCounts) Sub(earlier RequestCounts) RequestCounts {
 		Search:      r.Search - earlier.Search,
 		GraphQL:     r.GraphQL - earlier.GraphQL,
 		NotModified: r.NotModified - earlier.NotModified,
+		Unanswered:  r.Unanswered - earlier.Unanswered,
 	}
+}
+
+// MostlyUnanswered reports whether GitHub left half the requests or more
+// unanswered, so that what they were charged says nothing about what the same
+// requests usually are.
+func (r RequestCounts) MostlyUnanswered() bool {
+	return r.Unanswered > 0 && r.Unanswered*2 >= r.Core+r.Search+r.GraphQL
 }
 
 // NewRateLimitManager creates a new rate limit manager with sensible defaults
@@ -686,7 +700,11 @@ func (r *rateLimitedRoundTripper) send(req *http.Request, resource string) (*htt
 	r.manager.countSent(resource)
 	resp, err := r.next.RoundTrip(req)
 	if err != nil {
+		r.manager.unanswered.Add(1)
 		return nil, err
+	}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		r.manager.unanswered.Add(1)
 	}
 	r.manager.UpdateFromHeaders(resource, resp.Header)
 	return resp, nil

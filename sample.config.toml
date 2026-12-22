@@ -7,7 +7,7 @@ Repos = ["google/go-github", "pelletier/go-toml"]
 
 # General Settings
 JiraDomain = "your-domain.atlassian.net"
-SleepDuration = 10 # Time to wait between updates (in minutes)
+SleepDuration = 10 # Least time between updates (in minutes); longer when GitHub's rate limit needs it
 GithubUsername = "your-github-username"
 RepoLocation = "~/" # Base directory where repos are cloned
 AutoWorktree = false # Automatically manage worktrees for PRs

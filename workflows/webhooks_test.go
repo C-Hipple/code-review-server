@@ -39,6 +39,7 @@ type webhookTestEnv struct {
 func newWebhookTestEnv(t *testing.T) *webhookTestEnv {
 	t.Helper()
 	env := &webhookTestEnv{db: warmTestDB(t)}
+	freshCyclePace(t) // or other tests' cycles could hold a full refresh
 	config.SetC(config.Config{
 		DB: env.db,
 		Webhooks: config.WebhookSettings{

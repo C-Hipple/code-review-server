@@ -66,7 +66,7 @@ GitHub sends a ping when the webhook is created; the server logs `GitHub webhook
 
 ### Rolling It Out
 
-Webhooks can start as a supplement to polling rather than a replacement for it. With `FullRefreshInterval` no longer than `SleepDuration`, every cycle refreshes every PR exactly as without webhooks, and deliveries keep the caches and sections current between cycles:
+Webhooks can start as a supplement to polling rather than a replacement for it. With `FullRefreshInterval` no longer than `SleepDuration`, every cycle refreshes every PR exactly as without webhooks — or, in a busy repository, as many of them as [the rate limit has room for](configuration.md#staying-within-the-rate-limit) — and deliveries keep the caches and sections current between cycles:
 
 ```toml
 SleepDuration = 10
@@ -213,7 +213,7 @@ Every PR is still polled, as without webhooks:
 
 - **Until the listener is up** — or, with Pub/Sub, until a pull from the subscription succeeds, and again while it can't pull. Only the process running the background sync listens or pulls (with several clients open, that's the first server started). `--oneoff` never does. Nothing listens without a secret, and if the port can't be bound the server logs why and tries again next cycle.
 - **For the first cycle after the listener comes up**, or after pulls from Pub/Sub start succeeding — at first, or again after an outage, a sleep or a refused pull. Anything that changed before then was never delivered — or, from Pub/Sub, is dropped — so that cycle catches up on it.
-- **Every `FullRefreshInterval`**, in case a delivery never arrived — a tunnel down for a minute, GitHub giving up on a slow delivery.
+- **Every `FullRefreshInterval`**, in case a delivery never arrived — a tunnel down for a minute, GitHub giving up on a slow delivery. When [the rate limit has no room for it](configuration.md#staying-within-the-rate-limit), it waits until there is, and the cycles meanwhile leave PRs to webhooks.
 - **For PRs outside `Repos`.**
 
 A cycle that refreshes everything logs `Refreshing every PR ...`; one that leaves PRs to webhooks logs `Webhook cycle: ...`, and `Pre-fetched auxiliary data` reports how many PRs it read from the caches (`from_webhook_caches`). Each cache write a delivery makes is recorded in the workflow action log under the workflow name `webhook`.
@@ -227,7 +227,7 @@ A cycle that refreshes everything logs `Refreshing every PR ...`; one that leave
 
 ## Measuring What It Saves
 
-Each cycle writes one row to the `APICallStats` table in `~/.crs/codereviewserver.db`, also served by the `GetRateLimitHistory` RPC. Besides what the cycle itself fetched, by type (`pr_list`, `reviews`, `check_runs`, ... and their sum, `total`), a row records:
+Each cycle writes one row to the `APICallStats` table in `~/.crs/codereviewserver.db` (one GitHub didn't answer, because this machine was offline or GitHub was down, writes none, and what it sent isn't counted in the next one's), also served by the `GetRateLimitHistory` RPC. Besides what the cycle itself fetched, by type (`pr_list`, `reviews`, `check_runs`, ... and their sum, `total`), a row records:
 
 | Column | Meaning |
 | --- | --- |

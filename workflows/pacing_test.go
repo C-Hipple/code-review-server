@@ -4,6 +4,7 @@ import (
 	"crs/config"
 	"crs/database"
 	"crs/git_tools"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -384,5 +385,68 @@ func TestACycleWaitsWhenTheLastOneLeftNoRoom(t *testing.T) {
 	resumeCyclePace(db)
 	if left := cyclePace.carried.Remaining; left == 0 || left > 1500 || len(cyclePace.full.costs) != 1 {
 		t.Errorf("a new process carries on with %+v, costs %+v", cyclePace.carried, cyclePace.full.costs)
+	}
+}
+
+// A server started before the network is up, or left running without it, learns
+// nothing from cycles GitHub never answered: not that cycles are cheap, nor
+// that it has replies cached, nor that the budget is whole.
+func TestACycleGitHubDidNotAnswerTeachesNothing(t *testing.T) {
+	db := warmTestDB(t)
+	freshCyclePace(t)
+	config.SetC(config.Config{
+		DB: db, GithubUsername: "me", Repos: []string{"acme/widgets"}, SleepDuration: 10 * time.Minute,
+		RawWorkflows: []config.RawWorkflow{{WorkflowType: "SyncReviewRequestsWorkflow", Name: "all", SectionTitle: "Reviews"}},
+	})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	cfg := config.C()
+	serveGitHub(t, http.NotFoundHandler())
+	fakeGitHub := http.DefaultTransport
+	run := func() {
+		runCycle(NewManagerService(MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, ""), false, cfg.SleepDuration))
+	}
+	rowsNow := func() int {
+		t.Helper()
+		rows, err := db.GetAPICallStatsSince(time.Now().Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+
+	if err := db.InsertAPICallStats(database.APICallStatsRow{
+		Mode: pollingCycle, Requests: 2200, NotModified: 1900,
+		RateLimitRemaining: 700, RateLimitLimit: 5000, RateLimitResetAt: time.Now().Add(20 * time.Minute).UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resumeCyclePace(db)
+
+	for name, transport := range map[string]roundTripFunc{
+		"offline": func(*http.Request) (*http.Response, error) { return nil, errors.New("no route to host") },
+		"GitHub down": func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+		},
+	} {
+		http.DefaultTransport = transport
+		for range costSamples {
+			run()
+		}
+		if core, _ := cyclePace.full.expected(time.Now()); core != 2200 {
+			t.Errorf("%s: the next cycle is expected to cost %d, want the full 2200", name, core)
+		}
+		if cyclePace.carried.Remaining != 700 {
+			t.Errorf("%s: forgot what the last process saw left of the budget: %+v", name, cyclePace.carried)
+		}
+		if n := rowsNow(); n != 1 {
+			t.Errorf("%s: %d rows for the next process to go by, want the 1 from before", name, n)
+		}
+	}
+
+	// GitHub answering, if only that there is no such repository, is a cycle.
+	http.DefaultTransport = fakeGitHub
+	run()
+	if n := rowsNow(); n != 2 || cyclePace.full.ranAt.IsZero() {
+		t.Errorf("a cycle GitHub answered wasn't taken in: %d rows, last ran %v", n, cyclePace.full.ranAt)
 	}
 }

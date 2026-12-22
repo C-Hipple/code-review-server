@@ -919,6 +919,7 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	// workflow ran to the end, which a refresh-everything cycle must for the
 	// webhook cycles after it to build on it.
 	cycleStart := time.Now()
+	requestsAtStart := git_tools.GetRequestCounts()
 	graphQLAtStart := git_tools.GetRateLimitStatusFor(git_tools.RateResourceGraphQL)
 	mode := beginWebhookCycle(config.C(), cycleStart)
 	var incomplete bool
@@ -927,6 +928,14 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	wfs := append(slices.Clone(ms.Workflows), sectionPRsWorkflows(config.C())...)
 	_, incomplete, _ = executeWorkflows(wfs, apiCalls, ms.workflow_chan, file_change_wg, false)
 	apiCalls.log(mode)
+	// A cycle GitHub couldn't be reached for cost next to nothing, which the
+	// next must not be paced by, here or in the process after this one. What
+	// little there is to account for goes on the next cycle's row.
+	if sent := git_tools.GetRequestCounts().Sub(requestsAtStart); sent.MostlyUnanswered() {
+		slog.Warn("GitHub answered few of the cycle's requests; leaving it out of the API statistics",
+			"mode", mode, "unanswered", sent.Unanswered, "requests", sent.Core+sent.Search+sent.GraphQL)
+		return
+	}
 
 	// What's left of each budget is what GitHub's replies said, which is what
 	// it goes by when it refuses a request. /rate_limit fills in a budget none

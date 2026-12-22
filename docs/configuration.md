@@ -544,7 +544,7 @@ A cycle that fetches every PR can cost hundreds of requests, so the server space
 - **Before each one**, it reads the budget again, since other things spend it too. A cycle there is no longer room for waits until the budget resets, which is never more than an hour.
 - **A fifth of the budget is left alone** (1,000 of 5,000 requests), for opening and syncing PRs, submitting reviews, webhook deliveries, anything else using the token, and a cycle that costs more than expected.
 
-With [webhooks](webhooks.md) on, only the cycles that refresh every PR are spaced out; the ones that leave PRs to webhooks cost next to nothing and go on every `SleepDuration` minutes, short of the last fifth. The GraphQL budget is treated the same way when cycles use it. Running a section by hand, **Sync** on a PR and `--oneoff` don't wait.
+With [webhooks](webhooks.md) on, the cycles that refresh every PR and the ones that leave PRs to webhooks are each spaced by what their own kind costs. The latter cost next to nothing when webhooks cover every repository your workflows use, and so go on every `SleepDuration` minutes, short of the last fifth; PRs in [repositories they don't cover](webhooks.md#when-the-server-still-polls) are fetched in every cycle, which can make those worth spacing too. The GraphQL budget is treated the same way when cycles use it. Running a section by hand, **Sync** on a PR and `--oneoff` don't wait.
 
 What a cycle costs is read from the ones before it, those of earlier runs of the server included. A cycle dearer than any recent one — the first after adding a workflow for a busy repository, say — can still run the budget down, and then waits for the reset like any other read.
 

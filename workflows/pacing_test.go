@@ -65,7 +65,7 @@ func TestFullCyclesAreSpreadOverWhatIsLeftOfTheHour(t *testing.T) {
 			p := warmPacer(tt.charged, now)
 			left := hourlyBudgets{core: budgetOf(tt.remaining, now, tt.reset), graphQL: budgetOf(5000, now, tt.reset)}
 			p.finished(pollingCycle, cycleCost{sent: 2000, charged: tt.charged}, left, now, now)
-			got := p.fullNotBefore.Sub(now.Round(0))
+			got := p.full.notBefore.Sub(now.Round(0))
 			if diff := got - tt.want; diff < -time.Second || diff > resetGrace {
 				t.Errorf("next cycle due in %v, want %v", got, tt.want)
 			}
@@ -83,7 +83,7 @@ func TestFullCyclesAreSpreadOverWhatIsLeftOfTheHour(t *testing.T) {
 func TestSpendingSinceTheLastCycleHoldsTheNext(t *testing.T) {
 	now := time.Now()
 	p := warmPacer(500, now)
-	p.fullNotBefore = now.Add(-time.Second) // it was fine when the last one ended
+	p.full.notBefore = now.Add(-time.Second) // it was fine when the last one ended
 
 	left := hourlyBudgets{core: budgetOf(1600, now, 20*time.Minute), graphQL: budgetOf(5000, now, time.Hour)}
 	if hold := p.hold(pollingCycle, left, now); hold != 0 {
@@ -104,13 +104,40 @@ func TestSpendingSinceTheLastCycleHoldsTheNext(t *testing.T) {
 	}
 }
 
+// A webhook cycle still fetches every PR in the repositories webhooks don't
+// cover, so ones that cost as much as full cycles are spread out as they are,
+// and cheap ones left to SleepDuration.
+func TestWebhookCyclesAreSpreadOutByWhatTheyCost(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name    string
+		charged int
+		want    time.Duration // from the end of one to the next
+	}{
+		{"every repository covered", 30, time.Hour / 101},
+		{"a busy one left out", 1000, time.Hour / 4},
+	} {
+		p := warmPacer(1000, now)
+		p.webhook.costs = []cycleCost{{sent: 2000, charged: tt.charged, cached: freshReplies}}
+		p.webhook.ranAt = now.Add(-10 * time.Minute)
+		left := hourlyBudgets{core: budgetOf(4000, now, time.Hour)}
+		p.finished(webhookCycle, cycleCost{sent: 2000, charged: tt.charged}, left, now, now)
+		if got := p.hold(webhookCycle, left, now); (got - tt.want).Abs() > 3*time.Second {
+			t.Errorf("%s: the next webhook cycle waits %v, want %v", tt.name, got, tt.want)
+		}
+		if got := p.hold(fullRefresh, left, now); got > 0 {
+			t.Errorf("%s: a webhook cycle put off the next full refresh by %v", tt.name, got)
+		}
+	}
+}
+
 func TestCyclesArePacedByGraphQLToo(t *testing.T) {
 	now := time.Now()
 	left := hourlyBudgets{core: budgetOf(4900, now, time.Hour), graphQL: budgetOf(1500, now, 30*time.Minute)}
 
 	p := warmPacer(100, now)
 	p.finished(pollingCycle, cycleCost{sent: 2000, charged: 100, graphQL: 600}, left, now, now)
-	if got := p.fullNotBefore.Sub(now); got < 29*time.Minute {
+	if got := p.full.notBefore.Sub(now); got < 29*time.Minute {
 		t.Errorf("next cycle due in %v, before GraphQL's budget has room for it", got)
 	}
 	if hold := p.hold(pollingCycle, left, now); hold < 29*time.Minute {
@@ -322,7 +349,7 @@ func TestAPeriodicFullRefreshWaitsForTheRateLimit(t *testing.T) {
 	lastFullRefresh.at = now.Add(-config.DefaultWebhookFullRefresh)
 	lastFullRefresh.mu.Unlock()
 
-	cyclePace.fullNotBefore = now.Add(20 * time.Minute)
+	cyclePace.full.notBefore = now.Add(20 * time.Minute)
 	if mode := beginWebhookCycle(cfg, now); mode != webhookCycle {
 		t.Errorf("mode = %q with the refresh held, want webhook", mode)
 	}

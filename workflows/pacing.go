@@ -11,13 +11,15 @@ import (
 // A cycle that fetches every PR — any cycle without webhooks, and webhooks'
 // full refreshes; "full" below — can take a good part of what GitHub allows in
 // an hour, and a few of them SleepDuration apart all of it. So SleepDuration
-// and FullRefreshInterval are only the least time between them. After each full
-// cycle, the ones the hourly budgets still have room for, going by what recent
-// ones were charged, are spread over the time left until the budgets reset; and
-// just before any cycle the budgets are read again, since cycles aren't all
-// that spends them, and one they have no room for waits for the reset. With
-// webhooks on, a full refresh that has to wait leaves webhook cycles, which
-// cost next to nothing, to run in its place.
+// and FullRefreshInterval are only the least time between them. After each
+// cycle, the ones of its kind the hourly budgets still have room for, going by
+// what recent ones were charged, are spread over the time left until the
+// budgets reset; and just before any cycle the budgets are read again, since
+// cycles aren't all that spends them, and one they have no room for waits for
+// the reset. With webhooks on, a full refresh that has to wait leaves webhook
+// cycles to run in its place. Those cost next to nothing, and so aren't spread
+// out, unless webhooks leave out repositories the workflows use, whose PRs
+// they fetch as a full cycle does.
 
 const (
 	// cycleReservePercent is how much of each hourly budget cycles leave
@@ -78,6 +80,8 @@ type pastCycles struct {
 	costs []cycleCost
 	// ranAt is when this process last finished one.
 	ranAt time.Time
+	// notBefore is when the next is due, going by what is left of the budgets.
+	notBefore time.Time
 }
 
 func (c *pastCycles) add(cost cycleCost) {
@@ -139,8 +143,6 @@ func untilReset(b git_tools.RateLimitStatus, now time.Time) time.Duration {
 // the cycles uses it.
 type cyclePacer struct {
 	full, webhook pastCycles
-	// fullNotBefore is when the next full cycle is due.
-	fullNotBefore time.Time
 	// carried is the REST budget as the process before this one last saw it.
 	// Until a cycle has run, /rate_limit is all this process has to go by, and
 	// that can show thousands left while requests are being refused (see
@@ -202,7 +204,7 @@ func (p *cyclePacer) resume(rows []database.APICallStatsRow, now time.Time) {
 }
 
 // finished takes in a cycle that ran from start to now, what it cost and what
-// it left, and works out when the next full cycle is due.
+// it left, and works out when the next of its kind is due.
 func (p *cyclePacer) finished(mode string, cost cycleCost, left hourlyBudgets, start, now time.Time) {
 	// The wall clock: the other one stands still while a laptop is asleep,
 	// and GitHub's budgets reset regardless.
@@ -212,9 +214,6 @@ func (p *cyclePacer) finished(mode string, cost cycleCost, left hourlyBudgets, s
 	cost.cached = cachedSince(cycles.ranAt, start)
 	cycles.add(cost)
 	cycles.ranAt = now
-	if mode == database.CycleModeWebhook {
-		return
-	}
 
 	// Evenly apart: the cycles there is room for, and then one at the reset.
 	core, graphQL := cycles.expected(now)
@@ -222,17 +221,15 @@ func (p *cyclePacer) finished(mode string, cost cycleCost, left hourlyBudgets, s
 	if graphQL > 0 {
 		wait = max(wait, untilReset(left.graphQL, now)/time.Duration(room(left.graphQL, graphQL)+1))
 	}
-	p.fullNotBefore = now.Add(wait)
+	cycles.notBefore = now.Add(wait)
 }
 
 // hold is how long a cycle of the given kind should wait before starting, given
 // what is left of the hourly budgets; zero when it can start now.
 func (p *cyclePacer) hold(mode string, left hourlyBudgets, now time.Time) time.Duration {
-	core, graphQL := p.cycles(mode).expected(now)
-	var wait time.Duration
-	if mode != database.CycleModeWebhook {
-		wait = max(wait, p.fullNotBefore.Sub(now))
-	}
+	cycles := p.cycles(mode)
+	core, graphQL := cycles.expected(now)
+	wait := max(0, cycles.notBefore.Sub(now))
 	if room(left.core, core) == 0 {
 		wait = max(wait, untilReset(left.core, now))
 	}

@@ -44,6 +44,10 @@ type LocalComment struct {
 	Position  int64
 	Body      *string
 	ReplyToID *int64 // ID of the comment being replied to, or nil if top-level
+	// HeadSHA is the head of the PR whose diff Position counts rows of. Empty
+	// for a comment written before it was recorded, or on a PR that wasn't
+	// cached.
+	HeadSHA string
 }
 
 func NewDB(dbPath string) (*DB, error) {
@@ -115,7 +119,8 @@ func (db *DB) initSchema() error {
 			filename TEXT NOT NULL,
 			position INTEGER NOT NULL,
 			body TEXT,
-			reply_to_id INTEGER
+			reply_to_id INTEGER,
+			head_sha TEXT NOT NULL DEFAULT ''
 		);
 
 		CREATE TABLE IF NOT EXISTS Feedback (
@@ -451,6 +456,16 @@ func (db *DB) initSchema() error {
 			slog.Warn("Error adding reply_to_id column to LocalComment", "error", err)
 		}
 	}
+
+	// Migration: Add head_sha column to LocalComment
+	err = db.conn.QueryRow("SELECT COUNT(*) FROM pragma_table_info('LocalComment') WHERE name='head_sha'").Scan(&count)
+	if err == nil && count == 0 {
+		_, err = db.conn.Exec("ALTER TABLE LocalComment ADD COLUMN head_sha TEXT NOT NULL DEFAULT ''")
+		if err != nil {
+			slog.Warn("Error adding head_sha column to LocalComment", "error", err)
+		}
+	}
+
 	// Migration: Add status/sha columns to PluginResults if they don't exist.
 	// Guard with table existence check: pragma_table_info returns 0 rows for
 	// non-existent tables (no error), which would incorrectly trigger ALTER TABLE.
@@ -1675,8 +1690,20 @@ func (db *DB) DeleteItemsNotInList(sectionID int64, identifiers []string) error 
 	return err
 }
 
+// InsertLocalComment stores a comment on a row of the PR's diff as it is
+// cached now.
 func (db *DB) InsertLocalComment(owner, repo string, number int, filename string, position int64, body *string, replyToID *int64) (LocalComment, error) {
-	stmt, err := db.conn.Prepare("INSERT INTO LocalComment (owner, repo, number, filename, position, body, reply_to_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+	headSHA, _, err := db.GetPullRequestSHAs(number, repo)
+	if err != nil {
+		slog.Warn("Error reading the head a local comment is on", "repo", repo, "pr", number, "error", err)
+	}
+	return db.InsertLocalCommentAt(owner, repo, number, filename, position, body, replyToID, headSHA)
+}
+
+// InsertLocalCommentAt stores a comment on a row of the PR's diff at headSHA,
+// which a push may have moved the PR past since the reviewer opened it.
+func (db *DB) InsertLocalCommentAt(owner, repo string, number int, filename string, position int64, body *string, replyToID *int64, headSHA string) (LocalComment, error) {
+	stmt, err := db.conn.Prepare("INSERT INTO LocalComment (owner, repo, number, filename, position, body, reply_to_id, head_sha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
 	if err != nil {
 		slog.Error("Failed to prepare statement", "error", err)
 		return LocalComment{}, err
@@ -1684,7 +1711,7 @@ func (db *DB) InsertLocalComment(owner, repo string, number int, filename string
 	defer stmt.Close()
 
 	// Execute the insertion
-	res, err := stmt.Exec(owner, repo, number, filename, position, body, replyToID)
+	res, err := stmt.Exec(owner, repo, number, filename, position, body, replyToID, headSHA)
 	if err != nil {
 		slog.Error("Failed to execute insertion", "error", err)
 		return LocalComment{}, err
@@ -1697,7 +1724,7 @@ func (db *DB) InsertLocalComment(owner, repo string, number int, filename string
 		return LocalComment{}, err
 	}
 	return LocalComment{
-		ID: id, Owner: owner, Repo: repo, Number: number, Filename: filename, Position: position, Body: body, ReplyToID: replyToID,
+		ID: id, Owner: owner, Repo: repo, Number: number, Filename: filename, Position: position, Body: body, ReplyToID: replyToID, HeadSHA: headSHA,
 	}, nil
 }
 
@@ -1736,8 +1763,35 @@ func (db *DB) GetFeedback(owner, repo string, number int) (string, error) {
 	return body, nil
 }
 
+// Feedback is the review summary a reviewer saved for a PR (SetFeedback).
+type Feedback struct {
+	Owner  string
+	Repo   string
+	Number int
+	Body   string
+}
+
+// GetAllFeedback returns every saved review summary that says something.
+func (db *DB) GetAllFeedback() ([]Feedback, error) {
+	rows, err := db.conn.Query("SELECT owner, repo, number, body FROM Feedback WHERE COALESCE(body, '') != ''")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var all []Feedback
+	for rows.Next() {
+		var f Feedback
+		if err := rows.Scan(&f.Owner, &f.Repo, &f.Number, &f.Body); err != nil {
+			return nil, err
+		}
+		all = append(all, f)
+	}
+	return all, rows.Err()
+}
+
 func (db *DB) GetAllLocalComments() ([]LocalComment, error) {
-	rows, err := db.conn.Query("SELECT id, owner, repo, number, filename, position, body, reply_to_id FROM LocalComment")
+	rows, err := db.conn.Query("SELECT id, owner, repo, number, filename, position, body, reply_to_id, head_sha FROM LocalComment")
 	if err != nil {
 		return nil, err
 	}
@@ -1746,7 +1800,7 @@ func (db *DB) GetAllLocalComments() ([]LocalComment, error) {
 	var comments []LocalComment
 	for rows.Next() {
 		var comment LocalComment
-		if err := rows.Scan(&comment.ID, &comment.Owner, &comment.Repo, &comment.Number, &comment.Filename, &comment.Position, &comment.Body, &comment.ReplyToID); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.Owner, &comment.Repo, &comment.Number, &comment.Filename, &comment.Position, &comment.Body, &comment.ReplyToID, &comment.HeadSHA); err != nil {
 			return nil, err
 		}
 		comments = append(comments, comment)
@@ -1755,7 +1809,7 @@ func (db *DB) GetAllLocalComments() ([]LocalComment, error) {
 }
 
 func (db *DB) GetLocalCommentsForPR(owner, repo string, number int) ([]LocalComment, error) {
-	rows, err := db.conn.Query("SELECT id, owner, repo, number, filename, position, body, reply_to_id FROM LocalComment WHERE owner = ? AND repo = ? AND number = ?", owner, repo, number)
+	rows, err := db.conn.Query("SELECT id, owner, repo, number, filename, position, body, reply_to_id, head_sha FROM LocalComment WHERE owner = ? AND repo = ? AND number = ?", owner, repo, number)
 	if err != nil {
 		return nil, err
 	}
@@ -1764,7 +1818,7 @@ func (db *DB) GetLocalCommentsForPR(owner, repo string, number int) ([]LocalComm
 	var comments []LocalComment
 	for rows.Next() {
 		var comment LocalComment
-		if err := rows.Scan(&comment.ID, &comment.Owner, &comment.Repo, &comment.Number, &comment.Filename, &comment.Position, &comment.Body, &comment.ReplyToID); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.Owner, &comment.Repo, &comment.Number, &comment.Filename, &comment.Position, &comment.Body, &comment.ReplyToID, &comment.HeadSHA); err != nil {
 			return nil, err
 		}
 		comments = append(comments, comment)
@@ -1812,6 +1866,20 @@ func (db *DB) GetPullRequest(prNumber int, repo string) (string, string, error) 
 		return "", "", err
 	}
 	return body, sha, nil
+}
+
+// GetPullRequestDiffAt returns the diff cached for a PR at one of the heads it
+// has had, or "" when none is.
+func (db *DB) GetPullRequestDiffAt(prNumber int, repo, sha string) (string, error) {
+	var body string
+	err := db.conn.QueryRow(
+		"SELECT body FROM PullRequests WHERE pr_number = ? AND repo = ? AND latest_sha = ?",
+		prNumber, repo, sha,
+	).Scan(&body)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return body, err
 }
 
 // FindPRNumbersBySHA returns the PRs in repo that have ever had sha as their

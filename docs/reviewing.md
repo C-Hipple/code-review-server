@@ -57,6 +57,13 @@ session over to another agent. See
 
 ![Review chat in the Emacs client](img/emacs-chat.png)
 
+### Handing your comments to a coding agent
+Comments you haven't submitted needn't go through GitHub to reach the agent that
+wrote the PR: `crs -local-comments -pr owner/repo/123` prints them, with the lines
+and threads they are on, and the `crs-local-comments` skill teaches Claude Code and
+Antigravity to use it. See
+[Reviewing an agent's PR without posting to GitHub](cli.md#reviewing-an-agents-pr-without-posting-to-github).
+
 ## LSP Integration
 Because the server runs locally and can manage git worktrees, it can integrate with Language Server Protocols (LSP). This allows features like:
 - **Go to Definition**: Jump to symbols in the PR code.

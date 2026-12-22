@@ -197,10 +197,13 @@ type GetPRstructArgs struct {
 // state. Reply structs embed it so all methods expose the same fields, and
 // populate() is the single place they get filled in and normalized.
 type PRPayload struct {
-	Okay             bool           `json:"okay"`
-	Content          string         `json:"content"`
-	Metadata         *PRMetadata    `json:"metadata"`
-	Diff             string         `json:"diff"`
+	Okay     bool        `json:"okay"`
+	Content  string      `json:"content"`
+	Metadata *PRMetadata `json:"metadata"`
+	Diff     string      `json:"diff"`
+	// HeadSHA is the head Diff is of, for a client to send back with a
+	// comment on it (AddCommentArgs). Empty when it isn't known.
+	HeadSHA          string         `json:"head_sha"`
 	Comments         []CommentJSON  `json:"comments"`
 	OutdatedComments []CommentJSON  `json:"outdated_comments"`
 	Reviews          []ReviewJSON   `json:"reviews"`
@@ -231,6 +234,7 @@ func (p *PRPayload) populate(details *PRDetails, content string, owner, repo str
 	}
 	p.Metadata = &details.Metadata
 	p.Diff = details.Diff
+	p.HeadSHA = details.headSHA
 	p.Comments = details.Comments
 	p.OutdatedComments = details.OutdatedComments
 	p.Reviews = details.Reviews
@@ -493,14 +497,18 @@ func (h *RPCHandler) GetAdjacentPR(args *GetAdjacentPRArgs, reply *GetAdjacentPR
 }
 
 type AddCommentArgs struct {
-	Owner       string `json:"Owner"`
-	Repo        string `json:"Repo"`
-	Number      int    `json:"Number"`
-	Filename    string
-	Position    int64
-	Body        string
-	ReplyToID   *int64
-	OmitContent bool `json:"OmitContent"`
+	Owner     string `json:"Owner"`
+	Repo      string `json:"Repo"`
+	Number    int    `json:"Number"`
+	Filename  string
+	Position  int64
+	Body      string
+	ReplyToID *int64
+	// HeadSHA is the head_sha of the payload whose diff Position counts rows
+	// of. Without it the comment is taken to be on the diff cached now, which
+	// a push may have replaced since the client was sent its own.
+	HeadSHA     string `json:"HeadSHA"`
+	OmitContent bool   `json:"OmitContent"`
 }
 
 type AddCommentReply struct {
@@ -509,7 +517,14 @@ type AddCommentReply struct {
 }
 
 func (h *RPCHandler) AddComment(args *AddCommentArgs, reply *AddCommentReply) error {
-	comment, err := config.C().DB.InsertLocalComment(args.Owner, args.Repo, args.Number, args.Filename, args.Position, &args.Body, args.ReplyToID)
+	db := config.C().DB
+	var comment database.LocalComment
+	var err error
+	if args.HeadSHA != "" {
+		comment, err = db.InsertLocalCommentAt(args.Owner, args.Repo, args.Number, args.Filename, args.Position, &args.Body, args.ReplyToID, args.HeadSHA)
+	} else {
+		comment, err = db.InsertLocalComment(args.Owner, args.Repo, args.Number, args.Filename, args.Position, &args.Body, args.ReplyToID)
+	}
 	if err != nil {
 		slog.Error("Error inserting local comment", "error", err)
 		return err

@@ -116,7 +116,8 @@
                  crs--buffer-annotations crs--buffer-show-annotations
                  crs--buffer-images
                  crs--comment-owner crs--comment-filename crs--comment-position
-                 crs--comment-full-position
+                 crs--comment-full-position crs--comment-head-sha
+                 crs--buffer-head-sha
                  crs--plugin-owner crs--plugin-name crs--plugin-output-map
                  crs--plugin-refreshing crs--plugin-runs-requested
                  crs-server-notification-functions crs-server-subscribed-hook
@@ -1813,6 +1814,7 @@ the tests of the opening view check."
 (defconst crs-test--pr-payload
   `((okay . t)
     (metadata . ((number . 42) (title . "Widgets")))
+    (head_sha . "eeeeeeeeee")
     (diff . ,crs-test--full-diff)
     (comments . [((id . "7") (author . "bob") (body . "two-nit")
                   (path . "a.txt") (position . "2"))
@@ -1975,10 +1977,16 @@ most recent first."
             ;; ...even if the review goes back to the full diff meanwhile...
             (with-current-buffer buffer
               (crs-show-filtered-diff nil))
+            ;; ...or takes in a push...
+            (crs--render-and-update
+             buffer `((head_sha . "dddddddddd") ,@crs-test--pr-payload))
+            (should (equal (buffer-local-value 'crs--buffer-head-sha buffer) "dddddddddd"))
             (crs-submit-comment)
-            ;; ...and the request carries the same line's full-diff position.
+            ;; ...and the request carries the same line's full-diff position,
+            ;; and the head that diff was of.
             (should (equal (nth 0 (car sent)) "RPCHandler.AddComment"))
             (let ((args (aref (nth 1 (car sent)) 0)))
+              (should (equal (cdr (assq 'HeadSHA args)) "eeeeeeeeee"))
               (should (equal (cdr (assq 'Filename args)) "b.txt"))
               (should (equal (cdr (assq 'Position args)) 3))))
         (when (buffer-live-p edit-buffer)

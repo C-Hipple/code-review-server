@@ -182,6 +182,9 @@ export default function Review({
     // rows of this diff, so it stays at hand while a filtered one is shown.
     const [fullDiff, setFullDiff] = useState<string>('');
     const fullDiffRef = useRef('');
+    // The head the full diff is of, which a comment on it is sent with: the
+    // server may have fetched a newer one since.
+    const fullDiffHeadRef = useRef('');
     // Filtered diffs the server offers, the one picked ('' for the full
     // diff), and the server's answer for it.
     const [diffFilters, setDiffFilters] = useState<DiffFilterInfo[]>([]);
@@ -532,8 +535,10 @@ export default function Review({
 
     // Take the PR's full diff from a reply. It goes on screen unless a
     // filtered diff is being shown, which stays put.
-    const applyFullDiff = (next: string) => {
+    const applyFullDiff = (res: PRResponse) => {
+        const next = res.diff || '';
         fullDiffRef.current = next;
+        fullDiffHeadRef.current = res.head_sha || '';
         setFullDiff(next);
         if (!diffFilterRef.current) showDiff(next);
     };
@@ -586,7 +591,7 @@ export default function Review({
     // Apply a PR response payload to component state.
     const applyPRResponse = (res: PRResponse) => {
         setContent(res.content || '');
-        applyFullDiff(res.diff || '');
+        applyFullDiff(res);
         // A sync or a submitted review can move the filter's baseline or
         // the head it diffs to, so ask again.
         if (diffFilterRef.current) loadFilteredDiff(diffFilterRef.current);
@@ -697,7 +702,8 @@ export default function Review({
             }
             return;
         }
-        if (diffChanged) applyFullDiff(nextDiff);
+        if (diffChanged) applyFullDiff(res);
+        else fullDiffHeadRef.current = res.head_sha || '';
         // A push moves the head a filtered diff runs to, and the user's own
         // review or comment can move its baseline.
         if (diffFilterRef.current && (diffChanged || updates.some(u => u.own))) {
@@ -869,10 +875,16 @@ export default function Review({
         { openTray = true }: { openTray?: boolean } = {}
     ) => {
         const res = await rpcCall<PRResponse>('RPCHandler.AddComment', [
-            { Owner: owner, Repo: repo, Number: number, ...fields },
+            {
+                Owner: owner,
+                Repo: repo,
+                Number: number,
+                HeadSHA: fullDiffHeadRef.current,
+                ...fields,
+            },
         ]);
         setContent(res.content || '');
-        applyFullDiff(res.diff || '');
+        applyFullDiff(res);
         if (openTray) selectNewThread(comments, res.comments || []);
         setComments(res.comments || []);
         setOutdatedComments(res.outdated_comments || []);
@@ -989,6 +1001,7 @@ export default function Review({
                     Number: number,
                     Filename: file,
                     Position: pos,
+                    HeadSHA: fullDiffHeadRef.current,
                     Body: annotationCommentBody(annotation),
                 },
             ]);
@@ -1037,7 +1050,7 @@ export default function Review({
                 },
             ]);
             setContent(res.content || '');
-            applyFullDiff(res.diff || '');
+            applyFullDiff(res);
             setComments(res.comments || []);
             setOutdatedComments(res.outdated_comments || []);
             setReviews(res.reviews || []);

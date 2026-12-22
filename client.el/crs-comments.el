@@ -66,6 +66,7 @@
                        (cons 'Number number)
                        (cons 'Filename filename)
                        (cons 'Position position)
+                       (cons 'HeadSHA crs--comment-head-sha)
                        (cons 'ReplyToID reply-to-id)
                        (cons 'Body body)
                        (cons 'OmitContent t)))
@@ -294,6 +295,7 @@ If called interactively, attempts to guess parameters from context."
         ;; Worked out now, while the review buffer's diff is the one POSITION
         ;; counts rows of: it may show another by the time this is submitted.
         (full-position (crs--full-diff-position filename position))
+        (head-sha crs--buffer-head-sha)
         (original-line (line-number-at-pos))
         ;; Store context for position restoration: filename, position, and file-line
         (original-context (when filename
@@ -307,6 +309,7 @@ If called interactively, attempts to guess parameters from context."
       (setq crs--comment-filename filename)
       (setq crs--comment-position position)
       (setq crs--comment-full-position full-position)
+      (setq crs--comment-head-sha head-sha)
       (setq crs--comment-reply-to-id reply-to-id)
       (setq crs--comment-editing-id local-comment-id)
       (setq crs--comment-original-line original-line)
@@ -410,6 +413,7 @@ opening a comment buffer, with the body
                        (cons 'Number number)
                        (cons 'Filename filename)
                        (cons 'Position full-position)
+                       (cons 'HeadSHA crs--buffer-head-sha)
                        (cons 'ReplyToID nil)
                        (cons 'Body body)
                        (cons 'OmitContent t)))

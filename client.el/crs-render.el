@@ -1912,6 +1912,8 @@ for more robust position restoration."
                                raw-content)
                            "")))
           (setq new-diff diff)
+          (when diff
+            (setq crs--buffer-head-sha (cdr (assq 'head_sha content))))
           ;; Explicitly filter out outdated comments from the main comments list
           ;; just in case the server still includes them there.
           (setq new-comments (seq-filter (lambda (c)

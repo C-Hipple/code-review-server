@@ -482,6 +482,15 @@ type diffRow struct {
 	removed bool
 }
 
+// diffFileName is the name comments know a file of the diff by: its name after
+// the PR, or the one it had when the PR deletes it.
+func diffFileName(f *utils.DiffFile) string {
+	if f.NewName == "" || f.Mode == utils.DELETED {
+		return f.OrigName
+	}
+	return f.NewName
+}
+
 // diffRows reads a diff's rows, per file: each position (the row counted as
 // clients and GitHub count it, eachDiffRow) and the line it shows, and the
 // other way round, each head-side line's position.
@@ -492,10 +501,7 @@ func diffRows(raw string) (rows map[string]map[int]diffRow, headRows map[string]
 	}
 	rows, headRows = map[string]map[int]diffRow{}, map[string]map[int]int{}
 	for _, f := range parsed.Files {
-		name := f.NewName
-		if name == "" || f.Mode == utils.DELETED {
-			name = f.OrigName
-		}
+		name := diffFileName(f)
 		if name == "" {
 			continue
 		}

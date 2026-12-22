@@ -3,15 +3,19 @@ package main
 import (
 	"crs/ai"
 	"crs/config"
+	"crs/forge"
 	"crs/git_tools"
 	"crs/logger"
 	"crs/server"
 	"crs/workflows"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	_ "net/http/pprof"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -19,18 +23,25 @@ import (
 )
 
 func main() {
-	log := logger.New()
-	slog.SetDefault(log)
-	slog.Info("starting")
-
 	oneOff := flag.Bool("oneoff", false, "Pass oneoff to only run once")
 	serverFlag := flag.Bool("server", false, "Run as an RPC server")
 	testFlag := flag.Bool("test", false, "Run in test mode")
 	listPRs := flag.Bool("list-prs", false, "List all PRs from the database")
 	listSections := flag.Bool("list-sections", false, "List all sections from the database")
-	getPRFlag := flag.String("pr", "", "Get cached details for a specific PR (format: owner/repo/number)")
+	getPRFlag := flag.String("pr", "", "Get cached details for a specific PR (format: owner/repo/number, or its URL)")
+	localComments := flag.Bool("local-comments", false, "Print the comments, replies and review summaries written locally and not on GitHub, for every PR or just the one -pr names")
+	jsonFlag := flag.Bool("json", false, "With -local-comments, print JSON")
 	printDefaultConfig := flag.Bool("print-default-config", false, "Print the built-in default configuration and exit")
 	flag.Parse()
+
+	// What -local-comments prints is read by agents, whose shells hand them
+	// stderr along with stdout: keep the log to what went wrong.
+	if *localComments && os.Getenv(logger.LogLevelEnv) == "" {
+		os.Setenv(logger.LogLevelEnv, "warn")
+	}
+	log := logger.New()
+	slog.SetDefault(log)
+	slog.Info("starting")
 
 	// Printing the defaults is what someone does before they have a config, a
 	// database, or a token, so it happens before anything is initialized.
@@ -39,9 +50,29 @@ func main() {
 		return
 	}
 
+	if *localComments && flag.NArg() > 0 {
+		// Left alone, a PR given without -pr would print every PR's comments.
+		fmt.Fprintf(os.Stderr, "error: unexpected argument %q; name a PR with -pr\n", flag.Arg(0))
+		os.Exit(2)
+	}
+	flag.Visit(func(f *flag.Flag) {
+		// So would -pr "$(gh pr view ...)" when that command fails.
+		if *localComments && f.Name == "pr" && strings.TrimSpace(*getPRFlag) == "" {
+			fmt.Fprintln(os.Stderr, "error: -pr is empty; expected owner/repo/number")
+			os.Exit(2)
+		}
+	})
+	if *jsonFlag && !*localComments {
+		fmt.Fprintln(os.Stderr, "error: -json only goes with -local-comments")
+		os.Exit(2)
+	}
+
 	// Lets a config that never names a GithubUsername still know who "me" is.
-	// Set before Initialize so the very first parse can use it.
-	config.LoginResolver = git_tools.GetAuthenticatedLogin
+	// Set before Initialize so the very first parse can use it. It asks
+	// GitHub, which -local-comments never does.
+	if !*localComments {
+		config.LoginResolver = git_tools.GetAuthenticatedLogin
+	}
 
 	// Initialize configuration
 	if err := config.Initialize(); err != nil {
@@ -70,6 +101,14 @@ func main() {
 
 	if *listSections {
 		if err := runListSections(); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *localComments {
+		if err := runLocalComments(os.Stdout, *getPRFlag, *jsonFlag); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
@@ -199,26 +238,72 @@ func runListSections() error {
 	return w.Flush()
 }
 
-func runGetPR(prArg string) error {
-	// Expected format: owner/repo/number
-	parts := strings.SplitN(prArg, "/", 3)
-	if len(parts) != 3 {
-		return fmt.Errorf("invalid PR format %q, expected owner/repo/number", prArg)
+// parsePRArg reads the PR a flag names: owner/repo/number, owner/repo#number,
+// or its URL, as `gh pr create` prints it.
+func parsePRArg(prArg string) (forge.PRRef, error) {
+	path := strings.TrimSpace(prArg)
+	if u, err := url.Parse(path); err == nil && u.Host != "" {
+		path = strings.Replace(strings.TrimPrefix(u.Path, "/"), "/pull/", "/", 1)
+		// The tab a browser was on: .../pull/123/files.
+		if parts := strings.Split(path, "/"); len(parts) > 3 {
+			path = strings.Join(parts[:3], "/")
+		}
 	}
-	owner, repo, numStr := parts[0], parts[1], parts[2]
-	number, err := strconv.Atoi(numStr)
+	parts := strings.Split(strings.Replace(path, "#", "/", 1), "/")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
+		return forge.PRRef{}, fmt.Errorf("invalid PR format %q, expected owner/repo/number", prArg)
+	}
+	number, err := strconv.Atoi(parts[2])
 	if err != nil {
-		return fmt.Errorf("invalid PR number %q: %w", numStr, err)
+		return forge.PRRef{}, fmt.Errorf("invalid PR number %q: %w", parts[2], err)
 	}
+	return forge.PRRef{Owner: parts[0], Repo: parts[1], Number: number}, nil
+}
 
-	details, err := server.GetPRDetails(owner, repo, number, false)
+func runGetPR(prArg string) error {
+	pr, err := parsePRArg(prArg)
 	if err != nil {
 		return err
 	}
-	content, err := server.GetFullPRResponse(owner, repo, number, false, details)
+
+	details, err := server.GetPRDetails(pr.Owner, pr.Repo, pr.Number, false)
+	if err != nil {
+		return err
+	}
+	content, err := server.GetFullPRResponse(pr.Owner, pr.Repo, pr.Number, false, details)
 	if err != nil {
 		return err
 	}
 	fmt.Println(content)
 	return nil
+}
+
+func runLocalComments(w io.Writer, prArg string, asJSON bool) error {
+	var only *forge.PRRef
+	if prArg != "" {
+		pr, err := parsePRArg(prArg)
+		if err != nil {
+			return err
+		}
+		only = &pr
+	}
+	reviews, err := server.LocalReviews(only)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(reviews)
+	}
+	if len(reviews) == 0 {
+		where := "any PR"
+		if only != nil {
+			where = only.String()
+		}
+		_, err := fmt.Fprintf(w, "No local comments on %s.\n", where)
+		return err
+	}
+	return server.WriteLocalReviews(w, reviews)
 }

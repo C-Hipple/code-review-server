@@ -16,6 +16,9 @@ crs -list-sections
 # Get details for a specific PR
 crs -pr owner/repo/123
 
+# Print the comments you wrote on a PR and haven't sent to GitHub
+crs -local-comments -pr owner/repo/123
+
 # Print the built-in default configuration
 crs -print-default-config
 ```
@@ -63,7 +66,7 @@ another-section      2         3
 
 Fetches and displays cached details for a specific PR. Uses the same code path as the RPC handler: cached data is preferred, but will query GitHub API if the cache is cold.
 
-**Format:** `-pr owner/repo/number`
+**Format:** `-pr owner/repo/number`, `-pr owner/repo#number`, or the PR's URL
 
 **Output:** Full PR details including metadata, diff, comments, reviews, and local feedback.
 
@@ -79,6 +82,53 @@ State: open
 ...
 ```
 
+### `-local-comments`
+
+Prints what you have written on a PR in the dashboard and not sent to GitHub: pending comments, pending replies, and the review feedback saved from the web client. It reads only the database, so it calls no GitHub API, needs no token, and changes nothing. With `-pr` it prints one PR; without, every PR that has something.
+
+```bash
+$ crs -local-comments -pr myorg/myrepo/123
+# myorg/myrepo#123: Add greeting helper
+https://github.com/myorg/myrepo/pull/123
+The dashboard has alice/greeting at 1c4e9d2.
+
+## Review summary
+
+  Close. Two things.
+
+## src/greet.ts:5
+
+      3   export interface Greeting {
+      4       name: string;
+    > 5 +     punctuation: string;
+      6   }
+
+@bob, on GitHub:
+  Should punctuation have a default?
+
+Local reply 12:
+  Yes, default it to "!".
+```
+
+A reply comes with the thread it answers. A comment's line is read from the diff it was written on: when the PR has been pushed to since, the thread says so, as the line may have moved. (Comments written before this was recorded are placed on the current diff.)
+
+Review feedback you have already submitted is left out, going by the reviews cached for the PR. Text typed only into the Submit Review window, or set with `crs-set-review-feedback` in Emacs, lives in that client and isn't printed.
+
+A PR the dashboard has never loaded is an error, not an empty answer. Only warnings and errors are logged, unless `CRS_LOG_LEVEL` says otherwise.
+
+**`-json`** prints an array with one object per PR instead, `[]` when there is nothing:
+
+| Field | Description |
+| --- | --- |
+| `owner`, `repo`, `number`, `title`, `url`, `head_ref` | The PR |
+| `head_sha` | The PR's head as the dashboard last fetched it |
+| `summary` | The saved review feedback; empty for none |
+| `threads[].path`, `.line`, `.side` | Where the thread is. `side` is `RIGHT` for a line of the file after the PR, `LEFT` for a removed one; `line` is 0 when it isn't known |
+| `threads[].commit`, `.outdated` | The head `line` was read from, and whether the PR's head has moved since |
+| `threads[].excerpt` | The diff around the line |
+| `threads[].github_comments[]` | The thread's comments already on GitHub: `id`, `author`, `body`, `created_at`, `url` |
+| `threads[].local_comments[]` | Yours that aren't: `id`, `body`, and `reply_to` for a reply |
+
 ### `-print-default-config`
 
 Prints the configuration the server runs when `~/.config/codereviewserver.toml` does not exist (see [Configuration](configuration.md#running-without-a-config-file)) and exits. Unlike the other flags this one touches neither the config file nor the database, so it works on a machine that has neither — which is the point:
@@ -90,6 +140,24 @@ crs -print-default-config > ~/.config/codereviewserver.toml
 Logs go to stderr, so the redirect above captures only TOML.
 
 ## Use Cases
+
+### Reviewing an agent's PR without posting to GitHub
+
+An agent opens a draft PR, you comment on it in the dashboard, and the agent reads your comments with `crs -local-comments` — nothing is submitted. The repository has an agent skill for this, `crs-local-comments`, which tells the agent when to run the command and what to do with the answer. Claude Code and Antigravity both pick it up in this repository: the skill is in `.agents/skills/`, and `.claude/skills/` links to it.
+
+To use it in your other repositories, link it into each agent's own skills directory. From your code-review-server checkout, for Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills && ln -s "$PWD/.agents/skills/crs-local-comments" ~/.claude/skills/
+```
+
+For Antigravity (older versions read `~/.gemini/antigravity/skills` instead):
+
+```bash
+mkdir -p ~/.gemini/config/skills && ln -s "$PWD/.agents/skills/crs-local-comments" ~/.gemini/config/skills/
+```
+
+The agent has to run on the machine the dashboard runs on, with `crs` on its `PATH`. Your comments stay in the dashboard until you submit or delete them.
 
 ### Shell Scripting
 

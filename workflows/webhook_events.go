@@ -302,7 +302,7 @@ func refreshFromPRPayload(db *database.DB, key PRKey, pr *github.PullRequest) []
 	if _, hasRow := loadCachedTeamReviews(key); hasRow {
 		if teams := resolvePRTeamReviews(key.Forge(), &apiCallCounter{}, key, pr, reviews); teams != nil {
 			if j, err := json.Marshal(teams); err == nil {
-				if err := db.UpsertPRTeamReviews(key.Number, key.Repo, string(j)); err != nil {
+				if err := db.UpsertPRTeamReviews(key.Number, key.Repo, string(j), ""); err != nil {
 					slog.Error("Failed to cache team reviews from a webhook", "pr", key.Number, "repo", key.Repo, "error", err)
 				} else {
 					written = append(written, "team_reviews")

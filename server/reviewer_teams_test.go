@@ -34,7 +34,7 @@ func withReviewerTeamsDB(t *testing.T, repo string, number int, requested *githu
 	}
 	if resolved != nil {
 		j, _ := json.Marshal(resolved)
-		if err := db.UpsertPRTeamReviews(number, repo, string(j)); err != nil {
+		if err := db.UpsertPRTeamReviews(number, repo, string(j), ""); err != nil {
 			t.Fatal(err)
 		}
 	}

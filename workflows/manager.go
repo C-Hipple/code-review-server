@@ -927,19 +927,14 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	_, incomplete, _ = executeWorkflows(wfs, apiCalls, ms.workflow_chan, file_change_wg, false)
 	apiCalls.log(mode)
 
-	// Fetch authoritative rate limit status from GitHub's /rate_limit endpoint.
-	// The cycle's API accounting is GitHub's: its budgets are what the
-	// APICallStats rows track.
-	rlLimit, rlRemaining, rlResetAt, rlErr := git_tools.GetRateLimitFromAPI(git_tools.GetGithubClient())
-	if rlErr != nil {
-		slog.Warn("Failed to fetch rate limit from GitHub API, using header-based estimate", "error", rlErr)
-		rlStatus := git_tools.GetRateLimitStatus()
-		rlLimit = rlStatus.Limit
-		rlRemaining = rlStatus.Remaining
-		rlResetAt = rlStatus.ResetAt
+	// What's left of each budget is what GitHub's replies said, which is what
+	// it goes by when it refuses a request. /rate_limit fills in a budget none
+	// of them spent from, GraphQL's usually; for REST it can report thousands
+	// left while requests are being refused (see git_tools.ReadRateLimits).
+	if err := git_tools.ReadRateLimits(git_tools.GetGithubClient()); err != nil {
+		slog.Warn("Failed to read GitHub's /rate_limit; going by its replies alone", "error", err)
 	}
-	// GetRateLimitFromAPI recorded every budget /rate_limit reports, GraphQL's
-	// among them; when it failed, this is the last reply's reading instead.
+	core := git_tools.GetRateLimitStatus()
 	graphQL := git_tools.GetRateLimitStatusFor(git_tools.RateResourceGraphQL)
 	cache := git_tools.GetHTTPCacheStats()
 	// Everything sent GitHub since the last row, on the wire: this cycle's
@@ -949,10 +944,10 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	activity := takeWebhookActivity()
 	slog.Info("GitHub rate limit post-cycle",
 		"mode", mode,
-		"remaining", rlRemaining,
-		"limit", rlLimit,
+		"remaining", core.Remaining,
+		"limit", core.Limit,
 		"used_this_cycle", apiCalls.total(),
-		"reset_at", rlResetAt,
+		"reset_at", core.ResetAt,
 		// Requests GitHub answered 304 while the cycle ran: served from the
 		// response cache and not charged against the rate limit.
 		"not_modified_this_cycle", cache.NotModified-cacheAtStart.NotModified,
@@ -965,9 +960,9 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	)
 	logWebhookActivity(mode, activity)
 
-	rlResetAtStr := ""
-	if !rlResetAt.IsZero() {
-		rlResetAtStr = rlResetAt.UTC().Format(time.RFC3339)
+	resetAt := ""
+	if !core.ResetAt.IsZero() {
+		resetAt = core.ResetAt.UTC().Format(time.RFC3339)
 	}
 
 	db := config.C().DB
@@ -985,9 +980,9 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 		ReviewThreads:      apiCalls.ReviewThreads.Load(),
 		TeamReviews:        apiCalls.TeamReviews.Load(),
 		Reactions:          apiCalls.Reactions.Load(),
-		RateLimitRemaining: rlRemaining,
-		RateLimitLimit:     rlLimit,
-		RateLimitResetAt:   rlResetAtStr,
+		RateLimitRemaining: core.Remaining,
+		RateLimitLimit:     core.Limit,
+		RateLimitResetAt:   resetAt,
 		Mode:               mode,
 		Requests:           traffic.Core,
 		NotModified:        traffic.NotModified,
@@ -1321,23 +1316,13 @@ func prefetchAuxData(wfs []Workflow, apiCalls *apiCallCounter,
 				existing.ReviewThreads = existing.ReviewThreads || req.AuxData.ReviewThreads
 				existing.Teams = existing.Teams || req.AuxData.Teams
 				existing.Reactions = existing.Reactions || req.AuxData.Reactions
-				// Always fetch reviews for open PRs, drafts included, so
-				// Details() can display who has approved / requested changes /
-				// commented.
-				if pr.GetState() == "open" {
-					existing.Reviews = true
-					// Required-team standing is derived from those same reviews
-					// and is shown on every row of the review list, so it is
-					// refreshed on the same cadence — a team that approves
-					// without anything being pushed still turns green.
-					existing.Teams = true
-				}
 				prRequirements[key] = existing
 			}
 		}
 	}
 
 	db := config.C().DB
+	applyOpenPRRequirements(db, prObjects, prRequirements)
 	warmed := applyCacheWarmRequirements(db, prObjects, prRequirements)
 	// In a webhook cycle, covered PRs whose caches are current are read from
 	// them instead of fetched; the rest of the covered ones are fetched in full.
@@ -1391,6 +1376,67 @@ func notifyPRsUpdated(warmed []PRKey) {
 	}
 }
 
+// applyOpenPRRequirements turns on the aux fields a cycle refreshes for open PRs
+// whether or not anything was pushed to them: their reviews, so Details() can
+// display who has approved / requested changes / commented, and their
+// required-team standing, which is derived from those same reviews and shown on
+// every row of the review list — a team that approves without anything being
+// pushed still turns green. Fetching anything about a PR refreshes its CI too.
+func applyOpenPRRequirements(db *database.DB,
+	prObjects map[PRKey]*github.PullRequest,
+	prRequirements map[PRKey]AuxDataRequirement) {
+
+	// Webhook cycles read the PRs they cover from the caches the last polling
+	// cycle left, so with webhooks on, that one leaves no draft out.
+	var covered *webhookCoverage
+	if cfg := config.C(); cfg.WebhooksConfigured() {
+		covered = newWebhookCoverage(cfg.WebhookRepos())
+	}
+	for key, pr := range prObjects {
+		if pr.GetState() != "open" {
+			continue
+		}
+		if pr.GetDraft() && !covered.covers(key.Owner, key.Repo) && !draftNeedsRefresh(db, key, pr) {
+			continue
+		}
+		req := prRequirements[key]
+		req.Reviews = true
+		req.Teams = true
+		prRequirements[key] = req
+	}
+}
+
+// draftNeedsRefresh reports whether a cycle should refresh an open draft nobody
+// pushed to: one the dashboard shows, every cycle; any other, only once its
+// updated_at says something has happened to it since its reviews were last
+// fetched. A busy repository can have as many drafts as PRs ready for review and
+// hardly any on the dashboard, and refreshing them all every cycle, at three
+// requests or more each, can use up the hourly rate limit.
+func draftNeedsRefresh(db *database.DB, key PRKey, pr *github.PullRequest) bool {
+	shown, err := onDashboard(db, key, pr)
+	if err != nil || shown {
+		return true // on a lookup error, err on the side of refreshing
+	}
+	asOf, err := db.GetPRTeamReviewsAsOf(key.Number, key.Repo)
+	return err != nil || asOf == "" || asOf != timestampString(pr.UpdatedAt)
+}
+
+// onDashboard reports whether the review list has a row for pr: a section holds
+// it, or it is pinned.
+func onDashboard(db *database.DB, key PRKey, pr *github.PullRequest) (bool, error) {
+	// Items are named by the repository as GitHub spells it (see
+	// PRToOrgBridge.Identifier).
+	repo := pr.GetBase().GetRepo().GetFullName()
+	if repo == "" {
+		repo = key.Owner + "/" + key.Repo
+	}
+	listed, err := db.HasItem(fmt.Sprintf("%s-%d", repo, key.Number))
+	if err != nil || listed {
+		return listed, err
+	}
+	return db.IsPRPinned(key.Owner, key.Repo, key.Number)
+}
+
 // applyCacheWarmRequirements turns on the aux fields a reviewer needs to open a
 // PR for every PR that was newly added or just pushed to. Those fields all go
 // stale on a push (the diff is keyed to the head SHA) and all of them are read
@@ -1399,9 +1445,9 @@ func notifyPRsUpdated(warmed []PRKey) {
 // the moment the user opened it. The warm is gated on an actual change — we do
 // NOT pre-fetch for unchanged PRs we may never look at.
 //
-// Reviews and comments are included even though prefetchAuxData separately
-// forces Reviews on for open PRs: that override skips closed PRs, so without
-// this pass those PRs never get a PRReviews row written
+// Reviews and comments are included even though applyOpenPRRequirements
+// separately forces Reviews on for open PRs: that override skips closed PRs and
+// most drafts, so without this pass those PRs never get a PRReviews row written
 // by a workflow and every open of one logs a "reviews" cache miss.
 //
 // It returns the PRs it turned the warm on for. Those are exactly the ones
@@ -1435,8 +1481,8 @@ func warmRequirement(req AuxDataRequirement) AuxDataRequirement {
 	req.ReviewThreads = true
 	// Same story for who reacted to each comment.
 	req.Reactions = true
-	// A closed PR is skipped by the open-PR rule in prefetchAuxData,
-	// so without this it would never get its required teams resolved at all.
+	// A closed PR is skipped by applyOpenPRRequirements, so without this it
+	// would never get its required teams resolved at all.
 	req.Teams = true
 	return req
 }
@@ -1594,6 +1640,10 @@ func fetchAuxDataForPR(f forge.Forge,
 					"pr", key.Number, "repo", key.Repo, "error", err)
 				return
 			}
+			if reviews == nil {
+				// Nobody has reviewed; nil is for not knowing.
+				reviews = []*github.PullRequestReview{}
+			}
 			ghReviews = reviews
 			auxData.Reviews = reviews
 		}()
@@ -1672,13 +1722,24 @@ func fetchAuxDataForPR(f forge.Forge,
 	// Resolved after the wait rather than alongside the fetches above: it reads
 	// the reviews one of them just returned.
 	if req.Teams {
-		auxData.TeamReviews = resolvePRTeamReviews(f, apiCalls, key, pr, ghReviews)
+		auxData.TeamReviews = resolvePRTeamReviews(f, apiCalls, key, pr, knownReviews(key, ghReviews))
 	}
 
 	// Persist all fetched data to DB so GetPRDetails finds it cached
 	persistPRCacheData(workflowName, key, pr, auxData, allCommentsForDB, ghReviews, ghCommits, combinedStatus, checkRunsResult)
 
 	return auxData
+}
+
+// knownReviews is the reviews a fetch returned or, when it failed or wasn't
+// asked for them, the cached ones. A PR's metadata and required-team statuses
+// worked out without any would say that nobody has approved it.
+func knownReviews(key PRKey, fetched []*github.PullRequestReview) []*github.PullRequestReview {
+	if fetched != nil {
+		return fetched
+	}
+	cached, _ := loadCachedReviews(config.C().DB, key)
+	return cached
 }
 
 // convertIssueToPRComment converts a github.IssueComment to a PullRequestComment
@@ -1810,8 +1871,12 @@ func persistPRCacheData(workflowName string, key PRKey, pr *github.PullRequest,
 	// means the resolution was not requested or could not be completed, so the
 	// previously cached row stands rather than being blanked.
 	if auxData.TeamReviews != nil {
+		asOf := ""
+		if pr != nil && reviews != nil {
+			asOf = timestampString(pr.UpdatedAt)
+		}
 		if j, err := json.Marshal(auxData.TeamReviews); err == nil {
-			if err := db.UpsertPRTeamReviews(key.Number, key.Repo, string(j)); err != nil {
+			if err := db.UpsertPRTeamReviews(key.Number, key.Repo, string(j), asOf); err != nil {
 				slog.Error("Failed to cache PR team reviews", "pr", key.Number, "repo", key.Repo, "error", err)
 			} else {
 				written = append(written, "team_reviews")
@@ -1834,7 +1899,7 @@ func persistPRCacheData(workflowName string, key PRKey, pr *github.PullRequest,
 
 	// 7. PR Metadata (constructed from PR object + fetched data)
 	if pr != nil {
-		if buildAndCacheMetadata(db, key, pr, reviews, combinedStatus, checkRuns) {
+		if buildAndCacheMetadata(db, key, pr, knownReviews(key, reviews), combinedStatus, checkRuns) {
 			written = append(written, "metadata")
 		}
 	}

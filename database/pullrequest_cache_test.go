@@ -238,3 +238,46 @@ func TestRecordPRMergeabilityKeepsTheAnswerForTheSameHead(t *testing.T) {
 	}
 	check("after another repo's PR", "conflicting", "sha2")
 }
+
+// A database from before pr_updated_at gains it, with the statuses it already
+// holds as of no known update.
+func TestPRTeamReviewsAsOfOnAnOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := NewDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE PRTeamReviews DROP COLUMN pr_updated_at`,
+		`INSERT INTO PRTeamReviews (pr_number, repo, teams_json) VALUES (12, 'widgets', '["kept"]')`,
+	} {
+		if _, err := db.conn.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db.Close()
+
+	if db, err = NewDB(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	check := func(step string, number int, wantTeams, wantAsOf string) {
+		t.Helper()
+		teams, err := db.GetPRTeamReviews(number, "widgets")
+		if err != nil || teams != wantTeams {
+			t.Errorf("%s: teams = %q (%v), want %q", step, teams, err, wantTeams)
+		}
+		asOf, err := db.GetPRTeamReviewsAsOf(number, "widgets")
+		if err != nil || asOf != wantAsOf {
+			t.Errorf("%s: as of %q (%v), want %q", step, asOf, err, wantAsOf)
+		}
+	}
+	check("after the migration", 12, `["kept"]`, "")
+	check("with no row", 13, "", "")
+	for _, asOf := range []string{"2026-12-01T09:00:00Z", ""} {
+		if err := db.UpsertPRTeamReviews(12, "widgets", "[]", asOf); err != nil {
+			t.Fatal(err)
+		}
+		check("after an upsert", 12, "[]", asOf)
+	}
+}

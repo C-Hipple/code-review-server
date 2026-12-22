@@ -236,7 +236,7 @@ Each cycle writes one row to the `APICallStats` table in `~/.crs/codereviewserve
 | `not_modified` | How many of those GitHub answered `304 Not Modified`, which it doesn't charge for. `requests - not_modified` is what was charged. |
 | `search_requests`, `graphql_requests` | The same, for the search and GraphQL budgets. |
 | `webhook_deliveries`, `webhook_api_calls` | Deliveries applied since the previous row, and the API calls applying them took. |
-| `rate_limit_remaining`, `graphql_remaining` | Each budget left after the cycle, from GitHub's `/rate_limit`. |
+| `rate_limit_remaining`, `graphql_remaining` | Each budget left after the cycle, going by GitHub's replies and its `/rate_limit`, whichever say less (see [GitHub API](configuration.md#github-api)). |
 
 So comparing the two modes is a query, with each row's `requests` covering the time since the row before:
 

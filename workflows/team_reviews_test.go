@@ -45,7 +45,7 @@ func TestResolvePRTeamReviewsUnionsCachedAndPendingTeams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, string(seed)); err != nil {
+	if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, string(seed), ""); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -90,7 +90,7 @@ func TestResolvePRTeamReviewsKeepsPersonalRequestAfterItIsCleared(t *testing.T) 
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, string(seed)); err != nil {
+	if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, string(seed), ""); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -127,7 +127,7 @@ func TestResolvePRTeamReviewsNamesAReviewerNobodyAsked(t *testing.T) {
 		{"a reply on the user's own PR", "erin", review("erin", "COMMENTED"), ""},
 	} {
 		key := PRKey{Owner: "acme", Repo: "widgets", Number: 100 + i}
-		if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, "[]"); err != nil {
+		if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, "[]", ""); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 		pr := &github.PullRequest{Draft: github.Ptr(true), User: &github.User{Login: github.String(tc.author)}}
@@ -153,7 +153,7 @@ func TestResolvePRTeamReviewsKeepsAnEmptyAnswerEmpty(t *testing.T) {
 	// A previous cycle already established this PR needs no team review. The
 	// answer must come back as an empty non-nil slice: persisting "[]" is what
 	// stops every later cycle asking GitHub for the history all over again.
-	if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, "[]"); err != nil {
+	if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, "[]", ""); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 

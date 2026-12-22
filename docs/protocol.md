@@ -1671,9 +1671,9 @@ Returns the current GitHub API rate limit status, including remaining quota, res
 **Reply** (`GetRateLimitStatusReply`):
 | Field                | Type   | Description                                                   |
 |----------------------|--------|---------------------------------------------------------------|
-| `remaining`          | int    | Number of API requests remaining in the current window        |
+| `remaining`          | int    | Number of REST API requests remaining in the current window. GitHub can count these on more than one counter; this is the one with the least left, which is the one requests are refused over |
 | `limit`              | int    | Total API request limit (typically 5000 for authenticated)    |
-| `reset_at`           | string | Timestamp when the rate limit resets (formatted string)       |
+| `reset_at`           | string | Timestamp when that counter resets (formatted string)         |
 | `total_requests`     | int64  | Total number of API requests made since server start          |
 | `throttled_count`    | int64  | Number of requests that were throttled due to low quota       |
 | `rate_limited_count` | int64  | Number of times the server hit a 429/403 rate limit response |
@@ -1691,9 +1691,9 @@ Returns the current GitHub API rate limit status, including remaining quota, res
 ```
 
 This endpoint is useful for monitoring GitHub API usage and determining if the server is approaching rate limits. The server automatically:
-- Throttles requests when `remaining < 100`
-- Blocks requests when `remaining <= 10` (emergency reserve)
-- Retries on 429/403 errors with exponential backoff
+- Throttles reads when `remaining <= 100`
+- Holds reads until `reset_at` when `remaining <= 10` (emergency reserve). A write — submitting a review, replying, merging — is sent on that reserve instead, and if GitHub refuses it, fails at once with the time the budget resets
+- Retries a request refused for any other rate limit (a burst of them, say) after GitHub's `Retry-After`, or with exponential backoff without one
 
 ---
 

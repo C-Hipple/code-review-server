@@ -1321,9 +1321,10 @@ func prefetchAuxData(wfs []Workflow, apiCalls *apiCallCounter,
 				existing.ReviewThreads = existing.ReviewThreads || req.AuxData.ReviewThreads
 				existing.Teams = existing.Teams || req.AuxData.Teams
 				existing.Reactions = existing.Reactions || req.AuxData.Reactions
-				// Always fetch reviews for open non-draft PRs so Details() can
-				// display who has approved / requested changes / commented.
-				if pr.State != nil && *pr.State == "open" && (pr.Draft == nil || !*pr.Draft) {
+				// Always fetch reviews for open PRs, drafts included, so
+				// Details() can display who has approved / requested changes /
+				// commented.
+				if pr.GetState() == "open" {
 					existing.Reviews = true
 					// Required-team standing is derived from those same reviews
 					// and is shown on every row of the review list, so it is
@@ -1399,8 +1400,8 @@ func notifyPRsUpdated(warmed []PRKey) {
 // NOT pre-fetch for unchanged PRs we may never look at.
 //
 // Reviews and comments are included even though prefetchAuxData separately
-// forces Reviews on for open non-draft PRs: that override skips drafts and
-// closed PRs, so without this pass those PRs never get a PRReviews row written
+// forces Reviews on for open PRs: that override skips closed PRs, so without
+// this pass those PRs never get a PRReviews row written
 // by a workflow and every open of one logs a "reviews" cache miss.
 //
 // It returns the PRs it turned the warm on for. Those are exactly the ones
@@ -1434,7 +1435,7 @@ func warmRequirement(req AuxDataRequirement) AuxDataRequirement {
 	req.ReviewThreads = true
 	// Same story for who reacted to each comment.
 	req.Reactions = true
-	// A draft or closed PR is skipped by the open-PR rule in prefetchAuxData,
+	// A closed PR is skipped by the open-PR rule in prefetchAuxData,
 	// so without this it would never get its required teams resolved at all.
 	req.Teams = true
 	return req

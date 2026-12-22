@@ -19,9 +19,9 @@ export interface RequiredTeam {
     org: string;
     /** "pending" | "approved" | "changes_requested" | "reviewed". */
     status: string;
-    /** The current user is on this team (always true for a personal request). */
+    /** The current user is on this team (always true for a personal entry). */
     mine: boolean;
-    /** GitHub asked the current user directly rather than through a team. */
+    /** The current user themselves: asked directly, or has reviewed. */
     personal: boolean;
 }
 
@@ -77,7 +77,9 @@ export function teamVariant(team: RequiredTeam): StatusVariant {
 function teamTitle(team: RequiredTeam, relationship: TeamRelationship): string {
     const status = STATUS_LABELS[team.status] ?? team.status ?? '';
     if (relationship === 'personal') {
-        return `Requested from you directly — ${status}`;
+        // You are on the row because you were asked directly or because you
+        // reviewed, which the entry doesn't tell apart.
+        return `You — ${status}`;
     }
     const who = relationship === 'mine' ? ' (your team)' : '';
     return `${team.name}${who} — ${status}`;

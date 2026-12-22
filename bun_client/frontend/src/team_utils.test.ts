@@ -54,7 +54,7 @@ describe('teamChips', () => {
         ]);
         expect(chip.label).toBe('@erin');
         expect(chip.relationship).toBe('personal');
-        expect(chip.title).toBe('Requested from you directly — awaiting review');
+        expect(chip.title).toBe('You — awaiting review');
     });
 
     test('spells out both dimensions in the tooltip', () => {

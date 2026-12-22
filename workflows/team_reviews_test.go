@@ -108,6 +108,44 @@ func TestResolvePRTeamReviewsKeepsPersonalRequestAfterItIsCleared(t *testing.T) 
 	}
 }
 
+func TestResolvePRTeamReviewsNamesAReviewerNobodyAsked(t *testing.T) {
+	cfg := teamReviewTestConfig(t)
+	review := func(login, state string) *github.PullRequestReview {
+		return &github.PullRequestReview{User: &github.User{Login: github.String(login)}, State: github.String(state)}
+	}
+
+	for i, tc := range []struct {
+		name   string
+		author string
+		review *github.PullRequestReview
+		want   string
+	}{
+		{"comment-only review", "alice", review("Erin", "COMMENTED"), git_tools.TeamReviewReviewed},
+		{"approval", "alice", review("erin", "APPROVED"), git_tools.TeamReviewApproved},
+		{"review still being written", "alice", review("erin", "PENDING"), ""},
+		{"someone else's review", "alice", review("bob", "COMMENTED"), ""},
+		{"a reply on the user's own PR", "erin", review("erin", "COMMENTED"), ""},
+	} {
+		key := PRKey{Owner: "acme", Repo: "widgets", Number: 100 + i}
+		if err := cfg.DB.UpsertPRTeamReviews(key.Number, key.Repo, "[]"); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		pr := &github.PullRequest{Draft: github.Ptr(true), User: &github.User{Login: github.String(tc.author)}}
+
+		statuses := resolvePRTeamReviews(forge.Default(), &apiCallCounter{}, key, pr, []*github.PullRequestReview{tc.review})
+
+		if tc.want == "" {
+			if len(statuses) != 0 {
+				t.Errorf("%s: statuses = %+v, want none", tc.name, statuses)
+			}
+			continue
+		}
+		if len(statuses) != 1 || !statuses[0].Personal || statuses[0].Name != "erin" || statuses[0].Status != tc.want {
+			t.Errorf("%s: statuses = %+v, want erin's entry as %q", tc.name, statuses, tc.want)
+		}
+	}
+}
+
 func TestResolvePRTeamReviewsKeepsAnEmptyAnswerEmpty(t *testing.T) {
 	cfg := teamReviewTestConfig(t)
 	key := PRKey{Owner: "acme", Repo: "widgets", Number: 14}

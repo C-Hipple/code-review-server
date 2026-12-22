@@ -236,7 +236,7 @@ In `content`, a PR's headline carries its tags: the repository, `draft` or
 | `review_ease`      | string | How easy the PR is to review: `easy`, `medium`, or `hard`. Empty unless the [review-ease](ai_features.md#review-ease) AI feature is enabled and has rated the PR |
 | `auto_approve`     | object | The [auto-approve](ai_features.md#auto-approve) verdict on the PR, when a workflow writing into its section turns `AutoApprove` on; absent otherwise. See [the auto-approve object](#auto-approve-object) |
 | `created_at`       | Time   | PR creation timestamp                                             |
-| `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing. Empty until a workflow cycle has resolved them |
+| `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing, plus the current user's own entry when they were asked directly or have reviewed. Empty until a workflow cycle has resolved them |
 | `comment_count`    | int    | Conversation plus review comments on the PR, the number GitHub's pull request list shows, less the authors the review view hides. Counted from the server's comment cache, never from GitHub, so it is `0` until a workflow cycle has fetched the PR's comments |
 | `merge_conflicts`  | bool   | GitHub reports that the PR's branch conflicts with its base, so it can't merge until they are resolved. Only ever true for an open or draft PR. Read from the server's cache, which each workflow cycle refreshes for the PRs it lists, so it is `false` until GitHub has answered for the PR's current head |
 | `ci_status`        | string | Where the CI on an open or draft PR's head commit stands: `failure` when any check run or commit status failed (failed, timed out, cancelled, action required or a startup failure; a status in `failure` or `error`), even while others are still running; `pending` when none failed and one hasn't finished; `success` when every one finished without failing (neutral and skipped runs count as finished). A check re-run counts only its latest run. Empty when the head has no CI, for a closed or merged PR, and until the server has cached the CI of the PR's current head. Read from the server's cache, never from GitHub: each workflow cycle refreshes it for the open, non-draft PRs it lists (a draft's at each push), and with [webhooks](webhooks.md) check-run and status deliveries keep it current |
@@ -253,16 +253,20 @@ high-water mark: GitHub drops a team from a PR's requested teams as soon as one
 of its members reviews, so a team that has already approved stays listed here
 with `approved` rather than disappearing.
 
+The current user also has an entry of their own (`personal`), listed first, when
+they were asked to review directly or have submitted a review (a comment-only one
+included, drafts included) on a PR they didn't write.
+
 | Field      | Type   | Description                                                            |
 |------------|--------|------------------------------------------------------------------------|
 | `name`     | string | Team display name, or the user's own login when `personal` is true      |
-| `slug`     | string | Team slug (empty for a personal request)                                |
-| `org`      | string | Organization that owns the team (empty for a personal request)          |
+| `slug`     | string | Team slug (empty for a personal entry)                                  |
+| `org`      | string | Organization that owns the team (empty for a personal entry)            |
 | `status`   | string | `pending` (nobody has reviewed), `approved`, `changes_requested`, or `reviewed` — the last meaning GitHub cleared the request but the reviewer could not be tied to the team, typically because the token cannot read the org's team membership |
-| `mine`     | bool   | The current user is on this team; always true for a personal request    |
-| `personal` | bool   | GitHub asked the current user directly rather than through a team       |
+| `mine`     | bool   | The current user is on this team; always true for a personal entry      |
+| `personal` | bool   | The current user's own entry: asked directly, or has reviewed           |
 
-Entries are ordered with the personal request first, then the user's own teams,
+Entries are ordered with the personal entry first, then the user's own teams,
 then the rest alphabetically.
 
 #### Auto-approve Object

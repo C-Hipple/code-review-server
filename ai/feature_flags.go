@@ -398,9 +398,9 @@ func classifyChanges(files []changedFile) []*flagWork {
 // as having no effect.
 var (
 	// testFileName matches the test naming conventions of the common
-	// languages; a name like ABTest.java is left alone, since it may well be
+	// languages; a name like ABTest.java or ABTests.kt is left alone, since it may well be
 	// production code about experiments.
-	testFileName = regexp.MustCompile(`^(?:test_.+\.py|conftest\.py|.+_test\.(?:go|py|rb|exs|dart|cc|cpp)|.+_spec\.rb|.+(?:\.(?:test|spec|e2e|cy)|_test)\.[cm]?[jt]sx?|.+_unittest\.(?:cc|cpp)|.+-tests?\.el|.+Tests\.(?:java|kt|cs|swift|php)|.+\.snap)$`)
+	testFileName = regexp.MustCompile(`^(?:test_.+\.py|conftest\.py|.+_test\.(?:go|py|rb|exs|dart|cc|cpp)|.+_spec\.rb|.+(?:\.(?:test|spec|e2e|cy)|_test)\.[cm]?[jt]sx?|.+_unittest\.(?:cc|cpp)|.+-tests?\.el|.*[a-z0-9]Tests\.(?:java|kt|cs|swift|php)|.+\.snap)$`)
 	testDirs     = map[string]bool{"test": true, "tests": true, "__tests__": true, "testdata": true, "e2e": true, "__snapshots__": true}
 
 	docExtensions = map[string]bool{".md": true, ".markdown": true, ".rst": true, ".adoc": true}

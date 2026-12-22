@@ -303,3 +303,96 @@ func TestApplyReportsDuplicatePluginsAndAIFeatures(t *testing.T) {
 		t.Errorf("a rejected update must not touch the file, got:\n%s", after)
 	}
 }
+
+// The parser matches keys without regard to case, so an update has to replace a
+// setting however the file spells it: a second spelling written beside the
+// file's own would be the one ignored.
+func TestUpdateRenderReplacesKeysSpelledInAnotherCase(t *testing.T) {
+	const lowercase = `
+repos = ["owner/old"]
+sleepduration = 5
+githubusername = "me"
+unknown_key = "keep me"
+
+[sectionpriority]
+"Old" = 1
+
+[ai]
+DefaultProvider = "gemini"
+
+[[aifeatures]]
+ID = "file-ordering"
+Enabled = true
+
+[[plugins]]
+Name = "Old"
+Command = "old"
+
+[[workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Old"
+SectionTitle = "Old"
+`
+	workflow := RawWorkflow{
+		WorkflowType:   "SyncReviewRequestsWorkflow",
+		Name:           "New",
+		SectionTitle:   "New",
+		GithubUsername: "me",
+	}
+	// What the bug left behind: both spellings in one file.
+	const both = lowercase + `
+[[Workflows]]
+WorkflowType = "SyncReviewRequestsWorkflow"
+Name = "Ignored"
+SectionTitle = "Ignored"
+`
+	for name, contents := range map[string]string{"lowercase": lowercase, "both spellings": both} {
+		t.Run(name, func(t *testing.T) {
+			useTempConfig(t, contents)
+			repos, sleep := []string{"owner/new"}, 7
+			data, cfg, err := Update{
+				Repos:           &repos,
+				SleepDuration:   &sleep,
+				SectionPriority: &map[string]int{"New": 2},
+				Workflows:       &[]RawWorkflow{workflow},
+				Plugins:         &[]Plugin{{Name: "New", Command: "new"}},
+				AI:              &AISettings{},
+				AIFeatures:      &[]AIFeature{},
+			}.Render()
+			if err != nil {
+				t.Fatalf("Render() error = %v", err)
+			}
+
+			if len(cfg.RawWorkflows) != 1 || cfg.RawWorkflows[0].Name != "New" {
+				t.Errorf("workflows = %+v, want only the new one", cfg.RawWorkflows)
+			}
+			if len(cfg.Repos) != 1 || cfg.Repos[0] != "owner/new" {
+				t.Errorf("Repos = %v, want the new one", cfg.Repos)
+			}
+			if cfg.SleepDuration != 7*time.Minute {
+				t.Errorf("SleepDuration = %v, want 7m", cfg.SleepDuration)
+			}
+			if len(cfg.SectionPriority) != 1 || cfg.SectionPriority["New"] != 2 {
+				t.Errorf("SectionPriority = %v, want only the new entry", cfg.SectionPriority)
+			}
+			if len(cfg.Plugins) != 1 || cfg.Plugins[0].Name != "New" {
+				t.Errorf("Plugins = %+v, want only the new one", cfg.Plugins)
+			}
+			if cfg.AI != (AISettings{}) || len(cfg.AIFeatures) != 0 {
+				t.Errorf("AI settings should be gone, got %+v and %+v", cfg.AI, cfg.AIFeatures)
+			}
+
+			out := string(data)
+			if n := strings.Count(strings.ToLower(out), "[[workflows]]"); n != 1 {
+				t.Errorf("[[Workflows]] written %d times, want once:\n%s", n, out)
+			}
+			// The root username is the workflow's too, whatever its spelling.
+			if n := strings.Count(strings.ToLower(out), "githubusername"); n != 1 {
+				t.Errorf("the inherited username should not be written onto the workflow:\n%s", out)
+			}
+			if !strings.Contains(out, "unknown_key") {
+				t.Errorf("keys the server doesn't model should survive a write:\n%s", out)
+			}
+		})
+	}
+}

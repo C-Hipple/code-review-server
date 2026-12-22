@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/pelletier/go-toml/v2"
@@ -54,10 +55,29 @@ func (u Update) IsEmpty() bool {
 		u.Workflows == nil && u.Plugins == nil && u.AI == nil && u.AIFeatures == nil
 }
 
+// deleteKey removes key from the TOML document however the file spells it.
+// parseConfig matches keys without regard to case, but the document is a plain
+// map: writing "Workflows" beside a file's own "workflows" would leave both,
+// and the one that sorts last, the old one, would win when the file is read.
+func deleteKey(doc map[string]any, key string) {
+	for k := range doc {
+		if strings.EqualFold(k, key) {
+			delete(doc, k)
+		}
+	}
+}
+
+// replaceKey writes v into the TOML document under key, in place of every
+// spelling of it the file has.
+func replaceKey(doc map[string]any, key string, v any) {
+	deleteKey(doc, key)
+	doc[key] = v
+}
+
 // setKey writes v into the TOML document when the update supplies it.
 func setKey[T any](doc map[string]any, key string, v *T) {
 	if v != nil {
-		doc[key] = *v
+		replaceKey(doc, key, *v)
 	}
 }
 
@@ -69,10 +89,10 @@ func setList[T any](doc map[string]any, key string, v *[]T) {
 		return
 	}
 	if len(*v) == 0 {
-		delete(doc, key)
+		deleteKey(doc, key)
 		return
 	}
-	doc[key] = *v
+	replaceKey(doc, key, *v)
 }
 
 // duplicates reports the [[Plugins]] names and [[AIFeatures]] IDs the update
@@ -148,14 +168,14 @@ func (u Update) Render() ([]byte, *Config, error) {
 	setKey(doc, "SectionPriority", u.SectionPriority)
 	setKey(doc, "SectionSorting", u.SectionSorting)
 	if u.Workflows != nil {
-		doc["Workflows"] = stripInheritedUsernames(*u.Workflows, docString(doc, "GithubUsername"))
+		replaceKey(doc, "Workflows", stripInheritedUsernames(*u.Workflows, docString(doc, "GithubUsername")))
 	}
 	setList(doc, "Plugins", u.Plugins)
 	if u.AI != nil {
 		if *u.AI == (AISettings{}) {
-			delete(doc, "AI")
+			deleteKey(doc, "AI")
 		} else {
-			doc["AI"] = *u.AI
+			replaceKey(doc, "AI", *u.AI)
 		}
 	}
 	setList(doc, "AIFeatures", u.AIFeatures)
@@ -172,12 +192,17 @@ func (u Update) Render() ([]byte, *Config, error) {
 	return data, cfg, nil
 }
 
-// docString reads a string key out of a decoded TOML document.
+// docString reads a string key out of a decoded TOML document, however the file
+// spells it. Of several spellings it reads the one that sorts last, which is
+// the one that wins once the document is written out.
 func docString(doc map[string]any, key string) string {
-	if s, ok := doc[key].(string); ok {
-		return s
+	var last, value string
+	for k, v := range doc {
+		if s, ok := v.(string); ok && strings.EqualFold(k, key) && k >= last {
+			last, value = k, s
+		}
 	}
-	return ""
+	return value
 }
 
 // stripInheritedUsernames drops each workflow's GithubUsername when it merely

@@ -4,9 +4,11 @@ import (
 	"context"
 	"crs/config"
 	"crs/forge"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -254,11 +256,18 @@ type RateLimitStatus struct {
 	RateLimitedCount int64
 }
 
-// rateBudget is one budget as the latest reply charged to it reported it.
-type rateBudget struct {
+// rateReading is what one of a budget's counters (see RateLimitManager.budgets)
+// was last reported to have left.
+type rateReading struct {
 	remaining int
 	limit     int
 	resetAt   time.Time
+}
+
+// expired reports whether the counter has reset since, which voids the
+// reading. It allows a second for a clock slightly ahead of GitHub's.
+func (r rateReading) expired(now time.Time) bool {
+	return !now.Before(r.resetAt.Add(time.Second))
 }
 
 // RateLimitManager tracks GitHub API rate limits and implements throttling/retry
@@ -269,9 +278,21 @@ type rateBudget struct {
 type RateLimitManager struct {
 	mu sync.RWMutex
 
-	// budgets is the latest reading of each budget, by resource name. A
-	// budget nothing has reported on yet is taken to be full.
-	budgets map[string]rateBudget
+	// budgets holds what has been reported of each budget, by resource name
+	// and then by when it resets, in Unix seconds.
+	//
+	// The second key is there because GitHub can meter one budget with more
+	// than one counter: for the same token at the same moment, /rate_limit and
+	// a PR's own endpoint have reported thousands of core requests left while
+	// its reviews, statuses and check runs were refused with none. Which
+	// requests go to which counter isn't documented, and both are called
+	// "core", but each resets on its own clock, which tells their readings
+	// apart. A budget has as much left as the emptiest of them (see left).
+	budgets map[string]map[int64]rateReading
+
+	// waitLogged is the reset each budget's requests were last said to be
+	// waiting for, so that it's logged once and not by each of them.
+	waitLogged map[string]time.Time
 
 	// Backoff state for handling rate limit errors
 	consecutiveFailures int
@@ -343,7 +364,8 @@ func (r RequestCounts) Sub(earlier RequestCounts) RequestCounts {
 // NewRateLimitManager creates a new rate limit manager with sensible defaults
 func NewRateLimitManager() *RateLimitManager {
 	return &RateLimitManager{
-		budgets:       map[string]rateBudget{},
+		budgets:       map[string]map[int64]rateReading{},
+		waitLogged:    map[string]time.Time{},
 		minRemaining:  100, // Start throttling at 100 remaining requests
 		reserveBuffer: 10,  // Block at 10 remaining (emergency reserve)
 		maxRetries:    3,   // Retry up to 3 times on rate limit errors
@@ -361,96 +383,140 @@ func (m *RateLimitManager) thresholds(limit int) (throttleAt, reserve int) {
 	return m.minRemaining * limit / defaultRateLimit, m.reserveBuffer * limit / defaultRateLimit
 }
 
+// resetCheckInterval is the longest WaitIfNeeded sleeps before it looks at the
+// clock again. Timers stand still while a machine is asleep, so a laptop closed
+// during one long sleep would wake to serve out the rest of it, however long
+// ago the budget reset.
+const resetCheckInterval = 30 * time.Second
+
 // WaitIfNeeded blocks a request that would spend resource's budget while that
 // budget is at or near empty.
 func (m *RateLimitManager) WaitIfNeeded(ctx context.Context, resource string) error {
-	m.mu.RLock()
-	budget, known := m.budgets[resource]
-	m.mu.RUnlock()
-	if !known {
-		return nil
-	}
-
-	remaining := budget.remaining
-	resetAt := budget.resetAt
-	throttleAt, reserve := m.thresholds(budget.limit)
-	now := time.Now()
-
-	// If we're at/past limit, block until reset
-	if remaining <= reserve {
-		if now.Before(resetAt) {
-			wait := resetAt.Sub(now) + time.Second
-			slog.Warn("Rate limit exhausted, waiting for reset", "resource", resource, "remaining", remaining, "wait", wait)
-			select {
-			case <-time.After(wait):
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+	// If we're at/past limit, block until reset. Another of the budget's
+	// counters may be spent too, and reset later, so look again after.
+	for {
+		budget, spent := m.spent(resource)
+		if !spent {
+			break
+		}
+		m.logWait(resource, budget)
+		if err := sleep(ctx, min(time.Until(budget.resetAt)+time.Second, resetCheckInterval)); err != nil {
+			return err
 		}
 	}
 
 	// If we're below threshold, implement adaptive throttling
-	if remaining <= throttleAt && remaining > reserve {
+	now := time.Now()
+	budget, known := m.left(resource, now)
+	throttleAt, reserve := m.thresholds(budget.limit)
+	if known && budget.remaining <= throttleAt && budget.remaining > reserve {
 		m.throttledCount.Add(1)
 		// Distribute remaining requests evenly until reset
-		timeUntilReset := resetAt.Sub(now)
-		if timeUntilReset > 0 {
-			delay := timeUntilReset / time.Duration(remaining-reserve)
-			if delay > 0 && delay < 10*time.Second { // Cap max delay
-				slog.Debug("Throttling request", "resource", resource, "remaining", remaining, "delay", delay)
-				select {
-				case <-time.After(delay):
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}
+		delay := budget.resetAt.Sub(now) / time.Duration(budget.remaining-reserve)
+		if delay > 0 && delay < 10*time.Second { // Cap max delay
+			slog.Debug("Throttling request", "resource", resource, "remaining", budget.remaining, "delay", delay)
+			return sleep(ctx, delay)
 		}
 	}
 
 	return nil
 }
 
+// sleep waits for d, or until ctx is done.
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// logWait says that requests are waiting for a budget to reset, the first time
+// one does.
+func (m *RateLimitManager) logWait(resource string, budget rateReading) {
+	m.mu.Lock()
+	first := budget.resetAt.After(m.waitLogged[resource])
+	if first {
+		m.waitLogged[resource] = budget.resetAt
+	}
+	m.mu.Unlock()
+	if first {
+		slog.Warn("GitHub rate limit used up; requests are waiting for it to reset",
+			"resource", resource, "remaining", budget.remaining, "limit", budget.limit, "reset_at", budget.resetAt)
+	}
+}
+
+// left is what can be counted on of resource's budget: its emptiest counter's
+// reading. known is false when no counter is running — nothing has reported on
+// the budget yet, or all that was reported has reset since — and the budget is
+// taken to be whole.
+func (m *RateLimitManager) left(resource string, now time.Time) (budget rateReading, known bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	budget = rateReading{remaining: defaultRateLimit, limit: defaultRateLimit}
+	for _, r := range m.budgets[resource] {
+		switch {
+		case r.expired(now):
+			if !known {
+				budget = rateReading{remaining: r.limit, limit: r.limit, resetAt: r.resetAt}
+			}
+		case !known || r.remaining < budget.remaining:
+			budget, known = r, true
+		}
+	}
+	return budget, known
+}
+
+// spent reports whether resource's budget is down to its reserve, with the
+// reading that says so.
+func (m *RateLimitManager) spent(resource string) (rateReading, bool) {
+	budget, known := m.left(resource, time.Now())
+	_, reserve := m.thresholds(budget.limit)
+	return budget, known && budget.remaining <= reserve
+}
+
+// record takes in what one of resource's counters has left. A counter only
+// goes down until it resets, and replies can arrive in another order than
+// GitHub counted them, so its lowest reading is the one that stands.
+func (m *RateLimitManager) record(resource string, reading rateReading) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	counters := m.budgets[resource]
+	if counters == nil {
+		counters = map[int64]rateReading{}
+		m.budgets[resource] = counters
+	}
+	now := time.Now()
+	maps.DeleteFunc(counters, func(_ int64, r rateReading) bool { return r.expired(now) })
+	reset := reading.resetAt.Unix()
+	if held, ok := counters[reset]; !ok || reading.remaining < held.remaining {
+		counters[reset] = reading
+	}
+}
+
 // UpdateFromHeaders records the budget a reply reports: the one its
 // X-RateLimit-Resource header names, or fallback when it names none (GitHub's
-// replies always do; a test server's may not).
+// replies always do; a test server's may not). A reply that doesn't say when
+// the budget resets is ignored: there is no telling which counter it is about,
+// or how long it holds.
 func (m *RateLimitManager) UpdateFromHeaders(fallback string, headers http.Header) {
 	remaining, err := strconv.Atoi(headers.Get("X-RateLimit-Remaining"))
 	if err != nil {
 		return // Header not present or invalid
 	}
-
+	reset, err := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64)
+	if err != nil {
+		return
+	}
 	limit, _ := strconv.Atoi(headers.Get("X-RateLimit-Limit"))
-	reset, _ := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64)
 	resource := headers.Get("X-RateLimit-Resource")
 	if resource == "" {
 		resource = fallback
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	budget := m.budgets[resource]
-	if limit > 0 {
-		budget.limit = limit
-	}
-	budget.remaining = remaining
-	if reset > 0 {
-		budget.resetAt = time.Unix(reset, 0)
-	}
-	m.budgets[resource] = budget
-}
-
-// recordRate stores a budget as GitHub's /rate_limit endpoint reports it. A nil
-// rate, for a budget the response left out, changes nothing.
-func (m *RateLimitManager) recordRate(resource string, rate *github.Rate) {
-	if rate == nil {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.budgets[resource] = rateBudget{remaining: rate.Remaining, limit: rate.Limit, resetAt: rate.Reset.Time}
+	m.record(resource, rateReading{remaining: remaining, limit: limit, resetAt: time.Unix(reset, 0)})
 }
 
 // RecordRateLimit records a rate limit error occurrence
@@ -488,17 +554,10 @@ func (m *RateLimitManager) GetStatus() RateLimitStatus {
 	return m.GetStatusFor(RateResourceCore)
 }
 
-// GetStatusFor returns one budget's current status. A budget nothing has
-// reported on yet reads as a full defaultRateLimit, which is how WaitIfNeeded
-// treats it too.
+// GetStatusFor returns one budget's current status, as WaitIfNeeded sees it:
+// its emptiest counter's, or a full budget when none is running (see left).
 func (m *RateLimitManager) GetStatusFor(resource string) RateLimitStatus {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	budget, known := m.budgets[resource]
-	if !known {
-		budget = rateBudget{remaining: defaultRateLimit, limit: defaultRateLimit}
-	}
+	budget, _ := m.left(resource, time.Now())
 	return RateLimitStatus{
 		Remaining:        budget.remaining,
 		Limit:            budget.limit,
@@ -535,16 +594,87 @@ func graphQLRateResource(*http.Request) string {
 	return RateResourceGraphQL
 }
 
+// waitsForReset reports whether req may be held until a spent budget resets. A
+// read may: whatever asked for it gets its answer late. A write — a review, a
+// reply, a merge — may not, as it would go out up to an hour after someone
+// asked for it; it is sent on what the reserve leaves, and fails at once if
+// GitHub refuses it. (Every GraphQL query is a POST too, and the one mutation
+// sent, resolving a thread, can go out late.) /rate_limit has nothing to wait
+// for: it isn't charged to the budget it reports.
+func waitsForReset(req *http.Request, resource string) bool {
+	if req.URL.Path == "/rate_limit" {
+		return false
+	}
+	return req.Method == http.MethodGet || resource == RateResourceGraphQL
+}
+
 func (r *rateLimitedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.manager.totalRequests.Add(1)
 	resource := r.resourceFor(req)
+	waits := waitsForReset(req, resource)
 
-	// 1. Pre-flight check: block/throttle if needed
-	if err := r.manager.WaitIfNeeded(req.Context(), resource); err != nil {
-		return nil, err
+	for attempt := 1; ; attempt++ {
+		// 1. Pre-flight check: block/throttle if needed. A retry spends the
+		// budget like any other request, so it is checked too — which is what
+		// makes one refused because the budget is spent wait for the reset.
+		if waits {
+			if err := r.manager.WaitIfNeeded(req.Context(), resource); err != nil {
+				return nil, err
+			}
+		}
+
+		// 2. Send it, recording the rate limit state its reply reports
+		resp, err := r.send(req, resource)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusTooManyRequests &&
+			(resp.StatusCode != http.StatusForbidden || !isRateLimitError(resp)) {
+			r.manager.RecordSuccess()
+			return resp, nil
+		}
+
+		// 3. Handle rate limit errors (429 or 403 with rate limit message)
+		r.manager.RecordRateLimit()
+
+		// Must close and discard body before retry
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+
+		// Without the reply saying so too, it's a limit on bursts that was
+		// hit, which lets up long before the budget resets.
+		budget, spent := r.manager.spent(resource)
+		spent = spent && isRateLimitError(resp)
+		if spent && !waits {
+			return nil, fmt.Errorf("GitHub's %s rate limit is used up; it resets at %s",
+				resource, budget.resetAt.Local().Format("15:04:05 MST"))
+		}
+		if attempt > r.manager.maxRetries {
+			return nil, fmt.Errorf("rate limited after %d attempts (HTTP %d)", attempt, resp.StatusCode)
+		}
+		if req, err = withFreshBody(req); err != nil {
+			return nil, fmt.Errorf("rate limited (HTTP %d), and can't retry: %w", resp.StatusCode, err)
+		}
+		if spent {
+			continue
+		}
+
+		// Parse Retry-After header if present
+		retryAfter := parseRetryAfter(resp.Header)
+		if retryAfter == 0 {
+			retryAfter = r.manager.CalculateBackoff(attempt - 1)
+		}
+		slog.Warn("Rate limited, retrying", "attempt", attempt, "backoff", retryAfter, "status", resp.StatusCode)
+		if err := sleep(req.Context(), retryAfter); err != nil {
+			return nil, err
+		}
 	}
+}
 
-	// 2. Acquire semaphore slot (burst control)
+// send makes one attempt at req. It holds its semaphore slot (burst control)
+// only while the request is in flight: one waiting for a budget to reset
+// mustn't keep a slot from those that spend another.
+func (r *rateLimitedRoundTripper) send(req *http.Request, resource string) (*http.Response, error) {
 	select {
 	case githubSemaphore <- struct{}{}:
 		defer func() { <-githubSemaphore }()
@@ -552,55 +682,33 @@ func (r *rateLimitedRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 		return nil, req.Context().Err()
 	}
 
-	// 3. Log the API call
 	slog.Info("GitHub API Call", "method", req.Method, "url", req.URL.String())
-
-	// 4. Execute request with retry on 429/403 rate limit errors
-	var resp *http.Response
-	var err error
-	for attempt := 0; attempt <= r.manager.maxRetries; attempt++ {
-		r.manager.countSent(resource)
-		resp, err = r.next.RoundTrip(req)
-		if err != nil {
-			return nil, err
-		}
-
-		// 5. Update rate limit state from response headers
-		r.manager.UpdateFromHeaders(resource, resp.Header)
-
-		// 6. Handle rate limit errors (429 or 403 with rate limit message)
-		if resp.StatusCode == 429 || (resp.StatusCode == 403 && isRateLimitError(resp)) {
-			r.manager.RecordRateLimit()
-
-			// Parse Retry-After header if present
-			retryAfter := parseRetryAfter(resp.Header)
-			if retryAfter == 0 {
-				retryAfter = r.manager.CalculateBackoff(attempt)
-			}
-
-			// Must close and discard body before retry
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-
-			if attempt < r.manager.maxRetries {
-				slog.Warn("Rate limited, retrying", "attempt", attempt+1, "backoff", retryAfter, "status", resp.StatusCode)
-				select {
-				case <-time.After(retryAfter):
-					continue
-				case <-req.Context().Done():
-					return nil, req.Context().Err()
-				}
-			}
-
-			return nil, fmt.Errorf("rate limited after %d retries (HTTP %d)", attempt+1, resp.StatusCode)
-		}
-
-		// Success
-		r.manager.RecordSuccess()
-		break
+	r.manager.countSent(resource)
+	resp, err := r.next.RoundTrip(req)
+	if err != nil {
+		return nil, err
 	}
+	r.manager.UpdateFromHeaders(resource, resp.Header)
+	return resp, nil
+}
 
-	return resp, err
+// withFreshBody returns req ready to be sent again: the attempt before read its
+// body to the end.
+func withFreshBody(req *http.Request) (*http.Request, error) {
+	if req.Body == nil || req.Body == http.NoBody {
+		return req, nil
+	}
+	if req.GetBody == nil {
+		return nil, errors.New("the request's body can only be read once")
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	// A RoundTripper must leave its caller's request alone.
+	again := req.Clone(req.Context())
+	again.Body = body
+	return again, nil
 }
 
 // isRateLimitError checks if a 403 response is due to rate limiting
@@ -694,27 +802,27 @@ func GetRateLimitStatusFor(resource string) RateLimitStatus {
 	return globalRateLimitManager.GetStatusFor(resource)
 }
 
-// GetRateLimitFromAPI fetches the authoritative rate limit status from GitHub's
-// /rate_limit endpoint. Returns limit, remaining, and reset time for the core API.
-// Every budget the endpoint reports is recorded too, so GetRateLimitStatusFor
-// knows the GraphQL budget even when nothing has spent from it lately.
-func GetRateLimitFromAPI(client *github.Client) (limit, remaining int, resetAt time.Time, err error) {
-	ctx := context.Background()
-	rateLimits, _, apiErr := client.RateLimits(ctx)
-	if apiErr != nil {
-		return 0, 0, time.Time{}, apiErr
+// ReadRateLimits takes in what GitHub's /rate_limit endpoint says is left of
+// each budget, so GetRateLimitStatusFor knows GraphQL's even when nothing has
+// spent from it lately. Its answer is one more reading, not the last word: for
+// core it can be of a counter most requests aren't charged to (see
+// RateLimitManager.budgets).
+func ReadRateLimits(client *github.Client) error {
+	limits, _, err := client.RateLimits(context.Background())
+	if err != nil {
+		return err
 	}
-	if rateLimits != nil {
-		globalRateLimitManager.recordRate(RateResourceCore, rateLimits.Core)
-		globalRateLimitManager.recordRate(RateResourceGraphQL, rateLimits.GraphQL)
-		globalRateLimitManager.recordRate(RateResourceSearch, rateLimits.Search)
+	for resource, rate := range map[string]*github.Rate{
+		RateResourceCore:    limits.GetCore(),
+		RateResourceGraphQL: limits.GetGraphQL(),
+		RateResourceSearch:  limits.GetSearch(),
+	} {
+		if rate != nil {
+			globalRateLimitManager.record(resource,
+				rateReading{remaining: rate.Remaining, limit: rate.Limit, resetAt: rate.Reset.Time})
+		}
 	}
-	if rateLimits != nil && rateLimits.Core != nil {
-		limit = rateLimits.Core.Limit
-		remaining = rateLimits.Core.Remaining
-		resetAt = rateLimits.Core.Reset.Time
-	}
-	return limit, remaining, resetAt, nil
+	return nil
 }
 
 func GetLeankitCardTitle(pr PullRequest) string {

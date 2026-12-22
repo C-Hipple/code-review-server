@@ -4,6 +4,7 @@ import (
 	"crs/config"
 	"crs/database"
 	"crs/git_tools"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,13 +17,8 @@ import (
 
 // fakeGitHub answers the REST API for the rest of the test — the PR list and
 // the rate limit; everything else is a 404 — and returns the paths asked for.
-// The REST client's transports end in http.DefaultTransport, so a real client
-// is used, response cache and rate limiter included.
 func fakeGitHub(t *testing.T) func() []string {
 	t.Helper()
-	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
-	var mu sync.Mutex
-	var paths []string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/acme/widgets/pulls", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -38,11 +34,23 @@ func fakeGitHub(t *testing.T) func() []string {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"resources":{"core":{"limit":5000,"remaining":4999,"reset":0}}}`))
 	})
+	return serveGitHub(t, mux)
+}
+
+// serveGitHub answers the REST API with handler for the rest of the test, and
+// returns the paths asked for since it was last called. The REST client's
+// transports end in http.DefaultTransport, so a real client is used, response
+// cache and rate limiter included.
+func serveGitHub(t *testing.T, handler http.Handler) func() []string {
+	t.Helper()
+	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
+	var mu sync.Mutex
+	var paths []string
 	recording := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
-		mux.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 	})
 
 	old := http.DefaultTransport
@@ -171,5 +179,49 @@ func TestWebhookCycleOnlyListsAPRWhoseCachesAreCurrent(t *testing.T) {
 	// Actions-runs and comments fallbacks while rendering the row.
 	if pollingRow.Requests <= pollingRow.Total {
 		t.Errorf("polling row: requests %d should exceed the per-type total %d", pollingRow.Requests, pollingRow.Total)
+	}
+}
+
+// GitHub can report thousands of requests left on /rate_limit while its replies
+// count down a budget that is nearly gone, and go by the latter in refusing
+// requests. That is the one a cycle's row, which the web client charts, must show.
+func TestCycleRowShowsTheRateLimitRepliesReport(t *testing.T) {
+	db := warmTestDB(t)
+	config.SetC(config.Config{
+		DB: db, GithubUsername: "me", Repos: []string{"acme/widgets"}, SleepDuration: 10 * time.Minute,
+		RawWorkflows: []config.RawWorkflow{{WorkflowType: "SyncReviewRequestsWorkflow", Name: "all", SectionTitle: "Reviews"}},
+	})
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	cfg := config.C()
+
+	reset := time.Now().Add(10 * time.Minute).Unix()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/acme/widgets/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		for name, value := range map[string]string{
+			"Resource": "core", "Limit": "5000", "Remaining": "1200", "Reset": fmt.Sprint(reset),
+		} {
+			w.Header().Set("X-RateLimit-"+name, value)
+		}
+		w.Write([]byte("[]"))
+	})
+	mux.HandleFunc("/rate_limit", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"resources": {
+			"core": {"limit": 5000, "remaining": 4100, "reset": %[1]d},
+			"graphql": {"limit": 5000, "remaining": 4700, "reset": %[1]d}
+		}}`, reset+300)
+	})
+	serveGitHub(t, mux)
+	runCycle(NewManagerService(MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, ""), false, cfg.SleepDuration))
+
+	rows, err := db.GetAPICallStatsSince(time.Now().Add(-time.Hour))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("APICallStats rows = %d, %v", len(rows), err)
+	}
+	if row := rows[0]; row.RateLimitRemaining != 1200 || row.RateLimitLimit != 5000 {
+		t.Errorf("REST budget = %d of %d, want 1200 of 5000", row.RateLimitRemaining, row.RateLimitLimit)
+	}
+	// Nothing spent from GraphQL's, so only /rate_limit knows it.
+	if row := rows[0]; row.GraphQLRemaining != 4700 {
+		t.Errorf("GraphQL budget = %d left, want 4700", row.GraphQLRemaining)
 	}
 }

@@ -5,8 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // withFakeGraphQL points GraphQLEndpoint at a test server and makes sure a token
@@ -110,10 +112,13 @@ func TestGetReviewThreadsSurfacesGraphQLErrors(t *testing.T) {
 // X-RateLimit-* headers as REST. If the GraphQL transport fed those into the
 // shared manager, a healthy GraphQL reading would mask an exhausted REST quota.
 func TestGetReviewThreadsDoesNotOverwriteTheRESTRateLimitBudget(t *testing.T) {
+	withRateLimits(t)
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	withFakeGraphQL(t, func(w http.ResponseWriter, r *http.Request) {
 		// A fresh GraphQL budget, which must not be mistaken for the REST one.
 		w.Header().Set("X-RateLimit-Limit", "5000")
 		w.Header().Set("X-RateLimit-Remaining", "4999")
+		w.Header().Set("X-RateLimit-Reset", reset)
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"data":{"repository":{"pullRequest":{"reviewThreads":{
 			"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}}}`)
@@ -123,6 +128,7 @@ func TestGetReviewThreadsDoesNotOverwriteTheRESTRateLimitBudget(t *testing.T) {
 	globalRateLimitManager.UpdateFromHeaders(RateResourceCore, http.Header{
 		"X-Ratelimit-Limit":     []string{"5000"},
 		"X-Ratelimit-Remaining": []string{"37"},
+		"X-Ratelimit-Reset":     []string{reset},
 	})
 	before := globalRateLimitManager.GetStatus()
 

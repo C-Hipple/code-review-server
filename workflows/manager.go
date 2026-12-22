@@ -927,19 +927,14 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	_, incomplete, _ = executeWorkflows(wfs, apiCalls, ms.workflow_chan, file_change_wg, false)
 	apiCalls.log(mode)
 
-	// Fetch authoritative rate limit status from GitHub's /rate_limit endpoint.
-	// The cycle's API accounting is GitHub's: its budgets are what the
-	// APICallStats rows track.
-	rlLimit, rlRemaining, rlResetAt, rlErr := git_tools.GetRateLimitFromAPI(git_tools.GetGithubClient())
-	if rlErr != nil {
-		slog.Warn("Failed to fetch rate limit from GitHub API, using header-based estimate", "error", rlErr)
-		rlStatus := git_tools.GetRateLimitStatus()
-		rlLimit = rlStatus.Limit
-		rlRemaining = rlStatus.Remaining
-		rlResetAt = rlStatus.ResetAt
+	// What's left of each budget is what GitHub's replies said, which is what
+	// it goes by when it refuses a request. /rate_limit fills in a budget none
+	// of them spent from, GraphQL's usually; for REST it can report thousands
+	// left while requests are being refused (see git_tools.ReadRateLimits).
+	if err := git_tools.ReadRateLimits(git_tools.GetGithubClient()); err != nil {
+		slog.Warn("Failed to read GitHub's /rate_limit; going by its replies alone", "error", err)
 	}
-	// GetRateLimitFromAPI recorded every budget /rate_limit reports, GraphQL's
-	// among them; when it failed, this is the last reply's reading instead.
+	core := git_tools.GetRateLimitStatus()
 	graphQL := git_tools.GetRateLimitStatusFor(git_tools.RateResourceGraphQL)
 	cache := git_tools.GetHTTPCacheStats()
 	// Everything sent GitHub since the last row, on the wire: this cycle's
@@ -949,10 +944,10 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	activity := takeWebhookActivity()
 	slog.Info("GitHub rate limit post-cycle",
 		"mode", mode,
-		"remaining", rlRemaining,
-		"limit", rlLimit,
+		"remaining", core.Remaining,
+		"limit", core.Limit,
 		"used_this_cycle", apiCalls.total(),
-		"reset_at", rlResetAt,
+		"reset_at", core.ResetAt,
 		// Requests GitHub answered 304 while the cycle ran: served from the
 		// response cache and not charged against the rate limit.
 		"not_modified_this_cycle", cache.NotModified-cacheAtStart.NotModified,
@@ -965,9 +960,9 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 	)
 	logWebhookActivity(mode, activity)
 
-	rlResetAtStr := ""
-	if !rlResetAt.IsZero() {
-		rlResetAtStr = rlResetAt.UTC().Format(time.RFC3339)
+	resetAt := ""
+	if !core.ResetAt.IsZero() {
+		resetAt = core.ResetAt.UTC().Format(time.RFC3339)
 	}
 
 	db := config.C().DB
@@ -985,9 +980,9 @@ func (ms ManagerService) RunOnce(file_change_wg *sync.WaitGroup) {
 		ReviewThreads:      apiCalls.ReviewThreads.Load(),
 		TeamReviews:        apiCalls.TeamReviews.Load(),
 		Reactions:          apiCalls.Reactions.Load(),
-		RateLimitRemaining: rlRemaining,
-		RateLimitLimit:     rlLimit,
-		RateLimitResetAt:   rlResetAtStr,
+		RateLimitRemaining: core.Remaining,
+		RateLimitLimit:     core.Limit,
+		RateLimitResetAt:   resetAt,
 		Mode:               mode,
 		Requests:           traffic.Core,
 		NotModified:        traffic.NotModified,

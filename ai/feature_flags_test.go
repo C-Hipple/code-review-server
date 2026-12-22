@@ -544,6 +544,7 @@ func TestFlagPathRules(t *testing.T) {
 		"src/main/java/ABTest.java":      "",
 		"pkg/testdata/golden.json":       CategoryTest,
 		"bun_client/e2e/login.e2e.ts":    CategoryTest,
+		"src/foo_test.ts":                CategoryTest,
 		"client.el/crs-tests.el":         CategoryTest,
 		"Shop/OrderTests.cs":             CategoryTest,
 		"base/time_unittest.cc":          CategoryTest,

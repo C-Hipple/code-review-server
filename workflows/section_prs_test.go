@@ -20,6 +20,8 @@ type fakePR struct {
 	head  string
 	state string
 	down  bool
+	// forkGone is a PR whose head repository was deleted.
+	forkGone bool
 }
 
 func (f *fakePR) set(change func(*fakePR)) {
@@ -37,13 +39,17 @@ func (f *fakePR) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.EqualFold(r.URL.Path, "/repos/acme/widgets/pulls/7") && strings.Contains(r.Header.Get("Accept"), "diff"):
 		fmt.Fprintf(w, "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+%s\n", f.head)
 	case strings.EqualFold(r.URL.Path, "/repos/acme/widgets/pulls/7"):
+		headRepo := `{"name": "widgets"}`
+		if f.forkGone {
+			headRepo = "null"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{
 		  "number": 7, "title": "Try a thing", "state": %q, "draft": true, "mergeable": true, "mergeable_state": "draft",
 		  "user": {"login": "agent"}, "html_url": "https://github.com/acme/widgets/pull/7",
-		  "head": {"sha": %q, "ref": "thing", "label": "acme:thing", "repo": {"name": "widgets"}},
+		  "head": {"sha": %q, "ref": "thing", "label": "acme:thing", "repo": %s},
 		  "base": {"sha": "base-sha", "ref": "main", "repo": {"name": "widgets", "full_name": "acme/widgets", "owner": {"login": "acme"}}}
-		}`, f.state, f.head)
+		}`, f.state, f.head, headRepo)
 	case strings.HasSuffix(r.URL.Path, "/pulls/7/reviews"), strings.HasSuffix(r.URL.Path, "/comments"),
 		strings.HasSuffix(r.URL.Path, "/commits"), strings.HasSuffix(r.URL.Path, "/widgets/pulls"):
 		w.Header().Set("Content-Type", "application/json")
@@ -186,6 +192,24 @@ func TestAddPRToSectionProcessesItAndKeepsItThere(t *testing.T) {
 	}
 	if prs, _ := db.GetSectionPRs(); len(prs) != 0 {
 		t.Errorf("the closed PR is still on record: %+v", prs)
+	}
+}
+
+// GitHub leaves out the head repository of a PR whose fork was deleted. A cycle
+// that panicked on one would take the server down, again on every start.
+func TestAnAddedPRWhoseForkWasDeleted(t *testing.T) {
+	db, pr, _ := sectionPRTestSetup(t)
+	pr.set(func(f *fakePR) { f.forkGone = true })
+	if _, err := AddPRToSection("Agents", forge.PRRef{Owner: "acme", Repo: "widgets", Number: 7}); err != nil {
+		t.Fatal(err)
+	}
+	cycle()
+	item := itemInSection(t, db, "Agents", agentPR)
+	if item == nil {
+		t.Fatal("the PR isn't in the section")
+	}
+	if tags, _ := item.GetTags(); !slices.Equal(tags, []string{"widgets", "draft"}) {
+		t.Errorf("tags = %v, want the base repository's name", tags)
 	}
 }
 

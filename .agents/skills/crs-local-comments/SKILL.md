@@ -21,7 +21,7 @@ crs -local-comments -pr owner/repo/123
 
 Without `-pr` it prints every PR that has local comments. Add `-json` for structured output.
 
-The command only reads the dashboard's database: it calls no GitHub API and changes nothing.
+The command only reads the dashboard's database: it calls no GitHub API and changes nothing. If you have the `crs` MCP server's tools, `list_local_comments` gives the same text; the rest of this applies to it too.
 
 ## Act on them
 
@@ -33,7 +33,7 @@ The command only reads the dashboard's database: it calls no GitHub API and chan
 
 ## Keep it local
 
-The user chose not to post this review. Don't repeat the comments, or replies to them, on GitHub (PR comments, reviews, the PR description) unless they ask.
+The user chose not to post this review. Don't repeat the comments, or replies to them, on GitHub (PR comments, reviews, the PR description) unless they ask. If they ask for replies in the dashboard, the MCP server's `reply_to_comment` leaves them there.
 
 Comments stay in the dashboard until the user submits or deletes them there, so a later run prints the ones you've already handled too. Compare number and text with what you've done, and act on what is new or edited.
 

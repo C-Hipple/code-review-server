@@ -79,6 +79,28 @@ func (db *DB) GetPinnedPRs() ([]PinnedPR, error) {
 	return pinned, rows.Err()
 }
 
+// FindPRNames returns the owner and repo as the PR's metadata is cached under,
+// for names that may be spelled in another case: what is stored for a PR (its
+// local comments, its plugins' results) is found by the exact ones. It prefers
+// the names as given, and returns them when nothing is cached for the PR (ok
+// is false).
+func (db *DB) FindPRNames(owner, repo string, prNumber int) (cachedOwner, cachedRepo string, ok bool, err error) {
+	err = db.conn.QueryRow(
+		`SELECT owner, repo FROM PRMetadataCache
+		 WHERE owner = ?1 COLLATE NOCASE AND repo = ?2 COLLATE NOCASE AND pr_number = ?3
+		 ORDER BY owner = ?1 AND repo = ?2 DESC
+		 LIMIT 1`,
+		owner, repo, prNumber,
+	).Scan(&cachedOwner, &cachedRepo)
+	if err == sql.ErrNoRows {
+		return owner, repo, false, nil
+	}
+	if err != nil {
+		return owner, repo, false, err
+	}
+	return cachedOwner, cachedRepo, true, nil
+}
+
 // GetPRMetadataCacheCaseInsensitive looks up cached metadata for a PR using
 // exact match first and falling back to case-insensitive owner/repo matching,
 // since a PR may be pinned with different casing than the workflow or cache

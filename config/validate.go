@@ -105,6 +105,9 @@ func Validate(cfg *Config) []ValidationError {
 	problems = append(problems, validateGitHubAPI(cfg)...)
 	problems = append(problems, validateWebhooks(cfg)...)
 	problems = append(problems, validateChat(cfg)...)
+	if err := CheckMCPAddress(cfg.MCP.ListenAddress()); err != nil {
+		problems = append(problems, rootError("MCP.Address", "%v", err))
+	}
 	problems = append(problems, validateForges(cfg)...)
 	return append(problems, validateAI(cfg)...)
 }

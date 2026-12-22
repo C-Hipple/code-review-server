@@ -21,9 +21,10 @@ import (
 //
 // What a reviewer has written on a PR in the dashboard and not sent to its
 // forge: the pending comments and replies, and the review summary. `crs
-// -local-comments` prints them, so an agent working on the PR can take a
-// review that never leaves the machine. Everything is read from the database;
-// nothing here asks the forge, or changes a row.
+// -local-comments` and the MCP server's list_local_comments print them, so an
+// agent working on the PR can take a review that never leaves the machine.
+// Everything is read from the database; nothing here asks the forge, or
+// changes a row.
 
 // LocalReview is what is written on one PR and not on its forge.
 type LocalReview struct {
@@ -391,16 +392,27 @@ func diffExcerpt(rows map[int]*utils.DiffLine, position int) string {
 	return strings.Join(out, "\n")
 }
 
+// writeIndented writes each line of text after prefix.
+func writeIndented(b *strings.Builder, prefix, text string) {
+	for line := range strings.Lines(text) {
+		b.WriteString(strings.TrimRight(prefix+strings.TrimRight(line, "\r\n"), " ") + "\n")
+	}
+}
+
+// NoLocalReviews is what to print when LocalReviews found nothing.
+func NoLocalReviews(only *forge.PRRef) string {
+	if only == nil {
+		return "No local comments on any PR.\n"
+	}
+	return fmt.Sprintf("No local comments on %s.\n", only)
+}
+
 // WriteLocalReviews writes the reviews as text: a heading per PR and per
 // thread, with everything a person wrote indented under who wrote it, so a
 // comment's own Markdown can't pass for the report's.
 func WriteLocalReviews(w io.Writer, reviews []LocalReview) error {
 	var b strings.Builder
-	indent := func(prefix, text string) {
-		for line := range strings.Lines(text) {
-			b.WriteString(strings.TrimRight(prefix+strings.TrimRight(line, "\r\n"), " ") + "\n")
-		}
-	}
+	indent := func(prefix, text string) { writeIndented(&b, prefix, text) }
 	for i, r := range reviews {
 		if i > 0 {
 			b.WriteString("\n")

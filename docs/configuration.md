@@ -85,6 +85,7 @@ Root level:
 - `DefaultForge` names a forge the config doesn't define, or a `[Forges.<id>]` table's `Kind` is one this server has no driver for (see [Forges](#forges)).
 - `[Webhooks]` sets a `ListenAddress` that isn't `host:port`, or sets one with no secret — neither `Secret` nor `CRS_WEBHOOK_SECRET` — to verify deliveries with; its `Path` doesn't start with `/`; a `Repos` entry is neither `owner/repo` nor `owner/*`; or `FullRefreshInterval` is negative (see [GitHub Webhooks](webhooks.md)).
 - `[Webhooks.PubSub]` sets other keys but no `Subscription`; its `Subscription` isn't `projects/<project>/subscriptions/<subscription>`; its `CredentialsFile` is a relative path; or `[Webhooks]` sets a `ListenAddress` as well — deliveries come from one or the other (see [Receiving Deliveries from Pub/Sub](webhooks.md#receiving-deliveries-from-pubsub)).
+- `[MCP]` sets an `Address` that isn't `host:port` on a loopback address (see [MCP Server](mcp.md)).
 
 Per workflow:
 
@@ -661,6 +662,16 @@ Agent = "antigravity"
 - **Questions**: when Antigravity asks you to pick an answer, the question and its choices end its reply; answer in your next message.
 - When its quota is used up, the chat says so: try again once it resets, or start a session with another model.
 - It unpacks itself (about 1 GB) into a temporary directory each time it starts; the server gives each of its processes one of its own and removes it once the process has exited, however it ended.
+
+## MCP Server
+
+The optional `[MCP]` table lets coding agents on your machine use the server over MCP: read the review list, PRs and local comments, run plugins, and write local comments. It is off without it. See [MCP Server](mcp.md).
+
+```toml
+[MCP]
+Enabled = true
+# Address = "127.0.0.1:8791"   # where a running server listens, at /mcp; loopback only
+```
 
 ## Example Config
 

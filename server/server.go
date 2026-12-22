@@ -50,6 +50,9 @@ func RunServer() {
 	// Pick up the polls of plugins still working on a long job that the last
 	// server left behind.
 	go ResumePluginPolls()
+	// Agents on this machine reach the server's MCP tools while [MCP] has
+	// them on.
+	go serveMCP()
 	server.ServeCodec(jsonrpc.NewServerCodec(&Stdio{out: out}))
 	// Stdin closed: the client has gone, and the server goes with it, taking
 	// the chats' agents along.

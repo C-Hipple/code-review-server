@@ -87,3 +87,32 @@ func TestGetPRMetadataCacheCaseInsensitive(t *testing.T) {
 		t.Errorf("miss = (%q, %v), want (\"\", nil)", miss, err)
 	}
 }
+
+func TestFindPRNamesGivesTheNamesThePRIsCachedUnder(t *testing.T) {
+	db := newTestDB(t)
+	for _, repo := range []string{"Widgets", "widgets"} {
+		if err := db.UpsertPRMetadataCache("Acme", repo, 7, "{}"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.UpsertPRMetadataCache("Acme", "Gadgets", 7, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		owner, repo         string
+		number              int
+		wantOwner, wantRepo string
+		wantOK              bool
+	}{
+		{"acme", "gadgets", 7, "Acme", "Gadgets", true},
+		{"Acme", "widgets", 7, "Acme", "widgets", true}, // as spelled, of the two
+		{"Acme", "Widgets", 7, "Acme", "Widgets", true},
+		{"acme", "gadgets", 8, "acme", "gadgets", false},
+	} {
+		owner, repo, ok, err := db.FindPRNames(c.owner, c.repo, c.number)
+		if err != nil || owner != c.wantOwner || repo != c.wantRepo || ok != c.wantOK {
+			t.Errorf("FindPRNames(%s, %s, %d) = %s, %s, %v, %v; want %s, %s, %v",
+				c.owner, c.repo, c.number, owner, repo, ok, err, c.wantOwner, c.wantRepo, c.wantOK)
+		}
+	}
+}

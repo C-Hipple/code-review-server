@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crs/ai"
 	"crs/config"
 	"crs/forge"
@@ -15,9 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	_ "net/http/pprof"
-	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 )
@@ -25,6 +24,7 @@ import (
 func main() {
 	oneOff := flag.Bool("oneoff", false, "Pass oneoff to only run once")
 	serverFlag := flag.Bool("server", false, "Run as an RPC server")
+	mcpFlag := flag.Bool("mcp", false, "Serve the MCP tools on stdin and stdout, for an MCP client to start (needs [MCP] Enabled in the config)")
 	testFlag := flag.Bool("test", false, "Run in test mode")
 	listPRs := flag.Bool("list-prs", false, "List all PRs from the database")
 	listSections := flag.Bool("list-sections", false, "List all sections from the database")
@@ -65,6 +65,17 @@ func main() {
 	if *jsonFlag && !*localComments {
 		fmt.Fprintln(os.Stderr, "error: -json only goes with -local-comments")
 		os.Exit(2)
+	}
+
+	if *mcpFlag {
+		if *oneOff || *serverFlag {
+			fmt.Fprintln(os.Stderr, "error: -mcp goes with neither -server nor -oneoff")
+			os.Exit(2)
+		}
+		if err := server.CheckMCPStdio(); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	// Lets a config that never names a GithubUsername still know who "me" is.
@@ -131,6 +142,17 @@ func main() {
 	cfg := config.C()
 	logConfigProblems(&cfg)
 	workflows_list := workflows.MatchWorkflows(cfg.RawWorkflows, &cfg.Repos, cfg.JiraDomain)
+
+	// Only the tools: the background sync is another process's, if anyone's.
+	// The workflows, built above, say which forge each repository is on.
+	if *mcpFlag {
+		if err := server.RunMCPStdio(context.Background()); err != nil {
+			slog.Error("The MCP server stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	ms := workflows.NewManagerService(
 		workflows_list,
 		*oneOff,
@@ -169,6 +191,9 @@ func main() {
 		go ms.Run()
 		server.RunServer()
 	} else {
+		if !*oneOff {
+			server.StartMCP()
+		}
 		ms.Run()
 	}
 }
@@ -238,30 +263,8 @@ func runListSections() error {
 	return w.Flush()
 }
 
-// parsePRArg reads the PR a flag names: owner/repo/number, owner/repo#number,
-// or its URL, as `gh pr create` prints it.
-func parsePRArg(prArg string) (forge.PRRef, error) {
-	path := strings.TrimSpace(prArg)
-	if u, err := url.Parse(path); err == nil && u.Host != "" {
-		path = strings.Replace(strings.TrimPrefix(u.Path, "/"), "/pull/", "/", 1)
-		// The tab a browser was on: .../pull/123/files.
-		if parts := strings.Split(path, "/"); len(parts) > 3 {
-			path = strings.Join(parts[:3], "/")
-		}
-	}
-	parts := strings.Split(strings.Replace(path, "#", "/", 1), "/")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
-		return forge.PRRef{}, fmt.Errorf("invalid PR format %q, expected owner/repo/number", prArg)
-	}
-	number, err := strconv.Atoi(parts[2])
-	if err != nil {
-		return forge.PRRef{}, fmt.Errorf("invalid PR number %q: %w", parts[2], err)
-	}
-	return forge.PRRef{Owner: parts[0], Repo: parts[1], Number: number}, nil
-}
-
 func runGetPR(prArg string) error {
-	pr, err := parsePRArg(prArg)
+	pr, err := forge.ParsePRRef(prArg)
 	if err != nil {
 		return err
 	}
@@ -281,7 +284,7 @@ func runGetPR(prArg string) error {
 func runLocalComments(w io.Writer, prArg string, asJSON bool) error {
 	var only *forge.PRRef
 	if prArg != "" {
-		pr, err := parsePRArg(prArg)
+		pr, err := forge.ParsePRRef(prArg)
 		if err != nil {
 			return err
 		}
@@ -298,11 +301,7 @@ func runLocalComments(w io.Writer, prArg string, asJSON bool) error {
 		return enc.Encode(reviews)
 	}
 	if len(reviews) == 0 {
-		where := "any PR"
-		if only != nil {
-			where = only.String()
-		}
-		_, err := fmt.Fprintf(w, "No local comments on %s.\n", where)
+		_, err := io.WriteString(w, server.NoLocalReviews(only))
 		return err
 	}
 	return server.WriteLocalReviews(w, reviews)

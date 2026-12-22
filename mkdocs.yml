@@ -23,6 +23,7 @@ nav:
   - Plugins: plugins.md
   - AI Features: ai_features.md
   - Reviewing Code: reviewing.md
+  - MCP Server: mcp.md
   - Protocol: protocol.md
   - GitHub Webhooks: webhooks.md
   - Building Clients: building_clients.md

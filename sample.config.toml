@@ -119,6 +119,14 @@ SectionTitle = "Needs My Team's Review"
 # EventTypeAttribute = "event_type"     # the attribute naming the GitHub event
 # DeliveryIDAttribute = "delivery_id"   # the attribute holding the delivery's ID
 
+# Let coding agents on this machine use the server over MCP (docs/mcp.md): read
+# your reviews and local comments, run plugins, write local comments. Off
+# without this. A running server listens at http://<Address>/mcp; an agent can
+# also start `crs -mcp` itself.
+# [MCP]
+# Enabled = true
+# Address = "127.0.0.1:8791"  # loopback only
+
 # The review chat (docs/configuration.md#review-chat): a reviewer can chat with
 # an agent about the PR they're reviewing. The preferred one is the server's
 # built-in agent, which also reads the PR's plugins and AI features and adds

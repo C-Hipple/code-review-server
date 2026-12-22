@@ -30,6 +30,8 @@ import (
 // A comment it adds is the reviewer's to submit, edit or delete, like any
 // other pending comment; a client showing the review hears of it as a
 // Server.PRUpdated.
+//
+// The MCP server (mcp.go) offers the same tools to agents outside the server.
 
 func init() {
 	chat.RegisterProtocol(config.ChatProtocolBuiltin, func(id string, settings func() config.ChatBackendSettings) chat.Backend {
@@ -43,20 +45,24 @@ func chatReviewTools(_ context.Context, pr chat.PRContext) []pluginkit.Tool {
 	if config.C().DB == nil {
 		return nil
 	}
-	c := chatPR{owner: pr.Owner, repo: pr.Repo, number: pr.Number, diff: pr.Diff}
+	c := toolPR{owner: pr.Owner, repo: pr.Repo, number: pr.Number, diff: pr.Diff,
+		event: ChatLocalCommentEvent, actor: "The chat agent"}
 	return []pluginkit.Tool{
-		c.listPluginsTool(), c.pluginOutputTool(), c.runPluginTool(),
+		c.listPluginsTool(), c.pluginOutputTool(), c.runPluginTool(false),
 		c.listAIFeaturesTool(), c.aiOutputTool(),
 		c.listCommentsTool(), c.addCommentTool(),
 	}
 }
 
-// chatPR is the PR a chat's tools are about. diff is its diff as the turn
-// started, which stands in when the cache has none.
-type chatPR struct {
+// toolPR is the PR an agent's tools are about. diff is its diff as a chat's
+// turn started, which stands in when the cache has none.
+type toolPR struct {
 	owner, repo string
 	number      int
 	diff        string
+	// event and actor say whose tools they are in the Server.PRUpdated that
+	// announces what one wrote: its event, and how its summary starts.
+	event, actor string
 }
 
 // ChatLocalCommentEvent is the event a Server.PRUpdated names when the chat's
@@ -70,15 +76,27 @@ const (
 // it leaves the agent to read the output later.
 const chatPluginWait = 3 * time.Minute
 
+// notifyLocalComments tells a client showing the PR that what is written
+// locally on it changed: did says how, after who did it.
+func (c toolPR) notifyLocalComments(did string) {
+	NotifyPRChanged(workflows.PRChange{
+		Key:     workflows.PRKey{Owner: c.owner, Repo: c.repo, Number: c.number},
+		Event:   c.event,
+		Changes: []string{ChangeLocalComments},
+		HeadSHA: c.headSHA(),
+		Summary: c.actor + " " + did,
+	})
+}
+
 // headSHA is the PR's head as the caches have it; "" when they don't.
-func (c chatPR) headSHA() string {
+func (c toolPR) headSHA() string {
 	sha, _, _ := config.C().DB.GetPullRequestSHAs(c.number, c.repo)
 	return sha
 }
 
 // rawDiff is the PR's diff as GitHub sent it, the one comment positions count
 // rows of: the cached one, else the turn's.
-func (c chatPR) rawDiff() string {
+func (c toolPR) rawDiff() string {
 	if raw, _, err := config.C().DB.GetPullRequest(c.number, c.repo); err == nil && strings.TrimSpace(raw) != "" {
 		return raw
 	}
@@ -148,7 +166,7 @@ func pluginStanding(row database.PluginResultRow, ok bool, head string) string {
 	return status
 }
 
-func (c chatPR) listPluginsTool() pluginkit.Tool {
+func (c toolPR) listPluginsTool() pluginkit.Tool {
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name: "list_plugins",
@@ -192,7 +210,7 @@ var pluginParameters = &pluginkit.Schema{
 
 // pluginReport is a plugin's stored result for the PR as the agent reads it:
 // where it stands, its body, then its annotations.
-func (c chatPR) pluginReport(name string) (string, error) {
+func (c toolPR) pluginReport(name string) (string, error) {
 	row, ok, err := config.C().DB.GetPluginResultRow(c.owner, c.repo, c.number, name)
 	if err != nil {
 		return "", fmt.Errorf("reading %s's result: %v", name, err)
@@ -243,7 +261,7 @@ func writeAnnotations(b *strings.Builder, annotations []PluginAnnotation) {
 	}
 }
 
-func (c chatPR) pluginOutputTool() pluginkit.Tool {
+func (c toolPR) pluginOutputTool() pluginkit.Tool {
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name:        "get_plugin_output",
@@ -271,8 +289,9 @@ func (c chatPR) pluginOutputTool() pluginkit.Tool {
 // head, so the agent reads that one rather than running the plugin again. A
 // run still going there (a long job included) counts, unless its process was
 // lost; a failed run, a deferred placeholder, a result for an older head or
-// none at all doesn't, and the plugin runs.
-func (c chatPR) resultAtHead(name string) (report string, ok bool, err error) {
+// none at all doesn't, and the plugin runs. With rerun, neither does a result:
+// only a run still going.
+func (c toolPR) resultAtHead(name string, rerun bool) (report string, ok bool, err error) {
 	row, found, err := config.C().DB.GetPluginResultRow(c.owner, c.repo, c.number, name)
 	if err != nil {
 		return "", false, fmt.Errorf("reading %s's result: %v", name, err)
@@ -283,7 +302,7 @@ func (c chatPR) resultAtHead(name string) (report string, ok bool, err error) {
 	}
 	var why string
 	switch {
-	case row.Status == pluginStatusSuccess:
+	case row.Status == pluginStatusSuccess && !rerun:
 		why = fmt.Sprintf("%s already has a result at this head (%s), so it wasn't run again.", name, shortSHA(head))
 	case row.Status == pluginStatusPending && !pendingRunLost(row):
 		why = fmt.Sprintf("%s is already running at this head (%s), so it wasn't started again.", name, shortSHA(head))
@@ -297,7 +316,22 @@ func (c chatPR) resultAtHead(name string) (report string, ok bool, err error) {
 	return why + "\n\n" + report, true, nil
 }
 
-func (c chatPR) runPluginTool() pluginkit.Tool {
+// runPluginTool runs a plugin on the PR. With offerRerun its caller can ask for
+// one that has a result at the head to run again; the chat's agent can't.
+func (c toolPR) runPluginTool(offerRerun bool) pluginkit.Tool {
+	parameters := pluginParameters
+	if offerRerun {
+		parameters = &pluginkit.Schema{
+			Type: "OBJECT",
+			Properties: map[string]*pluginkit.Schema{
+				"plugin": pluginParameters.Properties["plugin"],
+				"rerun": {Type: "BOOLEAN", Description: "Run it again even though it has a result at this head, replacing that. " +
+					"Only when a fresh run is asked for: a plugin may call a paid API."},
+			},
+			PropertyOrdering: []string{"plugin", "rerun"},
+			Required:         pluginParameters.Required,
+		}
+	}
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name: "run_plugin",
@@ -305,11 +339,12 @@ func (c chatPR) runPluginTool() pluginkit.Tool {
 				"Results are kept per head: a plugin that already has one at this head, or is running there, isn't run again, and you get what it has. "+
 				"It waits up to %s for the plugin to answer; one still running then lands in get_plugin_output later.",
 				chatPluginWait),
-			Parameters: pluginParameters,
+			Parameters: parameters,
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
 			in, err := argsOf[struct {
 				Plugin string `json:"plugin"`
+				Rerun  bool   `json:"rerun"`
 			}](args)
 			if err != nil {
 				return "", err
@@ -318,7 +353,7 @@ func (c chatPR) runPluginTool() pluginkit.Tool {
 			if err != nil {
 				return "", err
 			}
-			if report, ok, err := c.resultAtHead(p.Name); err != nil || ok {
+			if report, ok, err := c.resultAtHead(p.Name, offerRerun && in.Rerun); err != nil || ok {
 				return report, err
 			}
 			// The run carries on whatever becomes of this call: a client
@@ -386,7 +421,7 @@ func aiStanding(out AIFeatureOutput) string {
 	return status
 }
 
-func (c chatPR) listAIFeaturesTool() pluginkit.Tool {
+func (c toolPR) listAIFeaturesTool() pluginkit.Tool {
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name: "list_ai_features",
@@ -421,7 +456,7 @@ func (c chatPR) listAIFeaturesTool() pluginkit.Tool {
 	}
 }
 
-func (c chatPR) aiOutputTool() pluginkit.Tool {
+func (c toolPR) aiOutputTool() pluginkit.Tool {
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name:        "get_ai_feature_output",
@@ -517,7 +552,7 @@ func diffRows(raw string) (rows map[string]map[int]diffRow, headRows map[string]
 	return rows, headRows, nil
 }
 
-func (c chatPR) listCommentsTool() pluginkit.Tool {
+func (c toolPR) listCommentsTool() pluginkit.Tool {
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name: "list_local_comments",
@@ -561,7 +596,7 @@ func (c chatPR) listCommentsTool() pluginkit.Tool {
 	}
 }
 
-func (c chatPR) addCommentTool() pluginkit.Tool {
+func (c toolPR) addCommentTool() pluginkit.Tool {
 	return pluginkit.Tool{
 		ChatTool: pluginkit.ChatTool{
 			Name: "add_local_comment",
@@ -609,13 +644,7 @@ func (c chatPR) addCommentTool() pluginkit.Tool {
 			if err != nil {
 				return "", fmt.Errorf("storing the comment: %v", err)
 			}
-			NotifyPRChanged(workflows.PRChange{
-				Key:     workflows.PRKey{Owner: c.owner, Repo: c.repo, Number: c.number},
-				Event:   ChatLocalCommentEvent,
-				Changes: []string{ChangeLocalComments},
-				HeadSHA: c.headSHA(),
-				Summary: fmt.Sprintf("The chat agent added a pending comment on %s:%d", path, in.Line),
-			})
+			c.notifyLocalComments(fmt.Sprintf("added a pending comment on %s:%d", path, in.Line))
 			return fmt.Sprintf("Added pending comment #%d on %s:%d. The reviewer will see it in the diff, and it goes to GitHub only when they submit their review.",
 				comment.ID, path, in.Line), nil
 		},

@@ -498,7 +498,26 @@ parser reads file names from.")
   (with-temp-buffer
     (crs--insert-plugin-output-entry
      "Legacy" '((result . "plain text output") (status . "success")))
-    (should (string-match-p "plain text output" (buffer-string)))))
+    (should (string-match-p "plain text output" (buffer-string)))
+    (should-not (string-match-p "rating" (buffer-string)))))
+
+(ert-deftest crs-test-insert-plugin-output-entry-rating ()
+  "A plugin's rating of the PR and its notes stand above its body."
+  (cl-flet ((entry (rating)
+              (with-temp-buffer
+                (crs--insert-plugin-output-entry
+                 "Architecture Review"
+                 `((result . "{}") (status . "success")
+                   (body . ((body_type . "markdown") (body_content . "The report.")))
+                   (auto_approve . ,rating)))
+                (buffer-string))))
+    (should (string-suffix-p
+             (concat "\n**Auto-approve rating: concerns.** Look at `cache.go` first.\n\n"
+                     "The report.\n\n")
+             (entry '((rating . "concerns") (notes . "Look at `cache.go` first.")))))
+    ;; Notes can be left out.
+    (should (string-suffix-p "\n**Auto-approve rating: pass.**\n\nThe report.\n\n"
+                             (entry '((rating . "pass") (notes . "")))))))
 
 ;;; --- PR list (crs-list-mode.el) ---
 

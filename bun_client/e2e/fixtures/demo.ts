@@ -477,16 +477,46 @@ export function buildFixtures(): PRFixture[] {
                         },
                     ],
                 },
+                // The two reviewers, as internal/reviewkit reports: one passes
+                // the PR, the other leaves something for a person.
                 security_check: {
-                    result: 'No security issues found.',
+                    result: 'No security problems found.',
                     status: 'success',
                     body: {
                         body_type: 'markdown',
                         body_content: [
-                            '## Security check',
+                            '## Security Review',
                             '',
-                            '**No issues found.** The change only reads fields of the PR object GitHub returned; nothing new is taken from user input or sent anywhere.',
+                            'No security problems found.',
+                            '',
+                            'The change only reads fields of the PR object GitHub returned; nothing new is taken from user input or sent anywhere.',
                         ].join('\n'),
+                    },
+                    auto_approve: {
+                        rating: 'pass',
+                        notes: 'No security problems found. The change only reads fields of the PR object GitHub returned.',
+                    },
+                },
+                architecture_review: {
+                    result: 'No architecture problems found.',
+                    status: 'success',
+                    body: {
+                        body_type: 'markdown',
+                        body_content: [
+                            '## Architecture Review',
+                            '',
+                            'No architecture problems found.',
+                            '',
+                            '`prState` sits beside its one caller, and every client gets the new state without a change of its own.',
+                            '',
+                            '### For a person to look at (1)',
+                            '',
+                            '- **served data** (`server/renderer.go`): clients outside this repository that count closed PRs by `State` no longer see the merged ones',
+                        ].join('\n'),
+                    },
+                    auto_approve: {
+                        rating: 'concerns',
+                        notes: 'No architecture problems found. For a person to look at: **served data** (`server/renderer.go`): clients outside this repository that count closed PRs by `State` no longer see the merged ones.',
                     },
                     annotations: [],
                 },

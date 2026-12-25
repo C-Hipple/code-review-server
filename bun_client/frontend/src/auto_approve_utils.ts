@@ -14,6 +14,7 @@
 
 import type { AIFeatureOutput } from './ai_utils';
 import type { StatusVariant } from './design';
+import { ratingDisplay } from './plugin_utils';
 
 export const AUTO_APPROVE = 'auto-approve';
 
@@ -45,16 +46,26 @@ export interface AutoApproveCheck {
     /** success (it ran), error (it failed to run), pending or not-run. */
     status: string;
     annotations: number;
+    /** The check's own rating of the PR: pass, concerns or block; absent when it gave none. */
+    rating?: string;
+    /** Why it rated it so, in markdown. */
+    notes?: string;
 }
 
 /** The feature's typed report, from GetAIOutput. */
 export interface AutoApproveReport {
     verdict: AutoApproveVerdict;
     label: string;
+    /** How sure the decision was of its own verdict: lowered_from, when that is set. */
     confidence?: number;
     probabilities?: Partial<Record<AutoApproveVerdict, number>>;
-    /** Why a yes was lowered to maybe: a check that didn't run. */
+    /**
+     * Why the decision was lowered to the verdict: a check that didn't run, or
+     * one whose rating the decision went past.
+     */
     lowered?: string;
+    /** The decision's own verdict, when it was lowered. */
+    lowered_from?: string;
     /** The model's reason, when a prompt (not a decisions API) gave the verdict. */
     reason?: string;
     review_ease?: string;
@@ -74,6 +85,8 @@ export function parseAutoApproveReport(report: unknown): AutoApproveReport | nul
     if (!isVerdict(r.verdict)) return null;
     return {
         ...r,
+        // Reports from before checks rated PRs were only ever lowered from yes.
+        lowered_from: r.lowered ? r.lowered_from || 'yes' : undefined,
         verdict: r.verdict,
         label: r.label || AUTO_APPROVE_LABELS[r.verdict],
         sections: Array.isArray(r.sections) ? r.sections : [],
@@ -107,7 +120,9 @@ export function currentAutoApproveBadge(
         label: report.label,
         status: output.status,
         stale: output.stale,
-        confidence: report.confidence,
+        // As the server's badge has it: how sure the decision was is of its
+        // own verdict, not of the one a check held it to.
+        confidence: report.lowered ? undefined : report.confidence,
         review_ease: report.review_ease,
     };
 }
@@ -177,6 +192,16 @@ export function autoApproveDisplay(
         stale: false,
         pending,
     };
+}
+
+/** What came of a check, for the badge's details: its rating, or else whether it ran. */
+export function checkResult(check: AutoApproveCheck): { text: string; variant: StatusVariant } {
+    return (
+        ratingDisplay(check.rating) ?? {
+            text: checkStatusText(check.status),
+            variant: checkStatusVariant(check.status),
+        }
+    );
 }
 
 /** What a check's status means, for the badge's details. */

@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
     autoApproveDisplay,
-    checkStatusText,
-    checkStatusVariant,
+    checkResult,
     type AutoApproveBadge as Badge,
     type AutoApproveReport,
 } from '../../auto_approve_utils';
 import { Button, cn, getStatusTone } from '../../design';
+import PluginBodyView from '../PluginBodyView';
 
 interface AutoApproveBadgeProps {
     badge: Badge;
@@ -23,10 +23,10 @@ interface AutoApproveBadgeProps {
 
 /**
  * The auto-approve verdict on the review toolbar. It is a suggestion: clicking
- * it shows what the decision read — each check, the review-ease rating, how
- * sure it was — with the way to open its full report, decide again, or go on
- * to approve the PR through the usual submit dialog. Nothing is approved on
- * GitHub until the reviewer submits that.
+ * it shows what the decision read — each check with how it rated the PR, the
+ * review-ease rating, how sure it was — with the way to open its full report,
+ * decide again, or go on to approve the PR through the usual submit dialog.
+ * Nothing is approved on GitHub until the reviewer submits that.
  */
 export default function AutoApproveBadge({
     badge,
@@ -38,6 +38,7 @@ export default function AutoApproveBadge({
 }: AutoApproveBadgeProps) {
     const [open, setOpen] = useState(false);
     const rootRef = useRef<HTMLDivElement | null>(null);
+    const detailsRef = useRef<HTMLDivElement | null>(null);
     const display = autoApproveDisplay(badge);
 
     useEffect(() => {
@@ -54,6 +55,16 @@ export default function AutoApproveBadge({
             document.removeEventListener('mousedown', onPointer);
             document.removeEventListener('keydown', onKey);
         };
+    }, [open]);
+
+    // The details open to the right of the badge's left edge; on a narrow
+    // window they move left as far as it takes to fit.
+    useLayoutEffect(() => {
+        const details = detailsRef.current;
+        if (!open || !details) return;
+        const room = document.documentElement.clientWidth - 8;
+        const over = details.getBoundingClientRect().right - room;
+        if (over > 0) details.style.left = `${-over}px`;
     }, [open]);
 
     if (!display) return null;
@@ -84,7 +95,12 @@ export default function AutoApproveBadge({
                 {display.text}
             </button>
             {open && (
-                <div className="crs-auto-approve-popover" role="dialog" aria-label="Auto-approve">
+                <div
+                    ref={detailsRef}
+                    className="crs-auto-approve-popover"
+                    role="dialog"
+                    aria-label="Auto-approve"
+                >
                     <div className="crs-auto-approve-heading">
                         {badge.label || 'No verdict yet'}
                         {confidence !== null && (
@@ -104,9 +120,17 @@ export default function AutoApproveBadge({
                         </p>
                     )}
                     {report?.lowered && (
-                        <p className="crs-auto-approve-note">Lowered from yes: {report.lowered}.</p>
+                        <p className="crs-auto-approve-note">
+                            Lowered from {report.lowered_from}: {report.lowered}.
+                        </p>
                     )}
-                    {report?.reason && <p className="crs-auto-approve-note">{report.reason}</p>}
+                    {report?.reason && (
+                        <p className="crs-auto-approve-note">
+                            {report.lowered_from &&
+                                `The decision's reason for ${report.lowered_from}: `}
+                            {report.reason}
+                        </p>
+                    )}
                     {badge.review_ease && (
                         <p className="crs-auto-approve-note">
                             Review ease: <strong>{badge.review_ease}</strong>
@@ -115,18 +139,28 @@ export default function AutoApproveBadge({
                     {report && report.checks.length > 0 && (
                         <ul className="crs-auto-approve-checks">
                             {report.checks.map(check => {
-                                const checkTone = getStatusTone(checkStatusVariant(check.status));
+                                const result = checkResult(check);
                                 return (
                                     <li key={check.name}>
                                         <span>{check.name}</span>
                                         <span
                                             className="crs-auto-approve-check-status"
-                                            style={{ color: checkTone.fg }}
+                                            style={{ color: getStatusTone(result.variant).fg }}
                                         >
-                                            {checkStatusText(check.status)}
+                                            {result.text}
                                             {check.annotations > 0 &&
                                                 ` · ${check.annotations} annotation${check.annotations === 1 ? '' : 's'}`}
                                         </span>
+                                        {check.notes && (
+                                            <div className="crs-auto-approve-check-notes markdown-content">
+                                                <PluginBodyView
+                                                    body={{
+                                                        body_type: 'markdown',
+                                                        body_content: check.notes,
+                                                    }}
+                                                />
+                                            </div>
+                                        )}
                                     </li>
                                 );
                             })}

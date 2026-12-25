@@ -45,13 +45,14 @@ test.describe('Auto-approve', () => {
         await expect(badge).toHaveText('✓ Auto-approve');
         await expect(page.getByRole('button', { name: '✦ Auto-approve' })).toHaveCount(0);
 
-        // Its details: the verdict, how sure, the checks.
+        // Its details: the verdict, how sure, the checks and how they rated it.
         await badge.click();
         const details = page.getByRole('dialog', { name: 'Auto-approve' });
         await expect(details).toContainText('Yes — direct approve');
         await expect(details).toContainText('87% confident');
-        await expect(details).toContainText('security');
-        await expect(details).toContainText('ran');
+        await expect(details.getByRole('listitem')).toHaveText([
+            /^security✓ PassNo security problems found\.$/,
+        ]);
         await expect(details).toContainText('nothing is approved on GitHub');
 
         // The report opens without asking for another decision.
@@ -76,6 +77,41 @@ test.describe('Auto-approve', () => {
         await expect.poll(async () => (await backend.calls('SubmitReview')).length).toBe(1);
         const [sent] = await backend.calls('SubmitReview');
         expect(sent.params).toMatchObject({ ...ownerRepoNumber(PR42), Event: 'APPROVE' });
+    });
+
+    test('the badge’s details say which check held the verdict back, and why', async ({
+        page,
+        backend,
+    }) => {
+        const pr = { owner: 'acme', repo: 'widgets', number: 43 };
+        await backend.setAutoApprove(true);
+        await backend.runAIFeature('auto-approve', pr);
+        await openReview(page, pr, 'Refactor build scripts');
+
+        const badge = page.locator('button.crs-auto-approve-button:visible');
+        await expect(badge).toHaveText('~ Once-over');
+        await badge.click();
+        const details = page.getByRole('dialog', { name: 'Auto-approve' });
+        await expect(details).toContainText('Lowered from yes: rated concerns by architecture.');
+        // How sure the decision was of its yes says nothing about the maybe.
+        await expect(details).not.toContainText('confident');
+        await expect(details.getByRole('listitem')).toHaveText([
+            /^security✓ PassNo security problems found\.$/,
+            /^architecture~ Concerns · 1 annotation1 warning, build\.sh:4: a second copy/,
+            // A check that rates nothing shows that it ran.
+            /^lintran$/,
+        ]);
+    });
+
+    test('the badge’s details fit a phone’s window', async ({ page, backend }) => {
+        await backend.setAutoApprove(true);
+        await backend.runAIFeature('auto-approve');
+        await page.setViewportSize({ width: 390, height: 844 });
+        await openReview(page);
+        await page.locator('button.crs-auto-approve-button:visible').click();
+        const box = await page.getByRole('dialog', { name: 'Auto-approve' }).boundingBox();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(390);
     });
 
     test('Decide again forces a fresh decision', async ({ page, backend }) => {

@@ -495,6 +495,7 @@ details[open] > summary.crs-sidebar-label::after {
    The merge-conflict and failing-CI flags beside a title share its shape. */
 .crs-ease-pill,
 .crs-auto-approve-pill,
+.crs-plugin-rating,
 .crs-conflict-pill,
 .crs-ci-pill {
     padding: 1px 6px;
@@ -505,7 +506,8 @@ details[open] > summary.crs-sidebar-label::after {
     letter-spacing: 0.04em;
 }
 
-.crs-auto-approve-pill {
+.crs-auto-approve-pill,
+.crs-plugin-rating {
     flex: 0 0 auto;
     white-space: nowrap;
 }
@@ -573,14 +575,50 @@ details[open] > summary.crs-sidebar-label::after {
 
 .crs-auto-approve-checks li {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
-    gap: 12px;
+    gap: 0 12px;
     padding: 3px 0;
     border-bottom: 1px solid var(--border);
 }
 
 .crs-auto-approve-check-status {
     white-space: nowrap;
+}
+
+/* Why a check rated the PR as it did, under its row. */
+.crs-auto-approve-check-notes.markdown-content {
+    flex-basis: 100%;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+.crs-auto-approve-check-notes.markdown-content p,
+.crs-plugin-rating-notes.markdown-content p {
+    margin: 0;
+}
+
+.crs-auto-approve-check-notes.markdown-content p + p,
+.crs-plugin-rating-notes.markdown-content p + p {
+    margin-top: 6px;
+}
+
+/* A plugin's rating on its card is a little larger than on a list row; its
+   notes open the card's output, edged in the rating's color. */
+.crs-plugin-rating {
+    padding: 2px 8px;
+    font-size: 11px;
+    letter-spacing: normal;
+}
+
+.crs-plugin-rating-notes.markdown-content {
+    margin: 12px 15px 0;
+    padding: 2px 0 2px 10px;
+    border-left: 3px solid var(--border);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-primary);
 }
 
 .crs-auto-approve-actions {

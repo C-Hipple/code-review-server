@@ -95,15 +95,7 @@ func readAutoApproveState(owner, repo string, number int) (st autoApproveState, 
 		if stored && st.head != "" && row.SHA == st.head {
 			switch row.Status {
 			case ai.StatusSuccess, ai.StatusError:
-				check.Status = row.Status
-				parsed := ParsePluginOutput(row.Result)
-				check.BodyType, check.Body = parsed.Body.BodyType, parsed.Body.BodyContent
-				for _, a := range parsed.Annotations {
-					check.Annotations = append(check.Annotations, ai.Annotation(a))
-				}
-				if rating := pluginRating(row.Status, parsed); rating != nil {
-					check.Rating, check.Notes = rating.Rating, rating.Notes
-				}
+				check = PluginCheck(name, row.Status, row.Result)
 				// The section replaces an automatic result with a run of its own
 				// (RunSectionPlugins); the decision waits for that one.
 				if row.CallType == string(PluginCallAutomatic) {

@@ -61,6 +61,7 @@ RUN apt-get update && \
 # Copy Go binary and plugins
 COPY --from=go-builder /out/crs             /usr/local/bin/crs
 COPY --from=go-builder /out/security_check  /usr/local/bin/security_check
+COPY --from=go-builder /out/architecture_review /usr/local/bin/architecture_review
 COPY --from=go-builder /out/summarize_diff  /usr/local/bin/summarize_diff
 COPY --from=go-builder /out/debug_diff      /usr/local/bin/debug_diff
 COPY --from=go-builder /out/debug_comments  /usr/local/bin/debug_comments

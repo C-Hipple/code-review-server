@@ -756,7 +756,7 @@ than a full read. The verdict is one of:
 
 It is the PR's overall rating: the checks each say what they found, and this
 says what they come to together. The bundled
-[review plugins](plugins.md#included-plugins) are made to be its checks.
+[review plugins](review_plugins.md) are made to be its checks.
 
 **It approves nothing.** The verdict is a badge beside the PR; approving it is
 still your review, submitted as any other.
@@ -766,15 +766,14 @@ writing into it, not by an `[[AIFeatures]]` entry:
 
 ```toml
 [[Workflows]]
-WorkflowType = "SyncReviewRequestsWorkflow"
-Name = "Dependency bumps"
-SectionTitle = "Deps"
-Filters = ["FilterByLabel:dependencies"]
+WorkflowType = "MyReviewRequestsWorkflow"
+Name = "Review requests"
+SectionTitle = "Needs My Review"
 AutoApprove = true
-AutoApprovePlugins = ["Security Check", "License Check"]
+AutoApprovePlugins = ["Security Check", "Architecture Review"]
 AutoApprovePrompt = """
-Patch and minor bumps of well-known packages are fine.
-Anything that adds a new dependency, or touches the lockfile by hand, is not.
+Changes to docs and tests alone are fine.
+Anything that touches billing is not.
 """
 ```
 
@@ -861,10 +860,11 @@ The `report`:
  "confidence": 0.71, "probabilities": {"yes": 0.71, "maybe": 0.21, "no": 0.08},
  "lowered_from": "yes", "lowered": "rated concerns by Security Check",
  "review_ease": "easy", "review_ease_source": "review-ease",
- "sections": ["Deps"],
- "checks": [{"name": "Security Check", "status": "success", "annotations": 1,
-             "rating": "concerns", "notes": "Adds a dependency nobody has vetted."},
-            {"name": "License Check", "status": "success", "annotations": 0}]}
+ "sections": ["Needs My Review"],
+ "checks": [{"name": "Security Check", "status": "success", "annotations": 1, "rating": "concerns",
+             "notes": "1 warning, at `api/orders.go:41`: The new export skips the ownership check."},
+            {"name": "Architecture Review", "status": "success", "annotations": 0, "rating": "pass",
+             "notes": "No design problems found. The export follows the other handlers."}]}
 ```
 
 `confidence` and `probabilities` come from a decision, `reason` from a prompt,

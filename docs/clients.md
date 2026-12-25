@@ -167,7 +167,8 @@ With the threads drawn in full (`H`):
 
 Plugins show up in a review buffer two ways. `p` (`crs-get-plugin-output`) opens
 every plugin's output for the PR in a buffer beside the review (`P` picks one
-plugin, `R` re-runs one and `D` runs one that only runs on demand):
+plugin, `R` re-runs one and `D` runs one that only runs on demand). A plugin that
+[rates the PR](review_plugins.md) has its rating and notes above its output:
 
 ![Plugin output beside an Emacs review](img/emacs-plugins.png)
 
@@ -535,7 +536,7 @@ An extension can't start processes, so the extension starts the server through a
 
 Press the toolbar button or `Alt+Shift+R`:
 
-- **On a pull request**, a modal opens over the page on that PR's tools: a summary with the review-ease rating and **Sync**, a card per enabled AI feature with a report (the [change diagram](ai_features.md#change-diagram) drawn inline), a card for [file-ordering](ai_features.md#file-ordering) listing the suggested order, and a card per plugin with **Re-run all**. Results are read again as the server announces each run starting and landing; nothing is polled. Annotations link to their line in GitHub's Files changed tab.
+- **On a pull request**, a modal opens over the page on that PR's tools: a summary with the review-ease rating and **Sync**, a card per enabled AI feature with a report (the [change diagram](ai_features.md#change-diagram) drawn inline), a card for [file-ordering](ai_features.md#file-ordering) listing the suggested order, and a card per plugin, with its [rating](review_plugins.md) of the PR when it gives one, and **Re-run all**. Results are read again as the server announces each run starting and landing; nothing is polled. Annotations link to their line in GitHub's Files changed tab.
 - **Anywhere else on github.com**, the modal opens on the review list, grouped by section, with a filter. Clicking a PR takes the tab to it on GitHub; its **Tools** button opens the PR's tools in the modal instead, and **Back** returns to the list.
 - **Off GitHub**, the same panel opens in a popup window, where PR links open in a new tab.
 

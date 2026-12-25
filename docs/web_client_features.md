@@ -556,6 +556,11 @@ Behavior worth reproducing:
   `html`. Trust the server when it sends a recognized `body_type`, *including* an
   empty body (annotations-only plugins are legitimate); fall back to rendering raw
   `result` as markdown only when the body is missing or its type is unrecognized.
+- **Rating** (`PluginRating.tsx`) — a plugin that rates the PR sends `auto_approve`
+  with its result: a pill by the plugin's name (✓ Pass, ~ Concerns, ✗ Block, or
+  the rating as it came when it is none of these) with what it means as a tooltip,
+  and the notes above the body. The notes are Markdown, and count toward what makes
+  an output long enough to fold.
 - **Status handling** — `pending`, `success`, `error`, `deferred`. A `deferred` plugin
   has never run and gets an **Execute** button; a `pending` one is in flight and gets
   neither; everything else gets **Re-run**. Unknown future statuses are treated as

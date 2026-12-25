@@ -13,10 +13,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Workspace is the checkout an agent's file and git tools read: the PR's
@@ -41,7 +43,11 @@ type Workspace struct {
 
 // Bounds on what the file tools read and return.
 const (
-	maxReadLines      = 400
+	maxReadLines = 400
+	// maxReadBytes stays under DefaultMaxToolOutput, so that a read ends
+	// between two lines and says where to go on, not wherever the agent cuts.
+	maxReadBytes      = DefaultMaxToolOutput - 2000
+	maxReadLineBytes  = 12000 // a paragraph on one line, not a minified bundle
 	maxListEntries    = 500
 	maxFindResults    = 200
 	defaultGrepHits   = 50
@@ -238,6 +244,13 @@ func within(root, p string) bool {
 // listFilesTimeout bounds the git ls-files that lists the checkout's files.
 const listFilesTimeout = time.Minute
 
+// Files is every file in the checkout, slash-separated and sorted, less what git
+// ignores.
+func (w *Workspace) Files() ([]string, error) {
+	files, err := w.fileList()
+	return slices.Clone(files), err
+}
+
 // fileList is every file in the checkout, slash-separated and sorted: the
 // ones git doesn't ignore when Root is a git work tree (so build output,
 // dependencies and local secrets stay out of a search; when git can't list
@@ -312,6 +325,20 @@ func clipLine(s string) string {
 	return cutLine(s, maxLineChars)
 }
 
+// clipMatch shortens a line that matched re to the part around the match: in a
+// long one its start alone wouldn't show it.
+func clipMatch(line string, re *regexp.Regexp) string {
+	loc := re.FindStringIndex(line)
+	if len(line) <= maxLineChars || loc == nil || loc[0] < maxLineChars/2 {
+		return clipLine(line)
+	}
+	from := loc[0] - maxLineChars/3
+	for from > 0 && !utf8.RuneStart(line[from]) {
+		from--
+	}
+	return "…" + clipLine(line[from:])
+}
+
 // numberLines renders lines start..end (1-based, inclusive) of text the way
 // read_file shows them, saying where to read on when it stops early.
 func numberLines(name, text string, start, end int) (string, error) {
@@ -333,14 +360,19 @@ func numberLines(name, text string, start, end int) (string, error) {
 		end, stopped = start+maxReadLines-1, true
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s, lines %d-%d of %d:\n", name, start, end, len(lines))
 	for i := start; i <= end; i++ {
-		fmt.Fprintf(&b, "%6d| %s\n", i, cutLine(lines[i-1], 2000))
+		line := cutLine(lines[i-1], maxReadLineBytes)
+		if b.Len()+len(line) >= maxReadBytes {
+			end, stopped = i-1, true
+			break
+		}
+		fmt.Fprintf(&b, "%6d| %s\n", i, line)
 	}
+	out := fmt.Sprintf("%s, lines %d-%d of %d:\n%s", name, start, end, len(lines), b.String())
 	if stopped {
-		fmt.Fprintf(&b, "... (%d more lines; read on with start_line %d)\n", len(lines)-end, end+1)
+		out += fmt.Sprintf("... (%d more lines; read on with start_line %d)\n", len(lines)-end, end+1)
 	}
-	return b.String(), nil
+	return out, nil
 }
 
 // decodeArgs reads a tool's arguments object into v.
@@ -714,7 +746,7 @@ func (w *Workspace) grep(ctx context.Context, re *regexp.Regexp, scope, glob str
 			for j := from; j < i; j++ {
 				fmt.Fprintf(&b, "%s-%d- %s\n", f, j+1, clipLine(lines[j]))
 			}
-			fmt.Fprintf(&b, "%s:%d: %s\n", f, i+1, clipLine(line))
+			fmt.Fprintf(&b, "%s:%d: %s\n", f, i+1, clipMatch(line, re))
 			lastShown = i
 			for j := i + 1; j <= min(i+context, len(lines)-1); j++ {
 				if re.MatchString(lines[j]) {

@@ -220,7 +220,7 @@ func (p *diffParser) hunkHeader(line string) {
 		return
 	}
 	p.inHunk, p.oldLeft, p.newLeft, p.newLine = true, oldLen, newLen, newStart
-	fmt.Fprintf(&p.out, "%s\n", line)
+	fmt.Fprintf(&p.out, "%s\n", ShowHidden(line))
 }
 
 // hunkLine takes the line as one of the hunk's, reporting whether it is.
@@ -255,7 +255,7 @@ func (p *diffParser) hunkLine(line string) bool {
 	content := line[1:]
 	switch mark {
 	case '-':
-		fmt.Fprintf(&p.out, "- %5s | %s\n", "", content)
+		fmt.Fprintf(&p.out, "- %5s | %s\n", "", ShowHidden(content))
 		p.cur.Removed++
 		p.oldLeft--
 		return true
@@ -264,7 +264,7 @@ func (p *diffParser) hunkLine(line string) bool {
 	default:
 		p.oldLeft--
 	}
-	fmt.Fprintf(&p.out, "%c %5d | %s\n", mark, p.newLine, content)
+	fmt.Fprintf(&p.out, "%c %5d | %s\n", mark, p.newLine, ShowHidden(content))
 	p.cur.Lines[p.newLine] = HeadLine{Added: mark == '+', Content: content}
 	p.newLeft--
 	p.newLine++
@@ -344,7 +344,8 @@ func hunkRange(s string) (start, length int, ok bool) {
 // NumberedDiff rewrites a unified diff with each line's head-side line number
 // — the number an annotation anchors to — and returns the files it found.
 // Lines are rendered as "<mark> <line> | <content>"; removed lines exist only
-// on the base side and so carry no number.
+// on the base side and so carry no number. Characters nobody can see are
+// written out (ShowHidden).
 func NumberedDiff(diff string) (string, []string) {
 	var parts, files []string
 	for _, f := range ParseDiff(diff) {

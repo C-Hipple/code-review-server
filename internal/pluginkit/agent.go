@@ -446,7 +446,7 @@ func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCal
 		return "Error: " + err.Error(), record
 	}
 	a.logf("  %s %s: %d bytes in %s", call.Name, clip(string(call.Args), 200), len(out), record.Duration.Round(time.Millisecond))
-	return truncateOutput(out, orDefault(a.MaxToolOutput, DefaultMaxToolOutput)), record
+	return truncateOutput(ShowHidden(out), orDefault(a.MaxToolOutput, DefaultMaxToolOutput)), record
 }
 
 // runSafely runs a tool, turning a panic into an error the model sees rather

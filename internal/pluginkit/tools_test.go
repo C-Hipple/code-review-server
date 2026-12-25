@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // testRepo is a git checkout holding a few files and two commits, with a
@@ -575,5 +576,47 @@ func TestFileListOutlivesACancelledCall(t *testing.T) {
 	// The list the cancelled call read is still git's, ignored files left out.
 	if out := mustRun(t, tools, "find_files", `{"pattern": "*.go"}`); out != "lib/greet.go\nlib/greet_test.go\nmain.go\n" {
 		t.Errorf("find_files after a cancelled call = %q", out)
+	}
+}
+
+// TestLongLines: documentation often keeps a paragraph on one line, and a match
+// or a rule deep in one has to reach the model.
+func TestLongLines(t *testing.T) {
+	root := t.TempDir()
+	paragraph := strings.Repeat("filler é ", 600) + "the needle is here" + strings.Repeat(" more", 400)
+	if err := os.WriteFile(filepath.Join(root, "NOTES.md"), []byte("needle first, then "+strings.Repeat("x", 400)+"\n"+paragraph+"\nshort needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWorkspace(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := w.FileTools()
+
+	out := mustRun(t, tools, "search_code", `{"pattern": "needle"}`)
+	lines := strings.Split(out, "\n")
+	if !strings.HasPrefix(lines[0], "NOTES.md:1: needle first") || !strings.HasPrefix(lines[1], "NOTES.md:2: …") ||
+		!strings.Contains(lines[1], "the needle is here more more") || lines[2] != "NOTES.md:3: short needle" {
+		t.Errorf("search = %q", out)
+	}
+	if !utf8.ValidString(out) || len(lines[1]) > maxLineChars+30 {
+		t.Errorf("the long line came as %d bytes, valid = %v", len(lines[1]), utf8.ValidString(out))
+	}
+
+	if out := mustRun(t, tools, "read_file", `{"path": "NOTES.md"}`); !strings.Contains(out, "the needle is here more") || !strings.Contains(out, "     3| short needle\n") {
+		t.Errorf("read_file cut the paragraph: %d bytes", len(out))
+	}
+
+	// A read ends between two lines and says where to go on, within what the
+	// agent passes on.
+	if err := os.WriteFile(filepath.Join(root, "long.txt"), []byte(strings.Repeat(strings.Repeat("y", 999)+"\n", 60)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = mustRun(t, tools, "read_file", `{"path": "long.txt"}`)
+	if len(out) > DefaultMaxToolOutput || !strings.HasPrefix(out, "long.txt, lines 1-27 of 60:\n") || !strings.HasSuffix(out, "\n... (33 more lines; read on with start_line 28)\n") {
+		t.Errorf("a long read of %d bytes starts %q and ends %q", len(out), out[:40], out[len(out)-60:])
+	}
+	if out := mustRun(t, tools, "read_file", `{"path": "long.txt", "start_line": 55}`); !strings.HasPrefix(out, "long.txt, lines 55-60 of 60:\n") || strings.Contains(out, "read on") {
+		t.Errorf("the end of it starts %q", out[:40])
 	}
 }

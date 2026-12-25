@@ -238,5 +238,5 @@ func (m PRMetadata) Context() string {
 	if m.Body != "" {
 		context += "PR Description: " + m.Body + "\n"
 	}
-	return context
+	return ShowHidden(context)
 }

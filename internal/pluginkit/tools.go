@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"time"
 )
@@ -57,80 +56,10 @@ func StandardTools(opts ToolOptions) []Tool {
 	return tools
 }
 
-// maxDiffLines is how many lines of the rendered diff read_pr_diff returns a
-// call.
-const maxDiffLines = 600
-
 // DiffTools are the tools that read the PR's own diff: list_pr_files, and
-// read_pr_diff, which numbers each line as an annotation anchors to it.
-func DiffTools(diff string) []Tool {
-	files := ParseDiff(diff)
-	list := Tool{
-		ChatTool: ChatTool{
-			Name:        "list_pr_files",
-			Description: "List the files the PR changes, with the lines each adds and removes, and what else changed about it.",
-		},
-		Run: func(ctx context.Context, _ json.RawMessage) (string, error) {
-			if len(files) == 0 {
-				return "The diff names no files.", nil
-			}
-			var b strings.Builder
-			for _, f := range files {
-				b.WriteString(f.Name + " (" + f.Describe() + ")\n")
-			}
-			return b.String(), nil
-		},
-	}
-	read := Tool{
-		ChatTool: ChatTool{
-			Name: "read_pr_diff",
-			Description: "Read the PR's diff, or one file's part of it. " + strings.ReplaceAll(DiffLegend, "\n", " ") +
-				fmt.Sprintf(" Returns at most %d lines a call; give start_line to read on.", maxDiffLines),
-			Parameters: &Schema{
-				Type: "OBJECT",
-				Properties: map[string]*Schema{
-					"path":       {Type: "STRING", Description: "A file from list_pr_files; omit for the whole diff."},
-					"start_line": {Type: "INTEGER", Description: "Line of this rendering to start from (1-based)."},
-				},
-				PropertyOrdering: []string{"path", "start_line"},
-			},
-		},
-		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
-			var in struct {
-				Path  string `json:"path"`
-				Start int    `json:"start_line"`
-			}
-			if err := decodeArgs(args, &in); err != nil {
-				return "", err
-			}
-			var text string
-			if p := strings.TrimPrefix(strings.TrimSpace(in.Path), "./"); p != "" {
-				i := slices.IndexFunc(files, func(f DiffFile) bool { return f.Name == p })
-				if i < 0 {
-					return "", fmt.Errorf("%s is not one of the PR's files (see list_pr_files)", p)
-				}
-				if !files[i].HasText() {
-					return p + ": " + files[i].Describe() + "\n", nil
-				}
-				text = files[i].Rendered
-			} else if text, _ = NumberedDiff(diff); text == "" {
-				text = diff
-			}
-			lines := strings.Split(text, "\n")
-			start := max(in.Start, 1)
-			if start > len(lines) {
-				return "", fmt.Errorf("the rendering has %d lines; start_line %d is past its end", len(lines), start)
-			}
-			end := min(len(lines), start+maxDiffLines-1)
-			out := strings.Join(lines[start-1:end], "\n") + "\n"
-			if end < len(lines) {
-				out += fmt.Sprintf("... (%d more lines; read on with start_line %d)\n", len(lines)-end, end+1)
-			}
-			return out, nil
-		},
-	}
-	return []Tool{list, read}
-}
+// read_pr_diff, which numbers each line as an annotation anchors to it. A
+// plugin that has to know what the model read of it uses a DiffView.
+func DiffTools(diff string) []Tool { return NewDiffView(diff).Tools() }
 
 // secretEnv are variables run_command keeps from the commands it runs, beside
 // any whose name looks secret (secretName): they would run the PR's code,

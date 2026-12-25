@@ -3,6 +3,7 @@ package pluginkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -364,8 +365,14 @@ func TestWorkspaceNeedsGitForAGitCheckout(t *testing.T) {
 
 	broken := t.TempDir() // a worktree whose clone is gone
 	os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: /nowhere\n"), 0o644)
-	if _, err := NewWorkspace(broken, true); err == nil || !strings.Contains(err.Error(), "not a git repository") {
-		t.Errorf("a checkout git refuses: %v, want git's reason", err)
+	// How git words it depends on its version.
+	var refused *exec.ExitError
+	if _, err := exec.Command("git", "-C", broken, "rev-parse").Output(); !errors.As(err, &refused) || len(refused.Stderr) == 0 {
+		t.Fatalf("git on a worktree whose clone is gone: %v, want it refused with a reason", err)
+	}
+	reason := strings.TrimSpace(string(refused.Stderr))
+	if _, err := NewWorkspace(broken, true); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Errorf("a checkout git refuses: %v, want git's reason: %s", err, reason)
 	}
 
 	t.Setenv("PATH", t.TempDir())

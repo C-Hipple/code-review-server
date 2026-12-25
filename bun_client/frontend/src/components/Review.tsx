@@ -494,7 +494,8 @@ export default function Review({
                     : {};
             if (prKey.current !== key) return;
             setAIFeatures(enabled);
-            setAIOutputs(outputs);
+            // Outputs already here were read after these, on a run landing.
+            setAIOutputs(prev => ({ ...outputs, ...prev }));
         } catch (e) {
             console.error('Failed to load AI features:', e);
             if (prKey.current !== key) return;

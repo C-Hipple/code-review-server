@@ -1,3 +1,4 @@
+import type { Route } from '@playwright/test';
 import { expect, modal, openReview, PR42, test } from './harness/test';
 
 // With auto-approve on (backend.setAutoApprove, as a workflow's AutoApprove
@@ -101,6 +102,40 @@ test.describe('Auto-approve', () => {
             // A check that rates nothing shows that it ran.
             /^lintran$/,
         ]);
+    });
+
+    test('a verdict that lands while the review is loading is shown', async ({ page, backend }) => {
+        await backend.setAutoApprove(true);
+        const badge = page.locator('button.crs-auto-approve-button:visible');
+
+        // Has the page's next read of the AI outputs answered before the
+        // decision lands, and the answer arrive after it. Returns when it has.
+        const landDuringNextRead = async (pr: typeof PR42 | { number: number }) => {
+            await backend.holdRuns(true);
+            await backend.runAIFeature('auto-approve', { ...PR42, ...pr });
+            const { promise, resolve } = Promise.withResolvers<void>();
+            const late = async (route: Route) => {
+                const answer = await route.fetch();
+                await backend.holdRuns(false);
+                await page.waitForTimeout(600);
+                await route.fulfill({ response: answer });
+                await page.waitForTimeout(200);
+                resolve();
+            };
+            await page.route('**/api/get-ai-output', late, { times: 1 });
+            return () => promise;
+        };
+
+        const arrived = await landDuringNextRead(PR42);
+        await openReview(page);
+        await arrived();
+        await expect(badge).toHaveText('✓ Auto-approve');
+
+        // And on the next PR, when the page is listening already.
+        const nextArrived = await landDuringNextRead({ number: 43 });
+        await page.getByRole('button', { name: 'Next PR →' }).click();
+        await nextArrived();
+        await expect(badge).toHaveText('~ Once-over');
     });
 
     test('the badge’s details fit a phone’s window', async ({ page, backend }) => {

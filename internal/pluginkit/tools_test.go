@@ -463,7 +463,7 @@ diff --git a/new.go b/new.go
 
 func TestDiffTools(t *testing.T) {
 	tools := DiffTools(prDiff)
-	if out := mustRun(t, tools, "list_pr_files", `{}`); out != "lib/greet.go (+1 -1)\nnew.go (+2 -0)\n" {
+	if out := mustRun(t, tools, "list_pr_files", `{}`); out != "lib/greet.go (+1 -1)\nnew.go (+2 -0, new file)\n" {
 		t.Errorf("list_pr_files = %q", out)
 	}
 	out := mustRun(t, tools, "read_pr_diff", `{"path": "lib/greet.go"}`)
@@ -478,6 +478,15 @@ func TestDiffTools(t *testing.T) {
 	}
 	if _, err := runTool(t, tools, "read_pr_diff", `{"path": "other.go"}`); err == nil || !strings.Contains(err.Error(), "not one of the PR's files") {
 		t.Errorf("an unknown file = %v", err)
+	}
+
+	// A file the diff has no text for is listed, and reading it says why.
+	tools = DiffTools(awkwardDiff)
+	if out := mustRun(t, tools, "list_pr_files", `{}`); !strings.Contains(out, "run.sh (no text in the diff: mode changed from 100644 to 100755)\n") {
+		t.Errorf("list_pr_files = %q", out)
+	}
+	if out := mustRun(t, tools, "read_pr_diff", `{"path": "tool.bin"}`); out != "tool.bin: no text in the diff: new file, binary, executable\n" {
+		t.Errorf("read_pr_diff of a binary = %q", out)
 	}
 }
 

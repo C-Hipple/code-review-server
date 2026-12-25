@@ -231,11 +231,11 @@ WorkflowType = "SyncReviewRequestsWorkflow"
 Name = "Dependency bumps"
 SectionTitle = "Deps"
 AutoApprove = true
-AutoApprovePlugins = ["security_check", "license_check"]
+AutoApprovePlugins = ["Security Check", "License Check"] # the Name of each [[Plugins]] entry
 AutoApprovePrompt = "Patch and minor bumps of well-known packages are fine; a new dependency is not."
 ```
 
-The verdict is decided once every plugin in `AutoApprovePlugins` — the checks — has run at the PR's head (they run on every PR in the section, as `AlwaysRunPlugins` do), and once [review-ease](ai_features.md#review-ease) has rated it when that feature is on, which the decision leans on: a PR that is hard to review is rarely a candidate. A decisions model reads the checks' outputs, the rating, `AutoApprovePrompt` and the diff; a yes for a PR one of whose checks didn't run is lowered to maybe. It runs on the `[AI]` table's default provider unless an `[[AIFeatures]]` entry for `auto-approve` picks another — no entry is needed to switch it on. A push or a rerun check decides again.
+The verdict is decided once every plugin in `AutoApprovePlugins` — the checks — has run at the PR's head (they run on every PR in the section, as `AlwaysRunPlugins` do), and once [review-ease](ai_features.md#review-ease) has rated it when that feature is on, which the decision leans on: a PR that is hard to review is rarely a candidate. A decisions model reads the checks' outputs, the rating, `AutoApprovePrompt` and the diff. The checks then bound what it said: a plugin that rates the PR `block` in its [response](plugins.md#auto_approve-object-optional) makes the verdict no, and one that rates it `concerns`, or that didn't run, leaves it maybe at most. It runs on the `[AI]` table's default provider unless an `[[AIFeatures]]` entry for `auto-approve` picks another — no entry is needed to switch it on. A push or a rerun check decides again.
 
 When several workflows writing into one section turn it on, their plugins and prompts are pooled.
 

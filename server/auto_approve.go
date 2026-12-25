@@ -101,6 +101,9 @@ func readAutoApproveState(owner, repo string, number int) (st autoApproveState, 
 				for _, a := range parsed.Annotations {
 					check.Annotations = append(check.Annotations, ai.Annotation(a))
 				}
+				if rating := pluginRating(row.Status, parsed); rating != nil {
+					check.Rating, check.Notes = rating.Rating, rating.Notes
+				}
 				// The section replaces an automatic result with a run of its own
 				// (RunSectionPlugins); the decision waits for that one.
 				if row.CallType == string(PluginCallAutomatic) {
@@ -281,8 +284,9 @@ type AutoApproveBadge struct {
 	// Stale is set when the verdict is for an older head commit; a new one
 	// follows once the checks have run at the new head.
 	Stale bool `json:"stale"`
-	// Confidence is the decision's probability for Verdict, absent when a
-	// model's line gave it.
+	// Confidence is the decision's probability for Verdict: absent when a
+	// model's line gave it, and when a check's rating did, holding the
+	// decision's own verdict back (ai.AutoApproveReport.LoweredFrom).
 	Confidence *float64 `json:"confidence,omitempty"`
 	// ReviewEase is the rating the decision weighed.
 	ReviewEase string `json:"review_ease,omitempty"`
@@ -310,7 +314,9 @@ func autoApproveBadge(owner, repo string, number int, sections []string) *AutoAp
 		badge.Status = stored.Status
 		if report, ok := ai.StoredAutoApprove(stored.Result); ok && stored.Status == ai.StatusSuccess {
 			badge.Verdict, badge.Label = report.Verdict, report.Label
-			badge.Confidence = report.Confidence
+			if report.Lowered == "" {
+				badge.Confidence = report.Confidence
+			}
 			badge.ReviewEase = report.ReviewEase
 			head, _, _ := cfg.DB.GetPullRequestSHAs(number, repo)
 			badge.Stale = head != "" && stored.SHA != head

@@ -1,7 +1,9 @@
 // Package pluginkit holds the pieces a plugin binary in this repo needs to
 // speak the plugin response contract described in docs/plugins.md: a body the
-// client renders, plus line-level annotations anchored to the head side of the
-// PR's diff. A plugin that starts a long external job can answer first with an
+// client renders, line-level annotations anchored to the head side of the PR's
+// diff, and, from a plugin that judges the PR, how ready it is to be approved
+// without a full review (Response.WithAutoApprove). A plugin that starts a
+// long external job can answer first with an
 // intermediate response (IntermediateResponse). The server then polls the
 // plugin with CallTypePoll until it answers with a final one.
 //
@@ -15,6 +17,7 @@ package pluginkit
 import (
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +38,39 @@ const (
 	ResultStateIntermediate = "intermediate"
 )
 
+// The ratings an AutoApprove section can give, most favorable first. The
+// server's auto-approve verdict follows them in one direction only: a rating
+// can hold the verdict back, and never raises it.
+const (
+	// RatingPass means nothing the plugin checks stands in the way of
+	// approving the PR without a full review. The verdict is then up to the
+	// other checks and the decision.
+	RatingPass = "pass"
+	// RatingConcerns means a person should look before the PR is approved.
+	// The verdict is then at most maybe.
+	RatingConcerns = "concerns"
+	// RatingBlock means the PR shouldn't be approved as it stands. The
+	// verdict is then no.
+	RatingBlock = "block"
+)
+
+// Ratings are the ratings, most favorable first.
+var Ratings = []string{RatingPass, RatingConcerns, RatingBlock}
+
+// WorseRating is the less favorable of two ratings: what two judgements of the
+// same PR come to together. Anything that isn't a rating counts as
+// RatingConcerns, as it does on the server, so a mistake never reads as a pass.
+func WorseRating(a, b string) string {
+	return Ratings[max(ratingRank(a), ratingRank(b))]
+}
+
+func ratingRank(rating string) int {
+	if i := slices.Index(Ratings, rating); i >= 0 {
+		return i
+	}
+	return slices.Index(Ratings, RatingConcerns)
+}
+
 // Body is the renderable portion of a plugin response.
 type Body struct {
 	BodyType    string `json:"body_type"`
@@ -49,6 +85,19 @@ type Annotation struct {
 	Content  string `json:"content"`
 }
 
+// AutoApprove is a response's auto_approve section: how ready the PR is to be
+// approved without a full review, going by what the plugin checks and nothing
+// else. The auto-approve feature reads it from every check a section names,
+// and clients show it beside the plugin's output.
+type AutoApprove struct {
+	// Rating is RatingPass, RatingConcerns or RatingBlock. The server reads
+	// anything else as RatingConcerns.
+	Rating string `json:"rating"`
+	// Notes say why, for the person deciding: what to look at, or what was
+	// checked and found in order. A sentence or two of markdown.
+	Notes string `json:"notes"`
+}
+
 // Response is the document a plugin writes to stdout.
 type Response struct {
 	// ResultState is ResultStateIntermediate on an intermediate response, and
@@ -61,6 +110,10 @@ type Response struct {
 	PollToken   string       `json:"poll_token,omitempty"`
 	Body        Body         `json:"body"`
 	Annotations []Annotation `json:"annotations"`
+	// AutoApprove is how ready the plugin says the PR is to be approved
+	// without a full review; nil, and left out of the JSON, for a plugin that
+	// doesn't judge that. It is ignored on an intermediate response.
+	AutoApprove *AutoApprove `json:"auto_approve,omitempty"`
 }
 
 // Intermediate reports whether the response says the plugin's work is still
@@ -95,6 +148,17 @@ func MarkdownResponse(body string, annotations []Annotation) Response {
 		Body:        Body{BodyType: BodyTypeMarkdown, BodyContent: body},
 		Annotations: SanitizeAnnotations(annotations),
 	}
+}
+
+// WithAutoApprove returns the response with an auto_approve section: rating is
+// RatingPass, RatingConcerns or RatingBlock, and notes say why in a sentence
+// or two.
+//
+//	pluginkit.MarkdownResponse(report, annotations).
+//		WithAutoApprove(pluginkit.RatingConcerns, "Adds a dependency nobody has vetted.")
+func (r Response) WithAutoApprove(rating, notes string) Response {
+	r.AutoApprove = &AutoApprove{Rating: rating, Notes: strings.TrimSpace(notes)}
+	return r
 }
 
 // SanitizeAnnotations drops annotations that can't be anchored (no filename,

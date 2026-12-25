@@ -259,7 +259,7 @@ Decisions and the agent harness go together: the agent investigates and writes u
 
 ## Plugin Response Contract
 
-A plugin's stdout can be plain text, but a plugin may instead emit a JSON document matching the response contract. This lets it declare how its body should be rendered and attach line-level annotations to the PR diff:
+A plugin's stdout can be plain text, but a plugin may instead emit a JSON document matching the response contract. This lets it declare how its body should be rendered, attach line-level annotations to the PR diff, and rate how ready the PR is to be approved without a full review:
 
 ```json
 {
@@ -269,7 +269,8 @@ A plugin's stdout can be plain text, but a plugin may instead emit a JSON docume
   },
   "annotations": [
     {"filename": "test.py", "line": 75, "severity": "warning", "content": "this line looks wrong"}
-  ]
+  ],
+  "auto_approve": {"rating": "concerns", "notes": "Have a look at line 75 of test.py first."}
 }
 ```
 
@@ -293,6 +294,27 @@ Each annotation anchors a remark to a line of a file in the PR:
 
 Annotations without a `filename` or a positive `line` are dropped, since they can't be anchored to the diff.
 
+### `auto_approve` Object (optional)
+
+A plugin that judges the PR can say how ready it is to be approved without a full review, going by what the plugin checks and nothing else:
+
+| Field    | Type   | Description                                                                 |
+|----------|--------|-----------------------------------------------------------------------------|
+| `rating` | string | `pass`, `concerns` or `block` (case-insensitive)                            |
+| `notes`  | string | Why, for the person deciding: a sentence or two of markdown                 |
+
+| Rating     | What the plugin is saying                                            | The most [auto-approve](ai_features.md#auto-approve) can then say |
+|------------|----------------------------------------------------------------------|------------------|
+| `pass`     | Nothing I check stands in the way                                    | yes              |
+| `concerns` | A person should look before this is approved, and the notes say at what | maybe          |
+| `block`    | This shouldn't be approved as it stands                              | no               |
+
+Clients show the rating and its notes with the plugin's output on any PR. In a section with `AutoApprove` on that names the plugin in `AutoApprovePlugins`, the rating also bounds the verdict, however sure the decision was; a rating never raises it.
+
+Leave the section out if the plugin doesn't judge that. A summary, say, has no opinion on whether to approve, and a plugin without a rating doesn't limit the verdict: the decision reads its output instead. A section that is there but whose `rating` is missing or not one of the three counts as `concerns`, and its notes say so, since a typo shouldn't be able to pass a PR. The rating of a run that failed, or of an [intermediate response](#intermediate-responses), is ignored.
+
+Rate only what the run established. A plugin that couldn't read part of the diff, or whose service was down, should say `concerns` and why, or exit with an error (a check that didn't run also holds the verdict at *maybe*): `pass` is a claim that it looked.
+
 ### `result_state` and `poll_token` (optional)
 
 A plugin whose work outlives its run (an external job, say) can answer with `"result_state": "intermediate"` and a `poll_token`. The server then polls it for the result. See [Long-Running Plugins](#long-running-plugins). A response without `result_state` is the plugin's result, as every response was before polling existed.
@@ -306,6 +328,8 @@ Output that doesn't match the contract — plain text, invalid JSON, JSON withou
 ```
 
 so existing plugins keep working unchanged. The exception is an [intermediate response](#intermediate-responses): its body is optional, and one it lacks shows as empty. The raw stdout is always stored and returned as-is in the `result` field of `GetPluginOutput`; parsing happens when results are served to clients.
+
+In Go, `pluginkit.MarkdownResponse(body, annotations).WithAutoApprove(pluginkit.RatingConcerns, notes)` builds the response, and `pluginkit.WorseRating` combines two judgements into one.
 
 Annotations from every successfully executed plugin for a PR are also aggregated into the `annotations` field of the `GetPR` response (each tagged with the plugin's name), so clients can render them into the diff.
 

@@ -189,8 +189,12 @@ func (c toolPR) listPluginsTool() pluginkit.Tool {
 				row, ok := rows[p.Name]
 				line := fmt.Sprintf("- %s: %s", p.Name, pluginStanding(row, ok, head))
 				if ok && row.Status != pluginStatusPending {
-					if n := len(ParsePluginOutput(row.Result).Annotations); n > 0 {
+					parsed := ParsePluginOutput(row.Result)
+					if n := len(parsed.Annotations); n > 0 {
 						line += fmt.Sprintf(" (%d annotations)", n)
+					}
+					if rating := pluginRating(row.Status, parsed); rating != nil {
+						line += ", rates the PR " + rating.Rating
 					}
 				}
 				b.WriteString(line + "\n")
@@ -209,7 +213,7 @@ var pluginParameters = &pluginkit.Schema{
 }
 
 // pluginReport is a plugin's stored result for the PR as the agent reads it:
-// where it stands, its body, then its annotations.
+// where it stands, how it rates the PR, its body, then its annotations.
 func (c toolPR) pluginReport(name string) (string, error) {
 	row, ok, err := config.C().DB.GetPluginResultRow(c.owner, c.repo, c.number, name)
 	if err != nil {
@@ -226,6 +230,13 @@ func (c toolPR) pluginReport(name string) (string, error) {
 	if row.Status == pluginStatusPending && !parsed.Intermediate() {
 		b.WriteString("\nIt is still running; its output lands here when it finishes.\n")
 		return b.String(), nil
+	}
+	if rating := pluginRating(row.Status, parsed); rating != nil {
+		fmt.Fprintf(&b, "\nReadiness to approve without a full review, by its own checks: %s", rating.Rating)
+		if rating.Notes != "" {
+			b.WriteString(" — " + rating.Notes)
+		}
+		b.WriteString("\n")
 	}
 	if body == "" {
 		body = "_No output._"

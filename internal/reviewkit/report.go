@@ -110,7 +110,7 @@ func (r Result) unseen() []string {
 		unseen = append(unseen, "The review didn't read all of the diff: "+describeUnread(r.unread)+".")
 	}
 	if r.reviewer.NeedsCheckout && !r.checkout {
-		unseen = append(unseen, "The server has no checkout of the repository, so the review saw none of the code around the change.")
+		unseen = append(unseen, "The review had no checkout of the repository to read, so it saw none of the code around the change.")
 	}
 	return unseen
 }

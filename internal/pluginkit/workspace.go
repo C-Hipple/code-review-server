@@ -59,6 +59,10 @@ const (
 )
 
 // NewWorkspace opens the checkout at root. atHead says it holds the PR's head.
+//
+// It fails on a git checkout that git can't read, because it isn't installed or
+// refuses one that belongs to somebody else. Only git knows which files are
+// ignored, and those can hold secrets.
 func NewWorkspace(root string, atHead bool) (*Workspace, error) {
 	if strings.TrimSpace(root) == "" {
 		return nil, errors.New("no checkout directory")
@@ -81,7 +85,28 @@ func NewWorkspace(root string, atHead bool) (*Workspace, error) {
 	w := &Workspace{Root: real, AtHead: atHead}
 	out, err := exec.Command("git", "-C", real, "rev-parse", "--is-inside-work-tree").Output()
 	w.git = err == nil && strings.TrimSpace(string(out)) == "true"
+	if err != nil && hasGitDir(real) {
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			err = errors.New(strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("git can't read the checkout %s: %w", root, err)
+	}
 	return w, nil
+}
+
+// hasGitDir reports whether dir is in what looks like a git checkout: it, or a
+// directory above it, holds a .git.
+func hasGitDir(dir string) bool {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // WorkspaceFor opens the checkout the server named in the PR's metadata
@@ -274,10 +299,11 @@ func (w *Workspace) fileList() ([]string, error) {
 			}
 			seen := map[string]bool{}
 			for _, name := range strings.Split(string(out), "\x00") {
-				if name != "" && !seen[name] {
-					seen[name] = true
-					w.files = append(w.files, name)
+				if name == "" || seen[name] || slices.ContainsFunc(strings.Split(name, "/"), isGitName) {
+					continue // read_file would refuse a .GIT directory's files too
 				}
+				seen[name] = true
+				w.files = append(w.files, name)
 			}
 			sort.Strings(w.files)
 			if len(w.files) > maxWorkspaceFiles {

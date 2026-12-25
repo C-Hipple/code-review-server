@@ -139,8 +139,8 @@ func TestReadFileAcceptsAnAbsolutePathInside(t *testing.T) {
 func TestWorkspaceRefusesOtherNamesForGit(t *testing.T) {
 	dir := t.TempDir()
 	// A worktree's .git is a file naming the real one.
-	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
-		t.Fatal(err)
+	if out, err := exec.Command("git", "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "git"), dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s", out)
 	}
 	if err := os.Link(filepath.Join(dir, ".git"), filepath.Join(dir, "gitlink")); err != nil {
 		t.Skipf("no hard links here: %v", err)
@@ -345,6 +345,37 @@ func TestWorkspaceWithoutGitWalksTheDirectory(t *testing.T) {
 	}
 	if !strings.Contains(ws.Describe(), "may not be at the PR's head") {
 		t.Errorf("Describe = %q", ws.Describe())
+	}
+}
+
+// A git checkout that git can't read isn't opened as a plain directory, which
+// would put the files it ignores within reach.
+func TestWorkspaceNeedsGitForAGitCheckout(t *testing.T) {
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s", out)
+	}
+	os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".env\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, ".env"), []byte("PASSWORD=hunter2\n"), 0o644)
+	os.MkdirAll(filepath.Join(repo, "sub"), 0o755)
+	if _, err := NewWorkspace(repo, false); err != nil {
+		t.Fatalf("with git: %v", err)
+	}
+
+	broken := t.TempDir() // a worktree whose clone is gone
+	os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: /nowhere\n"), 0o644)
+	if _, err := NewWorkspace(broken, true); err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Errorf("a checkout git refuses: %v, want git's reason", err)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	for _, dir := range []string{repo, filepath.Join(repo, "sub")} {
+		if ws, err := NewWorkspace(dir, false); err == nil {
+			t.Errorf("%s opened without git: %+v", dir, ws)
+		}
+	}
+	if _, err := NewWorkspace(t.TempDir(), false); err != nil {
+		t.Errorf("a plain directory needs no git: %v", err)
 	}
 }
 

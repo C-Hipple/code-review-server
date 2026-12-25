@@ -379,8 +379,8 @@ func TestAReviewThatNeedsTheCheckout(t *testing.T) {
 	r := reviewer()
 	r.NeedsCheckout = true
 	response := mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(submit()))
-	wantRating(t, response, "concerns", "No widget problems found. The server has no checkout of the repository")
-	wantBody(t, response, "### Not looked at (1)\n\n- The server has no checkout")
+	wantRating(t, response, "concerns", "No widget problems found. The review had no checkout of the repository to read")
+	wantBody(t, response, "### Not looked at (1)\n\n- The review had no checkout")
 
 	workspace, err := pluginkit.NewWorkspace(t.TempDir(), false)
 	if err != nil {

@@ -162,9 +162,15 @@ func Parse(diffString string) (*Diff, error) {
 
 	var diffPosCount int
 	var firstHunkInFile bool
+	// The lines the hunk being read still has to come on each side, going by
+	// its header. While it has any, a "-" or "+" line is one of them however
+	// it reads on: removing the SQL comment "-- a/b" gives "--- a/b", which
+	// looks like a file header, and adding "++ b/c" gives "+++ b/c".
+	var oldLeft, newLeft int
 	// Parse each line of diff.
 	for idx, l := range lines {
 		diffPosCount++
+		changed := inHunk && (strings.HasPrefix(l, "-") && oldLeft > 0 || strings.HasPrefix(l, "+") && newLeft > 0)
 		switch {
 		case strings.HasPrefix(l, "diff "):
 			inHunk = false
@@ -191,13 +197,13 @@ func Parse(diffString string) (*Diff, error) {
 
 			// File mode.
 			file.Mode = MODIFIED
-		case l == "+++ /dev/null":
+		case !changed && l == "+++ /dev/null":
 			file.Mode = DELETED
-		case l == "--- /dev/null":
+		case !changed && l == "--- /dev/null":
 			file.Mode = NEW
-		case strings.HasPrefix(l, oldFilePrefix):
+		case !changed && strings.HasPrefix(l, oldFilePrefix):
 			file.OrigName = strings.TrimPrefix(l, oldFilePrefix)
-		case strings.HasPrefix(l, newFilePrefix):
+		case !changed && strings.HasPrefix(l, newFilePrefix):
 			file.NewName = strings.TrimPrefix(l, newFilePrefix)
 		case strings.HasPrefix(l, "@@ "):
 			if firstHunkInFile {
@@ -220,7 +226,7 @@ func Parse(diffString string) (*Diff, error) {
 			if err != nil {
 				return nil, err
 			}
-			b := a
+			b := 1 // a range that names no length has one line
 			if len(m[2]) > 0 {
 				b, err = strconv.Atoi(m[2])
 				if err != nil {
@@ -231,7 +237,7 @@ func Parse(diffString string) (*Diff, error) {
 			if err != nil {
 				return nil, err
 			}
-			d := c
+			d := 1
 			if len(m[4]) > 0 {
 				d, err = strconv.Atoi(m[4])
 				if err != nil {
@@ -257,7 +263,8 @@ func Parse(diffString string) (*Diff, error) {
 			// (re)set line counts
 			ADDEDCount = hunk.NewRange.Start
 			REMOVEDCount = hunk.OrigRange.Start
-		case inHunk && isSourceLine(l):
+			oldLeft, newLeft = hunk.OrigRange.Length, hunk.NewRange.Length
+		case changed, inHunk && isSourceLine(l):
 			m, err := lineMode(l)
 			if err != nil {
 				return nil, err
@@ -277,12 +284,14 @@ func Parse(diffString string) (*Diff, error) {
 				hunk.NewRange.Lines = append(hunk.NewRange.Lines, &newLine)
 				hunk.WholeRange.Lines = append(hunk.WholeRange.Lines, &newLine)
 				ADDEDCount++
+				newLeft--
 
 			case REMOVED:
 				origLine.Number = REMOVEDCount
 				hunk.OrigRange.Lines = append(hunk.OrigRange.Lines, &origLine)
 				hunk.WholeRange.Lines = append(hunk.WholeRange.Lines, &origLine)
 				REMOVEDCount++
+				oldLeft--
 
 			case UNCHANGED:
 				newLine.Number = ADDEDCount
@@ -292,6 +301,8 @@ func Parse(diffString string) (*Diff, error) {
 				hunk.OrigRange.Lines = append(hunk.OrigRange.Lines, &origLine)
 				ADDEDCount++
 				REMOVEDCount++
+				oldLeft--
+				newLeft--
 			}
 		}
 	}
@@ -299,6 +310,9 @@ func Parse(diffString string) (*Diff, error) {
 	return &diff, nil
 }
 
+// isSourceLine reports whether a line past the ones its hunk's header counts
+// still reads as part of the hunk: a diff whose counts are off keeps its lines,
+// short of what looks like the next file's header.
 func isSourceLine(line string) bool {
 	if line == `\ No newline at end of file` {
 		return false

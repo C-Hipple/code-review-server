@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -56,38 +57,6 @@ func StandardTools(opts ToolOptions) []Tool {
 	return tools
 }
 
-// diffFile is one file of a NumberedDiff rendering.
-type diffFile struct {
-	name           string
-	added, removed int
-	rendered       string
-}
-
-// splitDiff cuts a PR's diff into its files, each rendered as NumberedDiff
-// renders it.
-func splitDiff(diff string) []diffFile {
-	rendered, _ := NumberedDiff(diff)
-	var files []diffFile
-	for _, block := range strings.Split(rendered, "\n=== FILE: ") {
-		block = strings.TrimPrefix(block, "=== FILE: ")
-		header, body, ok := strings.Cut(block, " ===")
-		if !ok {
-			continue
-		}
-		f := diffFile{name: header, rendered: "=== FILE: " + header + " ===" + body}
-		for _, line := range strings.Split(body, "\n") {
-			switch {
-			case strings.HasPrefix(line, "+ "):
-				f.added++
-			case strings.HasPrefix(line, "- "):
-				f.removed++
-			}
-		}
-		files = append(files, f)
-	}
-	return files
-}
-
 // maxDiffLines is how many lines of the rendered diff read_pr_diff returns a
 // call.
 const maxDiffLines = 600
@@ -95,11 +64,11 @@ const maxDiffLines = 600
 // DiffTools are the tools that read the PR's own diff: list_pr_files, and
 // read_pr_diff, which numbers each line as an annotation anchors to it.
 func DiffTools(diff string) []Tool {
-	files := splitDiff(diff)
+	files := ParseDiff(diff)
 	list := Tool{
 		ChatTool: ChatTool{
 			Name:        "list_pr_files",
-			Description: "List the files the PR changes, with the lines each adds and removes.",
+			Description: "List the files the PR changes, with the lines each adds and removes, and what else changed about it.",
 		},
 		Run: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			if len(files) == 0 {
@@ -107,7 +76,7 @@ func DiffTools(diff string) []Tool {
 			}
 			var b strings.Builder
 			for _, f := range files {
-				fmt.Fprintf(&b, "%s (+%d -%d)\n", f.name, f.added, f.removed)
+				b.WriteString(f.Name + " (" + f.Describe() + ")\n")
 			}
 			return b.String(), nil
 		},
@@ -136,23 +105,16 @@ func DiffTools(diff string) []Tool {
 			}
 			var text string
 			if p := strings.TrimPrefix(strings.TrimSpace(in.Path), "./"); p != "" {
-				for _, f := range files {
-					if f.name == p {
-						text = f.rendered
-					}
-				}
-				if text == "" {
+				i := slices.IndexFunc(files, func(f DiffFile) bool { return f.Name == p })
+				if i < 0 {
 					return "", fmt.Errorf("%s is not one of the PR's files (see list_pr_files)", p)
 				}
-			} else {
-				var parts []string
-				for _, f := range files {
-					parts = append(parts, f.rendered)
+				if !files[i].HasText() {
+					return p + ": " + files[i].Describe() + "\n", nil
 				}
-				text = strings.Join(parts, "\n\n")
-				if text == "" {
-					text = diff
-				}
+				text = files[i].Rendered
+			} else if text, _ = NumberedDiff(diff); text == "" {
+				text = diff
 			}
 			lines := strings.Split(text, "\n")
 			start := max(in.Start, 1)

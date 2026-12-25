@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const sampleDiff = `diff --git a/api/invoices.go b/api/invoices.go
@@ -308,6 +309,19 @@ func TestAFailedFirstPhaseFailsTheReview(t *testing.T) {
 	if _, err := reviewer().Run(context.Background(), scripted.New(), Input{Diff: sampleDiff}); !errors.Is(err, scripted.ErrDown) {
 		t.Errorf("err = %v", err)
 	}
+}
+
+// TestAPassingFailureDoesNotEndTheReview: a review is a dozen requests or more,
+// and one that meets an overloaded server starts none of them over.
+func TestAPassingFailureDoesNotEndTheReview(t *testing.T) {
+	defer func(waits []time.Duration) { retryWaits = waits }(retryWaits)
+	retryWaits = []time.Duration{time.Millisecond}
+
+	overloaded := &pluginkit.APIError{StatusCode: 503, Message: "The model is overloaded."}
+	find := scripted.Says(submit(finding("api/invoices.go", 12, "warning", "It leaks.")))
+	validate := scripted.Says(verdicts(confirm(1, "warning", "")))
+	find.Fails, validate.Fails = []error{overloaded}, []error{overloaded}
+	wantRating(t, mustRun(t, reviewer(), Input{Diff: sampleDiff}, find, validate), "concerns", "It leaks.")
 }
 
 func TestPrompts(t *testing.T) {

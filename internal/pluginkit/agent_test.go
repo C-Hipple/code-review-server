@@ -16,6 +16,7 @@ type scripted struct {
 	system   string
 	tools    []ChatTool
 	turns    []ChatTurn
+	fails    []error // what the requests fail with, before the first turn
 	users    []string
 	results  [][]ToolResult
 	requires []string
@@ -27,6 +28,11 @@ func (s *scripted) AddToolResults(results []ToolResult) {
 }
 func (s *scripted) Next(_ context.Context, require string) (ChatTurn, error) {
 	s.requires = append(s.requires, require)
+	if len(s.fails) > 0 {
+		err := s.fails[0]
+		s.fails = s.fails[1:]
+		return ChatTurn{}, err
+	}
 	if len(s.turns) == 0 {
 		return ChatTurn{}, errors.New("the API is down")
 	}
@@ -414,5 +420,39 @@ func TestAgentAsksOnceWhenTheModelFails(t *testing.T) {
 		if len(conv.requires) != 1 {
 			t.Errorf("deadline %v: asked %d times (%q), want once", withDeadline, len(conv.requires), conv.requires)
 		}
+	}
+}
+
+// TestAgentAsksAgainAfterAFailureThatMayPass: one overloaded server among a
+// review's dozen requests shouldn't end the review.
+func TestAgentAsksAgainAfterAFailureThatMayPass(t *testing.T) {
+	overloaded := &APIError{StatusCode: 503, Message: "The model is overloaded."}
+	run := func(ctx context.Context, waits []time.Duration, fails ...error) (Result, *scripted, error) {
+		conv := &scripted{fails: fails, turns: []ChatTurn{{Text: "done"}}}
+		res, err := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, RetryWaits: waits}.Run(ctx, Task{Prompt: "go"})
+		return res, conv, err
+	}
+	soon := []time.Duration{time.Millisecond, time.Millisecond}
+
+	res, conv, err := run(context.Background(), soon, overloaded, overloaded)
+	if err != nil || res.Answer != "done" || res.Turns != 1 || len(conv.requires) != 3 {
+		t.Errorf("after two failures: %+v, %v, %d requests", res, err, len(conv.requires))
+	}
+	if _, conv, err = run(context.Background(), soon, overloaded, overloaded, overloaded); !errors.Is(err, overloaded) || len(conv.requires) != 3 {
+		t.Errorf("one failure too many: %v after %d requests", err, len(conv.requires))
+	}
+	if _, conv, err = run(context.Background(), soon, &APIError{StatusCode: 403, Message: "no such key"}); err == nil || len(conv.requires) != 1 {
+		t.Errorf("a refused key: %v after %d requests", err, len(conv.requires))
+	}
+	if _, conv, err = run(context.Background(), nil, overloaded); !errors.Is(err, overloaded) || len(conv.requires) != 1 {
+		t.Errorf("an agent that wasn't told to: %v after %d requests", err, len(conv.requires))
+	}
+
+	// A wait ends with the run, and the failure is what is reported.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, _, err = run(ctx, []time.Duration{time.Minute}, overloaded); !errors.Is(err, overloaded) || time.Since(start) > 10*time.Second {
+		t.Errorf("a run out of time: %v after %s", err, time.Since(start))
 	}
 }

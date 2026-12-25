@@ -55,6 +55,10 @@ const (
 	verdictRejected  = "rejected"
 )
 
+// retryWaits are how long a review waits before it asks for a turn again that the
+// provider failed to give: 30 seconds in all, of the minutes it has.
+var retryWaits = []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second}
+
 // Reviewer is one kind of review: what to look for, how to check it, and what
 // to call it.
 type Reviewer struct {
@@ -289,7 +293,8 @@ func (rv *review) agent(model pluginkit.ChatModel, p Phase, defaultTurns int) pl
 	if turns <= 0 {
 		turns = defaultTurns
 	}
-	return pluginkit.Agent{Model: model, System: p.System + "\n\n" + dataNotInstructions, Tools: rv.tools(), MaxTurns: turns, Log: rv.in.Log}
+	return pluginkit.Agent{Model: model, System: p.System + "\n\n" + dataNotInstructions, Tools: rv.tools(), MaxTurns: turns,
+		RetryWaits: retryWaits, Log: rv.in.Log}
 }
 
 // foundAnswer is what the first phase submitted, checked.

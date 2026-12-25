@@ -36,6 +36,8 @@ type Conversation struct {
 	// Turns are the model's, in order. Asking for one past the last is an
 	// error, as from an API that is down.
 	Turns []pluginkit.ChatTurn
+	// Fails are what the first requests fail with, before the first turn.
+	Fails []error
 
 	System   string
 	Tools    []pluginkit.ChatTool
@@ -61,6 +63,11 @@ func (c *Conversation) AddToolResults(results []pluginkit.ToolResult) {
 func (c *Conversation) Next(ctx context.Context, require string) (pluginkit.ChatTurn, error) {
 	c.Requires = append(c.Requires, require)
 	if err := ctx.Err(); err != nil {
+		return pluginkit.ChatTurn{}, err
+	}
+	if len(c.Fails) > 0 {
+		err := c.Fails[0]
+		c.Fails = c.Fails[1:]
 		return pluginkit.ChatTurn{}, err
 	}
 	if c.next == len(c.Turns) {

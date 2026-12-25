@@ -137,7 +137,7 @@ See [Style Guidelines Plugin](#style-guidelines-plugin).
 - **Agent Example**: The worked example of the [agent harness](#agent-harness): an impact check, run on [the model you choose](#choosing-a-model) (it must support tool calling). It reads the PR's diff, follows what the PR changes into the rest of the checkout with the standard tools — the callers of a changed function, the tests around it, a file's history — and reports where the PR is likely to break something, each finding annotated on the line that causes it. Then it asks the [decisions API](#decisions) how likely the PR is to break something, and puts the probability in the report. Needs `IncludeDiff` and, for the checkout, `IncludeHeaders`; a requested run (`explicit` or `rerun`) gets twice the turns. Source in `cmd/agent_example`.
 - **Claude Review**: Runs `claude -p "review PR #<number> on repo <owner>/<repo>" --model sonnet` via the Claude CLI. Written in Zig. Build with `zig build` inside `cmd/claude_review/` and place the resulting binary on your `$PATH`.
 
-Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`), plus `--poll-token` if they answer with [intermediate responses](#long-running-plugins).
+Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`), plus `--poll-token` if they answer with [intermediate responses](#long-running-plugins). A plugin that should work on very large PRs also takes the [file forms](#large-pull-requests) of the content flags.
 
 ## Call Types
 
@@ -154,24 +154,39 @@ Every invocation carries a `--call-type` flag naming why the plugin is being run
 
 Both `explicit` and `rerun` mean the run was asked for — by a person, or by a section configured to always run the plugin — which is the signal worth acting on: skip a cached result, spend a larger model budget, or re-fetch external state that an `automatic` run would have reused. The distinction between the two says whether the configuration makes the run a requested one (`explicit`: a deferred plugin, or a section that always runs it) or the plugin was rerun on top of work it does routinely (`rerun`).
 
-Go plugins in this repository can use `internal/pluginkit` rather than parsing the value by hand:
+Go plugins in this repository can use `internal/pluginkit` rather than parsing the value by hand. `RegisterInputFlags` declares it with every other flag the server passes:
 
 ```go
-callType := pluginkit.RegisterCallTypeFlag() // declares --call-type
+inputs := pluginkit.RegisterInputFlags() // --owner, --repo, --number, --call-type, --diff, ...
 flag.Parse()
 
-if callType().Requested() {
+in, err := inputs()
+if in.CallType.Requested() {
     // A person asked for this run — redo the expensive work.
 }
 ```
 
-`ParseCallType` maps an unrecognised or empty value to `automatic`, so a plugin built against a different server version keeps working. It maps `poll` to `CallTypePoll`, which is never `Requested()`: a poll continues a run rather than being a new request (see [Long-Running Plugins](#long-running-plugins)). Plugins that don't act on the value can still call `pluginkit.RegisterCallTypeFlag()` and discard the result, purely so `flag.Parse` accepts the flag — that's what the bundled `summarize_diff`, `security_check`, `style_guidelines` and `claude_review` plugins do.
+`ParseCallType` maps an unrecognised or empty value to `automatic`, so a plugin built against a different server version keeps working. It maps `poll` to `CallTypePoll`, which is never `Requested()`: a poll continues a run rather than being a new request (see [Long-Running Plugins](#long-running-plugins)). A plugin that parses the rest of its flags itself can call `pluginkit.RegisterCallTypeFlag()` for this one alone, and discard the result if it doesn't act on the value.
 
 ## Writing a Plugin
 
 You can write a plugin in any language you like. The only requirement is that the binary must be discoverable on your `$PATH`.
 
 The `example_plugin` included in this repository demonstrates the interface and potential options.
+
+### Large Pull Requests
+
+The server passes a plugin's inputs as command-line arguments, and systems limit those: Linux refuses any single argument of 128 KiB or more, and macOS a command line of more than 1 MiB in all. A large PR's diff outgrows that. When the system refuses the command line, the server runs the plugin with whatever is over 32 KB in files instead:
+
+| Instead of        | The plugin gets                                          |
+|-------------------|----------------------------------------------------------|
+| `--diff <diff>`   | `--diff-file <path>`: a file holding what the flag would |
+| `--headers <json>`  | `--headers-file <path>`                                |
+| `--comments <json>` | `--comments-file <path>`                               |
+
+The files are private to the server's user and are deleted when the plugin exits. This only ever happens on a run that couldn't have started otherwise, so a plugin that doesn't take these flags loses nothing: it fails on those PRs as it did before, with an error naming the flag. In Go, `pluginkit.RegisterInputFlags()` declares both forms and reads whichever came.
+
+### Output
 
 When your plugin runs, its standard output (stdout) is captured and stored in the database. Clients can then retrieve and display this output when you are reviewing a PR. For example, in the web client, plugin outputs appear in a dedicated "Plugins" section for each PR.
 

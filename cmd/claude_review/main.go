@@ -236,41 +236,39 @@ func postReview(owner, repo, number, body string) error {
 }
 
 func main() {
-	owner := flag.String("owner", "", "GitHub owner")
-	repo := flag.String("repo", "", "GitHub repo")
-	number := flag.String("number", "", "PR number")
-	diff := flag.String("diff", "", "Unified diff")
-	headers := flag.String("headers", "", "PR metadata JSON")
-	comments := flag.String("comments", "", "Review comments JSON")
+	inputFlags := pluginkit.RegisterInputFlags()
 	postReviewFlag := flag.Bool("post-review", false, "Post review via gh pr review")
-	// The review doesn't vary by call type, but the flag still has to be
-	// accepted since the server always passes it.
-	pluginkit.RegisterCallTypeFlag()
 	flag.Parse()
 
 	stderr := os.Stderr
 
-	if *owner == "" || *repo == "" || *number == "" {
+	in, err := inputFlags()
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	owner, repo, number := in.Owner, in.Repo, strconv.Itoa(in.Number)
+	if owner == "" || repo == "" || in.Number == 0 {
 		fmt.Fprintln(stderr, "Error: --owner, --repo, and --number are required")
 		os.Exit(1)
 	}
-	if !isSafeIdent(*owner) || !isSafeIdent(*repo) || !isNumeric(*number) {
+	if !isSafeIdent(owner) || !isSafeIdent(repo) || !isNumeric(number) {
 		fmt.Fprintln(stderr, "Error: invalid characters in --owner, --repo, or --number")
 		os.Exit(2)
 	}
 
-	if isTrivialDiff(*diff) {
+	if isTrivialDiff(in.Diff) {
 		fmt.Print("## Summary\nDocs / lockfile / generated-file changes only.\n\n## Blockers\nNone\n\n## Suggestions\nNone\n\n## Nits\nNone\n\n## Findings JSON\n```json\n[]\n```\n")
 		return
 	}
 
-	cachePath, cacheErr := cacheFilePath(*owner, *repo, *number)
+	cachePath, cacheErr := cacheFilePath(owner, repo, number)
 	var prior []byte
 	if cacheErr == nil {
 		prior = loadPrior(cachePath)
 	}
 
-	prompt := buildPrompt(*owner, *repo, *number, *headers, *comments, *diff, prior)
+	prompt := buildPrompt(owner, repo, number, in.Headers, in.Comments, in.Diff, prior)
 
 	model := getEnv("CRS_CLAUDE_REVIEW_MODEL", defaultModel)
 
@@ -335,7 +333,7 @@ func main() {
 	}
 
 	if *postReviewFlag && captured.Len() > 0 {
-		if err := postReview(*owner, *repo, *number, captured.String()); err != nil {
+		if err := postReview(owner, repo, number, captured.String()); err != nil {
 			fmt.Fprintf(stderr, "claude_review: failed to post review: %v\n", err)
 		}
 	}

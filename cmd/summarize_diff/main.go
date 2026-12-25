@@ -103,29 +103,17 @@ func responseFor(reply string) pluginkit.Response {
 }
 
 func main() {
-	diff := flag.String("diff", "", "PR diff content")
-	owner := flag.String("owner", "", "PR owner")
-	repo := flag.String("repo", "", "PR repo")
-	number := flag.Int("number", 0, "PR number")
-	commentsJSON := flag.String("comments", "", "PR comments JSON")
-	headersJSON := flag.String("headers", "", "PR metadata JSON")
-	// The summary doesn't vary by call type, but the flag still has to be
-	// accepted since the server always passes it.
-	pluginkit.RegisterCallTypeFlag()
-
+	inputFlags := pluginkit.RegisterInputFlags()
 	flag.Parse()
 
-	// Suppress unused warnings for now if we don't use them all
-	_ = owner
-	_ = repo
-	_ = number
-	_ = commentsJSON
-
-	var metadata pluginkit.PRMetadata
-	if *headersJSON != "" {
-		if err := json.Unmarshal([]byte(*headersJSON), &metadata); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to parse headers: %v\n", err)
-		}
+	in, err := inputFlags()
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
+	}
+	metadata, err := in.Metadata()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 	}
 
 	model, err := pluginkit.ModelFromEnv()
@@ -134,12 +122,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	if *diff == "" {
+	if in.Diff == "" {
 		fmt.Println("Error: No diff provided")
 		os.Exit(1)
 	}
 
-	summary, err := model.Generate(buildPrompt(*diff, metadata), responseSchema())
+	summary, err := model.Generate(buildPrompt(in.Diff, metadata), responseSchema())
 	if err != nil {
 		fmt.Printf("Error calling %s: %v\n", model, err)
 		os.Exit(1)

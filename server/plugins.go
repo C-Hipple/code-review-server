@@ -7,9 +7,15 @@ import (
 	"crs/subprocess"
 	"crs/workflows"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -352,17 +358,73 @@ func pluginEnv(cfg config.Config, plugin config.Plugin) []string {
 	return append(plugin.Env(), config.PluginDecisionsProviderEnv+"="+decisionsProvider(cfg))
 }
 
-// runPluginProcess runs a plugin with args, bounded by pluginTimeout, logging
-// whatever it wrote to stderr.
+// inputFileFlags are the inputs that can outgrow a command line, with the flag
+// that names a file holding each instead (see pluginkit.RegisterInputFlags).
+var inputFileFlags = map[string]string{
+	"--diff":     "--diff-file",
+	"--headers":  "--headers-file",
+	"--comments": "--comments-file",
+}
+
+// maxInlineInput is the longest input left on the command line of a run whose
+// inputs were too much for one, so that a plugin is only passed the flags for
+// files it needs: a large PR's diff, usually, and not its metadata.
+const maxInlineInput = 32 << 10
+
+// runPluginProcess runs a plugin with args (pluginArgs), bounded by
+// pluginTimeout, logging whatever it wrote to stderr.
+//
+// Its inputs go on the command line, which every plugin reads, unless the
+// system refuses one that long: Linux allows no argument of 128 KiB or more,
+// macOS no command line past 1 MiB. Then the long ones are passed in files.
+// Refusing comes before anything runs, so the plugin runs once either way.
 func runPluginProcess(plugin config.Plugin, args []string) (subprocess.Output, error) {
-	out, err := subprocess.Run(context.Background(), subprocess.Command{
-		Name:    plugin.Command,
-		Args:    args,
-		Env:     pluginEnv(config.C(), plugin),
-		Timeout: pluginTimeout,
-	})
+	run := func(args []string) (subprocess.Output, error) {
+		return subprocess.Run(context.Background(), subprocess.Command{
+			Name:    plugin.Command,
+			Args:    args,
+			Env:     pluginEnv(config.C(), plugin),
+			Timeout: pluginTimeout,
+		})
+	}
+	out, err := run(args)
+	if errors.Is(err, syscall.E2BIG) {
+		out, err = runWithInputFiles(plugin, args, run)
+	}
 	if out.Stderr != "" {
 		slog.Warn("Plugin stderr", "plugin", plugin.Name, "stderr", out.Stderr)
+	}
+	return out, err
+}
+
+// runWithInputFiles runs a plugin with the inputs too long for a command line
+// in files, there until it exits. A failure says how it was run: a plugin that
+// doesn't know the flags fails on them.
+func runWithInputFiles(plugin config.Plugin, args []string, run func([]string) (subprocess.Output, error)) (subprocess.Output, error) {
+	dir, err := os.MkdirTemp("", "crs-plugin-")
+	if err != nil {
+		return subprocess.Output{}, fmt.Errorf("the PR's inputs are too long for a command line, and passing them in files failed: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	args = slices.Clone(args)
+	var passed []string
+	for i := 0; i+1 < len(args); i += 2 { // each flag, then its value
+		fileFlag, ok := inputFileFlags[args[i]]
+		if !ok || len(args[i+1]) <= maxInlineInput {
+			continue
+		}
+		path := filepath.Join(dir, strings.TrimPrefix(args[i], "--"))
+		if err := os.WriteFile(path, []byte(args[i+1]), 0o600); err != nil {
+			return subprocess.Output{}, fmt.Errorf("the PR's inputs are too long for a command line, and passing them in files failed: %w", err)
+		}
+		args[i], args[i+1] = fileFlag, path
+		passed = append(passed, fileFlag)
+	}
+	slog.Info("Passing a plugin's inputs in files: they are too long for a command line", "plugin", plugin.Name, "flags", passed)
+	out, err := run(args)
+	if err != nil {
+		err = fmt.Errorf("%w (the PR is too large for a command line, so the plugin was passed %s, which it has to support)", err, strings.Join(passed, ", "))
 	}
 	return out, err
 }

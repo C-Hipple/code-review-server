@@ -1,6 +1,7 @@
 package reviewkit
 
 import (
+	"cmp"
 	"crs/internal/pluginkit"
 	"fmt"
 	"slices"
@@ -15,16 +16,11 @@ const maxAnnotations = 10
 
 var severityRank = map[string]int{pluginkit.SeverityError: 0, pluginkit.SeverityWarning: 1, pluginkit.SeverityInfo: 2}
 
-// dismissed is a candidate the validator rejected, and why.
-type dismissed struct {
-	Finding
-	reason string
-}
-
-// sorted splits the candidates by what became of them: confirmed ones, with
-// the validator's severity and remark, worst first; those it rejected; and
-// those nobody checked, because the validation failed or skipped them.
-func (r Result) sorted() (confirmed []Finding, rejected []dismissed, unchecked []Finding) {
+// sorted splits the findings by what became of them: confirmed ones, with the
+// validator's severity and remark, worst first; those it rejected; and those
+// nobody checked, because the validation failed or skipped them, or they were
+// dropped before it.
+func (r Result) sorted() (confirmed []Finding, rejected, unchecked []aside) {
 	for i, f := range r.candidates {
 		var v verdict
 		if r.verdicts != nil {
@@ -40,11 +36,16 @@ func (r Result) sorted() (confirmed []Finding, rejected []dismissed, unchecked [
 			}
 			confirmed = append(confirmed, f)
 		case verdictRejected:
-			rejected = append(rejected, dismissed{Finding: f, reason: v.Reason})
+			rejected = append(rejected, aside{f, v.Reason})
 		default:
-			unchecked = append(unchecked, f)
+			reason := "the validation gave no verdict on it"
+			if r.validationErr != nil {
+				reason = "" // the same for them all, so the report says it once
+			}
+			unchecked = append(unchecked, aside{f, reason})
 		}
 	}
+	unchecked = append(unchecked, r.dropped...)
 	slices.SortStableFunc(confirmed, func(a, b Finding) int { return severityRank[a.Severity] - severityRank[b.Severity] })
 	return confirmed, rejected, unchecked
 }
@@ -57,7 +58,7 @@ func (r Result) sorted() (confirmed []Finding, rejected []dismissed, unchecked [
 // never saw. The notes say which of these it was.
 func (r Result) Rating() (rating, notes string) {
 	confirmed, _, unchecked := r.sorted()
-	unchecked = slices.DeleteFunc(unchecked, func(f Finding) bool { return f.Severity == pluginkit.SeverityInfo })
+	unchecked = slices.DeleteFunc(unchecked, func(f aside) bool { return f.Severity == pluginkit.SeverityInfo })
 
 	rating = pluginkit.RatingPass
 	var why []string
@@ -81,7 +82,7 @@ func (r Result) Rating() (rating, notes string) {
 	if n := len(unchecked); n > 0 {
 		rating = pluginkit.WorseRating(rating, pluginkit.RatingConcerns)
 		why = append(why, fmt.Sprintf("%s could not be validated, the first %s: %s",
-			count(n, "finding"), unchecked[0].where(), sentence(unchecked[0].Content, 200)))
+			count(n, "finding"), unchecked[0].where(), sentence(cmp.Or(unchecked[0].Content, unchecked[0].reason), 200)))
 	}
 	if len(r.flags) > 0 {
 		rating = pluginkit.WorseRating(rating, pluginkit.RatingConcerns)
@@ -210,11 +211,11 @@ func (r Result) Response(model string) pluginkit.Response {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "## %s\n\n", r.reviewer.Title)
-	if len(r.candidates) == 0 {
-		fmt.Fprintf(&b, "No %s found.\n", r.reviewer.Noun)
-		if r.notes != "" {
-			b.WriteString("\n" + r.notes + "\n")
-		}
+	if len(r.candidates)+len(r.dropped) == 0 {
+		fmt.Fprintf(&b, "No %s found.\n\n", r.reviewer.Noun)
+	}
+	if len(r.candidates) == 0 && r.notes != "" {
+		b.WriteString(r.notes + "\n")
 	}
 	if r.assessment != "" {
 		b.WriteString(r.assessment + "\n\n")
@@ -233,14 +234,17 @@ func (r Result) Response(model string) pluginkit.Response {
 	if len(unchecked) > 0 {
 		// Only listed: an unchecked finding in the diff is the noise the
 		// second phase exists to cut.
-		reason := "the validation gave no verdict on them"
+		failure := ""
 		if r.validationErr != nil {
-			reason = r.validationErr.Error()
+			failure = fmt.Sprintf(" (%v)", r.validationErr)
 		}
 		fmt.Fprintf(&b, "\n### Unconfirmed findings (%d)\n\n", len(unchecked))
-		fmt.Fprintf(&b, "The findings below could not be validated (%s), so none is annotated in the diff. Treat them as unconfirmed.\n\n", reason)
+		fmt.Fprintf(&b, "The findings below could not be validated%s, so none is annotated in the diff. Treat them as unconfirmed.\n\n", failure)
 		for _, f := range unchecked {
 			b.WriteString(f.entry())
+			if f.reason != "" {
+				fmt.Fprintf(&b, "  - not validated: %s\n", listItem(f.reason))
+			}
 		}
 	}
 	if len(r.flags) > 0 {

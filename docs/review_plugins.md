@@ -188,6 +188,8 @@ the directories the pull request touches.
 ## Reading a Report
 
 - **The findings** come first, worst first, each with what shows it in the code.
+- **Unconfirmed findings** are ones nobody could validate, each with the reason. They
+  may be real, so look at them yourself.
 - **For a person to look at** lists the changes above that it hands on.
 - **Not looked at** says what the review didn't see.
 - **Dismissed on validation** lists what the second agent threw out, and why. Look

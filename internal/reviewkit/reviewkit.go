@@ -192,8 +192,11 @@ type Result struct {
 	reviewer Reviewer
 
 	candidates []Finding
-	flags      []Flag
-	notes      string
+	// dropped are the findings that couldn't be made candidates, so nobody
+	// checked them.
+	dropped []aside
+	flags   []Flag
+	notes   string
 	// unread are the files whose diff the first phase didn't read whole.
 	unread []pluginkit.UnreadFile
 
@@ -236,7 +239,7 @@ func (r Reviewer) Run(ctx context.Context, model pluginkit.ChatModel, in Input) 
 	if err != nil {
 		return result, fmt.Errorf("reviewing the diff: %w", err)
 	}
-	result.candidates, result.flags, result.notes = found.findings, found.flags, found.notes
+	result.candidates, result.dropped, result.flags, result.notes = found.findings, found.dropped, found.flags, found.notes
 	result.unread = rv.view.Unread()
 	if len(result.candidates) == 0 {
 		return result, nil
@@ -300,8 +303,15 @@ func (rv *review) agent(model pluginkit.ChatModel, p Phase, defaultTurns int) pl
 // foundAnswer is what the first phase submitted, checked.
 type foundAnswer struct {
 	findings []Finding
+	dropped  []aside
 	flags    []Flag
 	notes    string
+}
+
+// aside is a finding that isn't shown as a problem, and why.
+type aside struct {
+	Finding
+	reason string
 }
 
 // find runs the first phase: an agent whose answer is a submit_findings call.
@@ -332,7 +342,12 @@ func (rv *review) validate(ctx context.Context, model pluginkit.ChatModel, candi
 
 // acceptFindings reads the first phase's answer. Findings that aren't where
 // they say go back to be fixed; on the last turn one that has to be on an added
-// line is dropped, and any other kept as one about its file.
+// line is dropped, and any other kept as one about its file. What is dropped is
+// still something the review reported: it is kept apart, for the report and the
+// rating to count as a problem nobody checked.
+//
+// Leaving a list out isn't saying that there is nothing to put in it: a model
+// may have given it another name.
 //
 // An answer from a model that hasn't read all of the diff goes back once, so
 // skipping a file is a decision and not an oversight.
@@ -344,31 +359,46 @@ func (rv *review) acceptFindings(out *foundAnswer) func(json.RawMessage, bool) e
 			NeedsHuman []Flag            `json:"needs_human"`
 			Notes      string            `json:"notes"`
 		}
-		if err := json.Unmarshal(args, &answer); err != nil {
+		err := json.Unmarshal(args, &answer)
+		if err == nil && answer.Findings == nil {
+			err = errors.New("findings is missing; when there are none, it is an empty list")
+		}
+		if err != nil {
 			return fmt.Errorf("the arguments are not the object %s takes: %v", submitFindingsTool, err)
 		}
+		if len(rv.Areas) > 0 && answer.NeedsHuman == nil {
+			if !last {
+				return errors.New("needs_human is missing; when there is nothing for a person to look at, it is an empty list")
+			}
+			answer.NeedsHuman = []Flag{{Why: "the review didn't say whether there is anything"}}
+		}
 		var kept []Finding
+		var dropped []aside
 		var problems []string
 		for i, raw := range answer.Findings {
 			f, err := rv.finding(raw)
-			if err == nil && f.Content == "" {
-				err = errors.New("it has no content")
+			usable := err == nil
+			if usable {
+				err = rv.checkLocation(f)
+				usable = err == nil || !rv.AddedLinesOnly
 			}
 			if err != nil {
 				problems = append(problems, fmt.Sprintf("finding %d: %v", i+1, err))
+			}
+			if !usable {
+				dropped = append(dropped, aside{f, err.Error()})
 				continue
 			}
-			if err := rv.checkLocation(f); err != nil {
-				problems = append(problems, fmt.Sprintf("finding %d: %v", i+1, err))
-				if rv.AddedLinesOnly {
-					continue
-				}
+			if err != nil {
 				f.Line = 0
 			}
 			kept = append(kept, f)
 		}
 		if len(kept) > maxCandidates {
 			problems = append(problems, fmt.Sprintf("%d findings is more than the %d allowed; keep the most important", len(kept), maxCandidates))
+			for _, f := range kept[maxCandidates:] {
+				dropped = append(dropped, aside{f, fmt.Sprintf("only the first %d are", maxCandidates)})
+			}
 			kept = kept[:maxCandidates]
 		}
 		if len(problems) > 0 && !last {
@@ -379,12 +409,13 @@ func (rv *review) acceptFindings(out *foundAnswer) func(json.RawMessage, bool) e
 			return fmt.Errorf("you haven't read all of the PR's diff: %s. Read the rest with read_pr_diff, then submit again. "+
 				"If you submit without reading them, the review says so and doesn't vouch for the PR", describeUnread(unread))
 		}
-		*out = foundAnswer{findings: kept, flags: rv.flags(answer.NeedsHuman), notes: strings.TrimSpace(answer.Notes)}
+		*out = foundAnswer{findings: kept, dropped: dropped, flags: rv.flags(answer.NeedsHuman), notes: strings.TrimSpace(answer.Notes)}
 		return nil
 	}
 }
 
 // finding reads one finding, whose topic and basis go by the reviewer's names.
+// With an error it is as much of it as could be read.
 func (rv *review) finding(raw json.RawMessage) (Finding, error) {
 	var f struct {
 		Filename string `json:"filename"`
@@ -393,8 +424,17 @@ func (rv *review) finding(raw json.RawMessage) (Finding, error) {
 		Content  string `json:"content"`
 	}
 	var fields map[string]any
-	if err := errors.Join(json.Unmarshal(raw, &f), json.Unmarshal(raw, &fields)); err != nil {
-		return Finding{}, fmt.Errorf("it isn't the object %s takes: %v", submitFindingsTool, err)
+	// Of an object with a field of the wrong type, the others are read.
+	err := errors.Join(json.Unmarshal(raw, &fields), json.Unmarshal(raw, &f))
+	f.Content = strings.TrimSpace(f.Content)
+	switch {
+	case fields == nil:
+		err = fmt.Errorf("it isn't an object, as %s takes", submitFindingsTool)
+		f.Content = oneLine(string(raw), 200)
+	case err != nil:
+		err = fmt.Errorf("it isn't the object %s takes: %v", submitFindingsTool, err)
+	case f.Content == "":
+		err = errors.New("it has no content")
 	}
 	text := func(field Field) string {
 		s, _ := fields[field.Name].(string)
@@ -411,8 +451,8 @@ func (rv *review) finding(raw json.RawMessage) (Finding, error) {
 		Severity: severity,
 		Topic:    text(rv.Topic),
 		Basis:    text(rv.Basis),
-		Content:  strings.TrimSpace(f.Content),
-	}, nil
+		Content:  f.Content,
+	}, err
 }
 
 // severityOf reads a severity, saying whether it is one.
@@ -432,7 +472,7 @@ func (rv *review) checkLocation(f Finding) error {
 	}
 	lines, ok := rv.headLines[f.Filename]
 	if !ok {
-		return fmt.Errorf("%q is not one of the files under Files", f.Filename)
+		return fmt.Errorf("%q is not one of the files this PR changes", f.Filename)
 	}
 	if f.Line == 0 && !rv.AddedLinesOnly {
 		return nil // the file as a whole
@@ -447,8 +487,9 @@ func (rv *review) checkLocation(f Finding) error {
 	return nil
 }
 
-// flags are the things to pass on to a person that say what they are. One in an
-// area the reviewer doesn't have is kept: the model thought it mattered.
+// flags are the things to pass on to a person. One in an area the reviewer
+// doesn't have is kept, and so is one that says little: the model thought it
+// mattered.
 func (rv *review) flags(given []Flag) []Flag {
 	if len(rv.Areas) == 0 {
 		return nil
@@ -456,7 +497,7 @@ func (rv *review) flags(given []Flag) []Flag {
 	var flags []Flag
 	for _, f := range given {
 		f = Flag{Area: strings.TrimSpace(f.Area), Where: strings.TrimSpace(f.Where), Why: strings.TrimSpace(f.Why)}
-		if (f.Area != "" || f.Why != "") && len(flags) < maxFlags {
+		if f != (Flag{}) && len(flags) < maxFlags {
 			flags = append(flags, f)
 		}
 	}

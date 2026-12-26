@@ -736,7 +736,7 @@ With `IncludeHeaders` and a local clone of the repository, it also gets the harn
 
 A guide of up to about 40 KB goes into the prompt whole; a larger one is given as an index of its files and their headings, and the model reads the sections that bear on the diff with the tools. Each phase ends when the model calls its submit tool; the loop checks the answer and hands any problem back as the tool's result, so the model can correct it and submit again.
 
-1. **Review** (`submit_findings`, up to 12 turns). The model finds the rules that apply to each changed file and submits up to 25 candidate findings, each naming the file and line, a severity, the guide file and the rule it breaks. Only lines the PR adds can be flagged: a finding on a file that isn't in the diff, a line the diff doesn't show, or an unchanged line is sent back to be fixed.
+1. **Review** (`submit_findings`, up to 12 turns). The model finds the rules that apply to each changed file and submits up to 25 candidate findings, each naming the file and line, a severity, the guide file and the rule it breaks. Only lines the PR adds can be flagged: a finding on a file that isn't in the diff, a line the diff doesn't show, or an unchanged line is sent back to be fixed. One that is still wrong on the last turn skips validation and stays unconfirmed.
 2. **Validation** (`submit_verdicts`, up to 10 turns). A fresh conversation, told to be skeptical, takes each candidate back to the guide and the diff and confirms it only if the rule exists as cited, applies to that file (a frontend rule on backend code, a Python rule on Go, or a test convention on production code is rejected), is actually broken by the line, and isn't a duplicate. It can adjust the severity and rewrite the remark. A candidate it gives no verdict stays unconfirmed. A review with no candidates skips this phase.
 
 On its last turn, or when the phase's deadline is under 45 seconds away, the model is made to call the submit tool. The whole run is bounded at 4½ minutes, inside the server's 5-minute plugin timeout, with the review phase getting at most 2½ of them.
@@ -748,6 +748,7 @@ The plugin emits the [response contract](#plugin-response-contract): a report, a
 The markdown body is the report, with:
 - The validator's overall assessment of the diff's compliance
 - The confirmed violations, worst first, each with its file and line, severity, remark and the guide rule it breaks
+- The unconfirmed ones, which nobody could validate, each with the reason
 - The findings dismissed on validation, each with the reason — so you can see what was filtered out, and spot a guide rule whose scope needs stating more clearly
 - A footer naming the guide it read, the model, and the turns and tool calls each phase took
 

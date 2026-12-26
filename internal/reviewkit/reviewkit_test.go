@@ -162,6 +162,8 @@ func TestRating(t *testing.T) {
 		"a severity made up":      {scripted.Says(submit(line("critical"))), scripted.Says(), "concerns", "could not be validated"},
 		"a change for a person": {scripted.Says(flagged), nil, "concerns",
 			"No widget problems found. For a person to look at: **authorization** (`api/invoices.go`): Drops the owner check."},
+		"a change for a person, unexplained": {scripted.Says(scripted.Call(submitFindingsTool, `{"notes": "", "findings": [], "needs_human": [{"where": "api/invoices.go"}]}`)),
+			nil, "concerns", "For a person to look at: **other** (`api/invoices.go`)."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			conversations := []*scripted.Conversation{tc.find}
@@ -205,12 +207,13 @@ func TestAFindingWithoutAVerdict(t *testing.T) {
 	r.Validate.MaxTurns = 1
 	response = mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(two), scripted.Says(partial))
 	wantRating(t, response, "concerns", "1 finding could not be validated, the first at `api/invoices.go:12`: Second.")
-	wantBody(t, response, "### Unconfirmed findings (1)", "the validation gave no verdict on them", "### Dismissed on validation (1)")
+	wantBody(t, response, "### Unconfirmed findings (1)", "- not validated: the validation gave no verdict on it\n", "### Dismissed on validation (1)")
 }
 
 // TestFindingsAreCheckedAgainstTheDiff: one that isn't where it says goes back
 // to the model. On the last turn a review of added lines drops it, and any
-// other keeps the problem without the line.
+// other keeps the problem without the line. A problem that was dropped is still
+// one the review reported, so the PR isn't rated pass over it.
 func TestFindingsAreCheckedAgainstTheDiff(t *testing.T) {
 	bad := submit(
 		finding("api/invoices.go", 11, "warning", "Unchanged line."),
@@ -218,11 +221,14 @@ func TestFindingsAreCheckedAgainstTheDiff(t *testing.T) {
 		finding("api/invoices.go", 99, "warning", "No such line."),
 		finding("api/invoices.go", 12, "warning", ""),
 		finding("", 0, "error", "Everything."),
+		`{"filename": "api/invoices.go", "line": "12", "severity": "error", "content": "The line is a string."}`,
+		`"Not an object."`,
 	)
 	run := func(r Reviewer) (*scripted.Conversation, Result) {
 		r.Find.MaxTurns = 2
 		find := scripted.Says(bad, bad)
-		result, err := r.Run(context.Background(), scripted.New(find), Input{Diff: sampleDiff})
+		validate := scripted.Says(verdicts(reject(1, "no"), reject(2, "no"), reject(3, "no"), reject(4, "no")))
+		result, err := r.Run(context.Background(), scripted.New(find, validate), Input{Diff: sampleDiff})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +237,8 @@ func TestFindingsAreCheckedAgainstTheDiff(t *testing.T) {
 
 	find, result := run(linesOnly())
 	for _, want := range []string{"finding 1: api/invoices.go:11 is not a line this PR adds", `finding 2: "api/other.go" is not one of the files`,
-		"finding 3: api/invoices.go has no line 99", "finding 4: it has no content", `finding 5: "" is not one of the files`} {
+		"finding 3: api/invoices.go has no line 99", "finding 4: it has no content", `finding 5: "" is not one of the files`,
+		"finding 6: it isn't the object submit_findings takes: ", "finding 7: it isn't an object"} {
 		if !strings.Contains(find.Results[0][0].Content, want) {
 			t.Errorf("the model was told %q, want %q", find.Results[0][0].Content, want)
 		}
@@ -239,11 +246,20 @@ func TestFindingsAreCheckedAgainstTheDiff(t *testing.T) {
 	if len(result.candidates) != 0 {
 		t.Errorf("kept %+v", result.candidates)
 	}
+	response := result.Response("Gemini")
+	wantRating(t, response, "concerns", "No widget problems found. 7 findings could not be validated, the first at `api/invoices.go:11`: Unchanged line.")
+	wantBody(t, response, "## Widget Review\n\nRead it all.\n\n### Unconfirmed findings (7)\n\n",
+		"- `api/invoices.go:11` **warning**: Unchanged line.\n  - _access: api/auth.go:7_\n  - not validated: api/invoices.go:11 is not a line this PR adds\n",
+		"- `api/invoices.go` **error**: The line is a string.\n  - not validated: it isn't the object submit_findings takes: ",
+		"- The PR as a whole **warning**: \"Not an object.\"\n  - not validated: it isn't an object")
 
 	find, result = run(reviewer())
 	if got := find.Results[0][0].Content; strings.Contains(got, "finding 1") || strings.Contains(got, "finding 5") || !strings.Contains(got, "finding 2") {
 		t.Errorf("the model was told %q", got)
 	}
+	response = result.Response("Gemini")
+	wantRating(t, response, "concerns", "No widget problems found. 3 findings could not be validated, the first at `api/invoices.go:12`: it has no content.")
+	wantBody(t, response, "### Unconfirmed findings (3)", "### Dismissed on validation (4)")
 	var where []string
 	for _, f := range result.candidates {
 		where = append(where, f.location())
@@ -251,6 +267,31 @@ func TestFindingsAreCheckedAgainstTheDiff(t *testing.T) {
 	if want := []string{"`api/invoices.go:11`", "`api/other.go`", "`api/invoices.go`", "The PR as a whole"}; !reflect.DeepEqual(where, want) {
 		t.Errorf("kept %v, want %v", where, want)
 	}
+}
+
+// TestAMissingListIsNotAnEmptyOne: a model that isn't held to the schema can
+// leave a list out, or give what it found under another name. That goes back to
+// it, and is never taken for having found nothing.
+func TestAMissingListIsNotAnEmptyOne(t *testing.T) {
+	misnamed := scripted.Call(submitFindingsTool, `{"notes": "", "problems": [`+finding("api/invoices.go", 12, "error", "It leaks.")+`], "needs_human": []}`)
+	unsaid := scripted.Call(submitFindingsTool, `{"notes": "", "findings": []}`)
+
+	find := scripted.Says(misnamed, unsaid, submit())
+	wantRating(t, mustRun(t, reviewer(), Input{Diff: sampleDiff}, find), "pass")
+	for i, want := range []string{"findings is missing", "needs_human is missing"} {
+		if got := find.Results[i][0].Content; !strings.Contains(got, want) {
+			t.Errorf("the model was told %q, want %q", got, want)
+		}
+	}
+
+	r := reviewer()
+	r.Find.MaxTurns = 1
+	if _, err := r.Run(context.Background(), scripted.New(scripted.Says(misnamed)), Input{Diff: sampleDiff}); err == nil || !strings.Contains(err.Error(), "findings is missing") {
+		t.Errorf("err = %v", err)
+	}
+	wantRating(t, mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(unsaid)), "concerns", "For a person to look at: **other**: the review didn't say whether there is anything.")
+	// A review with no such areas isn't asked for it.
+	wantRating(t, mustRun(t, linesOnly(), Input{Diff: sampleDiff}, scripted.Says(unsaid)), "pass")
 }
 
 // bigDiff is one whose second file is too large for the prompt.
@@ -440,10 +481,15 @@ func TestManyFindings(t *testing.T) {
 	for len(findings) <= maxCandidates {
 		findings = append(findings, findings[0])
 	}
-	result, err := r.Run(context.Background(), scripted.New(scripted.Says(submit(findings...))), Input{Diff: sampleDiff})
-	if err != nil || len(result.candidates) != maxCandidates {
-		t.Errorf("kept %d candidates (%v)", len(result.candidates), err)
+	for i := range checked {
+		checked[i] = reject(i+1, "no")
 	}
+	for i := len(checked); i < maxCandidates; i++ {
+		checked = append(checked, reject(i+1, "no"))
+	}
+	response = mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(submit(findings...)), scripted.Says(verdicts(checked...)))
+	wantBody(t, response, "### Unconfirmed findings (1)", "- not validated: only the first 25 are\n", "### Dismissed on validation (25)")
+	wantRating(t, response, "concerns", "No widget problems found. 1 finding could not be validated")
 }
 
 func TestNewInput(t *testing.T) {

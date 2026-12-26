@@ -84,11 +84,15 @@ type DiffHunk struct {
 
 // DiffFile is the sum of diffhunks and holds the changes of the file features
 type DiffFile struct {
+	// DiffHeader is the file's header as git writes it, from its "diff --git"
+	// line to its first hunk, with the paths as QuoteGitPath writes them.
 	DiffHeader string
 	Mode       FileMode
-	OrigName   string
-	NewName    string
-	Hunks      []*DiffHunk
+	// OrigName is the file's path before the diff, empty for a new file, and
+	// NewName the one after it, empty for a deleted file.
+	OrigName string
+	NewName  string
+	Hunks    []*DiffHunk
 }
 
 // Diff is the collection of DiffFiles
@@ -157,8 +161,6 @@ func Parse(diffString string) (*Diff, error) {
 	var ADDEDCount int
 	var REMOVEDCount int
 	var inHunk bool
-	oldFilePrefix := "--- a/"
-	newFilePrefix := "+++ b/"
 
 	var diffPosCount int
 	var firstHunkInFile bool
@@ -168,7 +170,7 @@ func Parse(diffString string) (*Diff, error) {
 	// looks like a file header, and adding "++ b/c" gives "+++ b/c".
 	var oldLeft, newLeft int
 	// Parse each line of diff.
-	for idx, l := range lines {
+	for _, l := range lines {
 		diffPosCount++
 		changed := inHunk && (strings.HasPrefix(l, "-") && oldLeft > 0 || strings.HasPrefix(l, "+") && newLeft > 0)
 		switch {
@@ -176,36 +178,13 @@ func Parse(diffString string) (*Diff, error) {
 			inHunk = false
 
 			// Start a new file.
-			file = &DiffFile{}
-			header := l
-			if len(lines) > idx+3 {
-				rein := regexp.MustCompile(`^index .+$`)
-				remp := regexp.MustCompile(`^(-|\+){3} .+$`)
-				index := lines[idx+1]
-				if rein.MatchString(index) {
-					header = header + "\n" + index
-				}
-				mp1 := lines[idx+2]
-				mp2 := lines[idx+3]
-				if remp.MatchString(mp1) && remp.MatchString(mp2) {
-					header = header + "\n" + mp1 + "\n" + mp2
-				}
-			}
-			file.DiffHeader = header
+			file = newDiffFile(l)
 			diff.Files = append(diff.Files, file)
 			firstHunkInFile = true
-
-			// File mode.
-			file.Mode = MODIFIED
-		case !changed && l == "+++ /dev/null":
-			file.Mode = DELETED
-		case !changed && l == "--- /dev/null":
-			file.Mode = NEW
-		case !changed && strings.HasPrefix(l, oldFilePrefix):
-			file.OrigName = strings.TrimPrefix(l, oldFilePrefix)
-		case !changed && strings.HasPrefix(l, newFilePrefix):
-			file.NewName = strings.TrimPrefix(l, newFilePrefix)
 		case strings.HasPrefix(l, "@@ "):
+			if file == nil {
+				return nil, errors.New("a hunk before any file's header: " + l)
+			}
 			if firstHunkInFile {
 				diffPosCount = 0
 				firstHunkInFile = false
@@ -264,6 +243,8 @@ func Parse(diffString string) (*Diff, error) {
 			ADDEDCount = hunk.NewRange.Start
 			REMOVEDCount = hunk.OrigRange.Start
 			oldLeft, newLeft = hunk.OrigRange.Length, hunk.NewRange.Length
+		case file != nil && len(file.Hunks) == 0:
+			file.addHeaderLine(l)
 		case changed, inHunk && isSourceLine(l):
 			m, err := lineMode(l)
 			if err != nil {

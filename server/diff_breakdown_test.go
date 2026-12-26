@@ -88,17 +88,3 @@ index 000..333
 		t.Errorf("diff_breakdown = %+v, want %+v\ndiff:\n%s", got, want, details.Diff)
 	}
 }
-
-func TestHeaderFileName(t *testing.T) {
-	for header, want := range map[string]string{
-		"a/x.go b/x.go":                   "x.go",
-		"a/x b/y.go b/x b/y.go":           "x b/y.go",
-		"a/old.go b/new.go":               "new.go",
-		`"a/caf\303\251" "b/caf\303\251"`: `caf\303\251`,
-		"garbage":                         "",
-	} {
-		if got := headerFileName(header); got != want {
-			t.Errorf("headerFileName(%q) = %q, want %q", header, got, want)
-		}
-	}
-}

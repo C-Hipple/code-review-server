@@ -7,9 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"crs/utils"
 )
 
 func TestMergedAfterFindsTheBaseCommitsAMergeBroughtIn(t *testing.T) {
@@ -89,6 +92,21 @@ type mergeScenario struct {
 	// main2 and after2, when set, are a second round: the base branch
 	// commits again, the PR merges it again and commits after2.
 	main2, after2 map[string]string
+}
+
+// renamed is the scenario with other names for its files.
+func (sc mergeScenario) renamed(name func(string) string) mergeScenario {
+	for _, files := range []*map[string]string{&sc.base, &sc.before, &sc.between, &sc.main, &sc.after, &sc.main2, &sc.after2} {
+		if *files == nil {
+			continue
+		}
+		renamed := map[string]string{}
+		for path, content := range *files {
+			renamed[name(path)] = content
+		}
+		*files = renamed
+	}
+	return sc
 }
 
 func TestWithoutMergedLeavesOutWhatMergingTheBaseBranchBrought(t *testing.T) {
@@ -238,8 +256,15 @@ func TestWithoutMergedLeavesOutWhatMergingTheBaseBranchBrought(t *testing.T) {
 			after:  map[string]string{"n.txt": "X\ny\nz"},
 		},
 	}
+	// All of them again with names git writes in quotes, their accents escaped.
+	for _, sc := range slices.Clone(scenarios) {
+		sc = sc.renamed(func(path string) string { return "é " + path })
+		sc.name += ", with names git escapes"
+		scenarios = append(scenarios, sc)
+	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newGitRepo(t)
 			r.commit(sc.base)
 			m1 := r.head()
@@ -317,16 +342,28 @@ var hunkSection = regexp.MustCompile(`(?m)^(@@ [^@]* @@).*$`)
 
 // normalizeDiff drops what differs between two diffs of the same change from
 // different commits: blob hashes, rename similarity and the function names
-// git puts after a hunk's ranges.
+// git puts after a hunk's ranges. Nor does it matter whether a file's name is
+// escaped, or which file comes first.
 func normalizeDiff(d string) string {
-	var keep []string
-	for _, l := range strings.Split(d, "\n") {
-		if strings.HasPrefix(l, "index ") || strings.HasPrefix(l, "similarity index ") {
+	var files []string
+	for _, l := range strings.Split(strings.TrimSuffix(d, "\n"), "\n") {
+		if strings.HasPrefix(l, "diff --git ") {
+			before, after := utils.GitHeaderPaths(l)
+			files = append(files, "diff --git a/"+before+" b/"+after)
 			continue
 		}
-		keep = append(keep, l)
+		if len(files) == 0 || strings.HasPrefix(l, "index ") || strings.HasPrefix(l, "similarity index ") {
+			continue
+		}
+		for _, key := range []string{"--- ", "+++ ", "rename from ", "rename to "} {
+			if path, ok := strings.CutPrefix(l, key); ok {
+				l = key + utils.GitPath(path)
+			}
+		}
+		files[len(files)-1] += "\n" + l
 	}
-	return hunkSection.ReplaceAllString(strings.Join(keep, "\n"), "$1")
+	slices.Sort(files)
+	return hunkSection.ReplaceAllString(strings.Join(files, "\n"), "$1")
 }
 
 type gitRepo struct {
@@ -413,26 +450,37 @@ func TestWithoutMergedMatchesGitOnRandomHistories(t *testing.T) {
 		}
 		return lines
 	}
+	// Several files at once, two of them under names git escapes, so that
+	// nothing passes by taking one file for another.
+	names := []string{"a.txt", "é.txt", "é ü.txt"}
 	for run := range runs {
-		base := numbered(1, 60)
-		pr := edit(base, 1, 18, 1+rng.IntN(4))
-		// The base branch edits the far end, which the PR's edits above
-		// leave where it was.
-		main := append(append([]string{}, base[:30]...), edit(base[30:], 2, 30, 1+rng.IntN(5))...)
+		base, pr, main := map[string]string{}, map[string]string{}, map[string]string{}
+		for _, name := range names {
+			lines := numbered(1, 60)
+			base[name] = file(lines...)
+			pr[name] = file(edit(lines, 1, 18, rng.IntN(5))...)
+			// The base branch edits the far end, which the PR's edits above
+			// leave where it was.
+			main[name] = file(append(append([]string{}, lines[:30]...), edit(lines[30:], 2, 30, rng.IntN(6))...)...)
+		}
 
 		r := newGitRepo(t)
-		r.commit(map[string]string{"a.txt": file(base...)})
+		r.commit(base)
 		m1 := r.head()
 		r.git("checkout", "-q", "-b", "pr")
-		r.commit(map[string]string{"a.txt": file(pr...)})
+		r.commit(pr)
 		b := r.head()
 		r.git("checkout", "-q", "main")
-		r.commit(map[string]string{"a.txt": file(main...)})
+		r.commit(main)
 		m2 := r.head()
 		r.git("checkout", "-q", "pr")
 		r.git("merge", "-q", "--no-edit", "main")
-		merged := strings.Split(strings.TrimSuffix(r.git("show", "HEAD:a.txt"), "\n"), "\n")
-		r.commit(map[string]string{"a.txt": file(edit(merged, 1, len(merged)+1, 1+rng.IntN(5))...)})
+		after := map[string]string{}
+		for _, name := range names {
+			merged := strings.Split(strings.TrimSuffix(r.git("show", "HEAD:"+name), "\n"), "\n")
+			after[name] = file(edit(merged, 1, len(merged)+1, rng.IntN(6))...)
+		}
+		r.commit(after)
 		h := r.head()
 		r.git("checkout", "-q", "-b", "x", b)
 		r.git("merge", "-q", "--no-edit", m2)

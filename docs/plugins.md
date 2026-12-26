@@ -61,7 +61,7 @@ Model = "anthropic/claude-sonnet-4.5"    # The OpenRouter model to ask for
 
 - `Name` (string, required): Display name for the plugin; unique across plugins
 - `Command` (string, required): Executable name on your `$PATH`
-- `IncludeDiff` (bool, optional): Pass the PR diff via `--diff` flag
+- `IncludeDiff` (bool, optional): Pass the PR diff via `--diff` flag. It is a unified diff with git's own header above each file, so a binary file, a rename or a change of mode is in it too. File names are written out where git would escape them (`café.go`, not `"caf\303\251.go"`)
 - `IncludeHeaders` (bool, optional): Pass PR metadata via `--headers` flag (includes `head_ref` among other fields)
 - `IncludeComments` (bool, optional): Pass PR comments via `--comments` flag
 - `IncludeBranch` (bool, optional): Pass the PR's head branch name via `--branch` flag

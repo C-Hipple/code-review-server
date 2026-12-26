@@ -2754,6 +2754,39 @@ Of the block's lines with the same text, it is the one point was on."
         (with-selected-window bottom (recenter))
         (should (= (crs-test--row bottom) row))))))
 
+;;; --- File headers ---
+
+(ert-deftest crs-test-file-headers-of-every-kind ()
+  "Each file is drawn under one heading, whatever git says about it above its hunks.
+The server sends git's whole header, and none of its lines may be left to
+pass for a heading of its own, as \"new file mode 100644\" would."
+  (with-temp-buffer
+    (insert "diff --git a/run it.sh b/run it.sh\nold mode 100644\nnew mode 100755\n"
+            "index 1..2\n--- a/run it.sh\n+++ b/run it.sh\n\n@@ -1,1 +1,1 @@\n- one\n+ two\n"
+            "diff --git a/café.go b/café.go\nnew file mode 100644\n"
+            "index 0..1\n--- /dev/null\n+++ b/café.go\n\n@@ -0,0 +1,1 @@\n+ one\n"
+            "diff --git a/empty.go b/empty.go\nnew file mode 100644\nindex 0..1\n"
+            "diff --git a/gone.go b/gone.go\ndeleted file mode 100644\n"
+            "index 1..0\n--- a/gone.go\n+++ /dev/null\n\n@@ -1,1 +0,0 @@\n- one\n"
+            "diff --git a/old.go b/new.go\nold mode 100644\nnew mode 100755\n"
+            "similarity index 100%\nrename from old.go\nrename to new.go\n"
+            "diff --git a/from.go b/to.go\nsimilarity index 90%\nrename from from.go\nrename to to.go\n"
+            "index 1..2 100644\n--- a/from.go\n+++ b/to.go\n\n@@ -1,1 +1,1 @@\n- one\n+ two\n"
+            "diff --git a/logo.png b/logo.png\nnew file mode 100644\n"
+            "index 0..1\nBinary files /dev/null and b/logo.png differ\n"
+            "diff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\n")
+    (crs--simplify-diff-headers)
+    (should (equal (buffer-string)
+                   (concat "modified     run it.sh\n\n@@ -1,1 +1,1 @@\n- one\n+ two\n"
+                           "new file     café.go\n\n@@ -0,0 +1,1 @@\n+ one\n"
+                           "new file     empty.go\n"
+                           "deleted      gone.go\n\n@@ -1,1 +0,0 @@\n- one\n"
+                           "renamed      new.go\n"
+                           "renamed      to.go\n\n@@ -1,1 +1,1 @@\n- one\n+ two\n"
+                           "new file     logo.png\n"
+                           ;; Only its mode changed, which these lines say.
+                           "diff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\n")))))
+
 ;;; --- Hunk expansion ---
 
 (defconst crs-test--hunks-diff

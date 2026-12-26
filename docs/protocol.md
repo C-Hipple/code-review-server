@@ -305,7 +305,7 @@ the reply wholesale instead of patching local state.
 | `okay`              | bool           | `true` if the request succeeded                                             |
 | `content`           | string         | Formatted PR response (diff, comments, metadata)                            |
 | `metadata`          | PRMetadata     | Structured PR metadata                                                      |
-| `diff`              | string         | Raw diff content                                                            |
+| `diff`              | string         | The PR's unified diff, each file under git's own header. File names are written out where git would escape them (`café.go`, not `"caf\303\251.go"`) |
 | `head_sha`          | string         | The head commit `diff` is of; send it back as `AddComment`'s `HeadSHA`. Empty when it isn't known |
 | `comments`          | []CommentJSON  | Structured PR active comments                                               |
 | `outdated_comments` | []CommentJSON  | Structured PR outdated comments                                             |

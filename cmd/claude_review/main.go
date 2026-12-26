@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crs/internal/pluginkit"
+	"crs/utils"
 	"flag"
 	"fmt"
 	"io"
@@ -81,15 +82,15 @@ func isNumeric(s string) bool {
 	return true
 }
 
+// diffFilePaths lists the paths a diff touches, before and after it. They are
+// read off the line each file starts with: a file that was deleted, moved or is
+// binary has no "+++ b/" line.
 func diffFilePaths(diff string) []string {
 	var paths []string
 	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+++ b/") {
-			rest := line[len("+++ b/"):]
-			if i := strings.IndexByte(rest, '\t'); i >= 0 {
-				rest = rest[:i]
-			}
-			paths = append(paths, rest)
+		if strings.HasPrefix(line, "diff --git ") {
+			before, after := utils.GitHeaderPaths(line)
+			paths = append(paths, before, after)
 		}
 	}
 	return paths

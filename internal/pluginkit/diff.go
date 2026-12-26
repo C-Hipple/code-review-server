@@ -1,15 +1,19 @@
 package pluginkit
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"crs/utils"
 )
 
 // DiffFile is one file of a PR's diff.
 type DiffFile struct {
 	// Name is the file's path once the PR is merged, or before it for a file
-	// the PR deletes.
+	// the PR deletes. One that could be misread, for a line break in it say, is
+	// in quotes (utils.QuoteGitPath).
 	Name string
 	// OldName is the path the PR moved or copied the file from, if it did.
 	OldName string
@@ -19,7 +23,7 @@ type DiffFile struct {
 	// deleted, moved, binary, a symbolic link, now executable.
 	Notes []string
 	// Rendered is the file's part of the numbered diff (see NumberedDiff). It
-	// is empty for a file the diff names and shows nothing of.
+	// is empty for a file the diff names and has no text for.
 	Rendered string
 	// Lines are the head-side lines an annotation can anchor to, by number.
 	Lines map[int]HeadLine
@@ -27,7 +31,7 @@ type DiffFile struct {
 
 // HasText reports whether the diff shows the file's change, or any of it, as
 // lines. A binary file, a change of mode and a plain rename have none.
-func (f DiffFile) HasText() bool { return f.Added+f.Removed > 0 || len(f.Lines) > 0 }
+func (f DiffFile) HasText() bool { return f.Rendered != "" }
 
 // Describe says what happened to the file, for a list of a PR's files:
 // "+12 -3", "+40 -0, new file", "no text in the diff: binary". A file whose
@@ -61,6 +65,10 @@ type HeadLine struct {
 // file's header ("--- old"), and reading it as one would hide the rest of the
 // hunk. Lines past a wrong count are kept too, short of what does look like a
 // header.
+//
+// From the first file on no text is left out, since a model can only vouch for
+// what it was shown: a hunk goes under unnamedFile when nothing names its file,
+// and a line that is no part of a diff as ParseDiff knows one stays as it is.
 func ParseDiff(diff string) []DiffFile {
 	p := diffParser{}
 	for _, line := range strings.Split(strings.TrimSuffix(diff, "\n"), "\n") {
@@ -80,8 +88,8 @@ type diffParser struct {
 	isNew, isDeleted       bool
 	copied, binary         bool
 	oldMode, newMode, mode string
-	// named is set once the file's "+++" line gave it a rendering: until
-	// then it is only named by its "diff --git" line.
+	// named is set once the file's "+++" line has been read: until then only
+	// its "diff --git" line names it, if that.
 	named bool
 
 	inHunk           bool
@@ -97,12 +105,24 @@ func (p *diffParser) start(name string) {
 func (p *diffParser) flush() {
 	if f := p.cur; f != nil && f.Name != "" {
 		f.Notes = p.notes()
-		if p.named {
-			f.Rendered = strings.TrimRight(p.out.String(), "\n")
-		}
+		f.Rendered = strings.TrimRight(p.out.String(), "\n")
 		p.files = append(p.files, *f)
 	}
 	*p = diffParser{files: p.files}
+}
+
+// unnamedFile stands for the name of a file whose header gives none.
+const unnamedFile = "(unnamed file)"
+
+// text adds a line to the current file's rendering, which its name heads.
+func (p *diffParser) text(line string) {
+	if p.out.Len() == 0 {
+		if p.cur.Name == "" {
+			p.cur.Name = unnamedFile
+		}
+		p.out.WriteString("=== FILE: " + p.cur.Name + " ===\n")
+	}
+	p.out.WriteString(line + "\n")
 }
 
 // notes say what the current file's header says about it, beyond its path.
@@ -143,38 +163,36 @@ func (p *diffParser) line(line, raw string) {
 	}
 	switch {
 	case strings.HasPrefix(line, "diff --git "):
-		p.start(gitHeaderPath(strings.TrimPrefix(line, "diff --git ")))
+		_, name := utils.GitHeaderPaths(line)
+		p.start(utils.QuoteGitPath(cmp.Or(name, unnamedFile)))
 	case strings.HasPrefix(line, "--- "):
 		if p.cur == nil || p.named {
 			// A diff without "diff --git" lines: this is where a file starts.
 			p.start("")
 		}
 		p.inHunk = false
-		p.baseName = trimDiffPath(strings.TrimPrefix(line, "--- "), "a/")
+		p.baseName = diffPath(strings.TrimPrefix(line, "--- "), "a/")
 	case strings.HasPrefix(line, "+++ "):
 		if p.cur == nil || p.named {
 			p.start("")
 		}
-		p.inHunk = false
-		name := trimDiffPath(strings.TrimPrefix(line, "+++ "), "b/")
-		switch {
-		case name == "":
+		p.inHunk, p.named = false, true
+		switch name := diffPath(strings.TrimPrefix(line, "+++ "), "b/"); {
+		case name != "":
+			if p.baseName == "" {
+				p.isNew = true
+			} else if p.cur.OldName == "" && p.baseName != name {
+				p.cur.OldName = p.baseName
+			}
+			p.cur.Name = name
+		case p.baseName != "":
 			// Deleted file: the base-side path is the only one it has.
-			name, p.isDeleted = p.baseName, true
-		case p.baseName == "":
-			p.isNew = true
-		case p.cur.OldName == "" && p.baseName != name:
-			p.cur.OldName = p.baseName
+			p.cur.Name, p.isDeleted = p.baseName, true
 		}
-		if name == "" {
-			return
-		}
-		p.cur.Name, p.named = name, true
-		fmt.Fprintf(&p.out, "=== FILE: %s ===\n", name)
-	case p.cur == nil:
-		// Text before the first file.
 	case strings.HasPrefix(line, "@@"):
 		p.hunkHeader(line)
+	case p.cur == nil:
+		// Text before the first file.
 	default:
 		p.headerLine(line)
 	}
@@ -184,10 +202,10 @@ func (p *diffParser) line(line, raw string) {
 // lines between "diff --git" and "---".
 func (p *diffParser) headerLine(line string) {
 	key, value := line, ""
-	for _, k := range []string{"new file mode ", "deleted file mode ", "old mode ", "new mode ",
-		"rename from ", "rename to ", "copy from ", "copy to ", "index ", "Binary files "} {
+	for _, k := range []string{"new file mode ", "deleted file mode ", "old mode ", "new mode ", "rename from ", "rename to ",
+		"copy from ", "copy to ", "similarity index ", "dissimilarity index ", "index ", "Binary files "} {
 		if v, ok := strings.CutPrefix(line, k); ok {
-			key, value = strings.TrimSpace(k), strings.TrimRight(v, "\t")
+			key, value = strings.TrimSpace(k), v
 			break
 		}
 	}
@@ -201,9 +219,10 @@ func (p *diffParser) headerLine(line string) {
 	case "new mode":
 		p.newMode = value
 	case "rename from", "copy from":
-		p.cur.OldName, p.copied = unquotePath(value), key == "copy from"
+		p.cur.OldName, p.copied = diffPath(value, ""), key == "copy from"
 	case "rename to", "copy to":
-		p.cur.Name = unquotePath(value)
+		p.cur.Name = diffPath(value, "")
+	case "similarity index", "dissimilarity index":
 	case "index":
 		// "index 1111111..2222222 100644": the mode, when it stays the same.
 		if _, mode, ok := strings.Cut(value, " "); ok {
@@ -211,16 +230,20 @@ func (p *diffParser) headerLine(line string) {
 		}
 	case "Binary files", "GIT binary patch":
 		p.binary = true
+	default:
+		// Not a header line. After "GIT binary patch" it is the file's data.
+		if strings.TrimSpace(line) != "" && !p.binary {
+			p.text(ShowHidden(line))
+		}
 	}
 }
 
 func (p *diffParser) hunkHeader(line string) {
-	oldLen, newStart, newLen, ok := hunkRanges(line)
-	if !ok || !p.named {
-		return
+	if p.cur == nil {
+		p.start("")
 	}
-	p.inHunk, p.oldLeft, p.newLeft, p.newLine = true, oldLen, newLen, newStart
-	fmt.Fprintf(&p.out, "%s\n", ShowHidden(line))
+	p.text(ShowHidden(line))
+	p.oldLeft, p.newLine, p.newLeft, p.inHunk = hunkRanges(line)
 }
 
 // hunkLine takes the line as one of the hunk's, reporting whether it is.
@@ -255,7 +278,7 @@ func (p *diffParser) hunkLine(line string) bool {
 	content := line[1:]
 	switch mark {
 	case '-':
-		fmt.Fprintf(&p.out, "- %5s | %s\n", "", ShowHidden(content))
+		p.text(fmt.Sprintf("- %5s | %s", "", ShowHidden(content)))
 		p.cur.Removed++
 		p.oldLeft--
 		return true
@@ -264,55 +287,21 @@ func (p *diffParser) hunkLine(line string) bool {
 	default:
 		p.oldLeft--
 	}
-	fmt.Fprintf(&p.out, "%c %5d | %s\n", mark, p.newLine, ShowHidden(content))
+	p.text(fmt.Sprintf("%c %5d | %s", mark, p.newLine, ShowHidden(content)))
 	p.cur.Lines[p.newLine] = HeadLine{Added: mark == '+', Content: content}
 	p.newLeft--
 	p.newLine++
 	return true
 }
 
-// gitHeaderPath reads the head-side path out of what follows "diff --git ":
-// `a/old b/new`, either side quoted when git escapes it. The "+++" line says
-// it better, for a file that has one.
-func gitHeaderPath(header string) string {
-	if i := strings.LastIndex(header, ` "b/`); i >= 0 {
-		return strings.TrimPrefix(unquotePath(header[i+1:]), "b/")
-	}
-	// The same path twice, which may itself hold " b/".
-	if half := len(header) / 2; len(header)%2 == 1 && header[half] == ' ' {
-		before, after := strings.TrimPrefix(header[:half], "a/"), strings.TrimPrefix(header[half+1:], "b/")
-		if before == after {
-			return after
-		}
-	}
-	if i := strings.LastIndex(header, " b/"); i >= 0 {
-		return header[i+len(" b/"):]
-	}
-	return ""
-}
-
-// trimDiffPath cleans a path out of a diff file header, dropping git's a/ or
-// b/ prefix and reporting /dev/null as no path at all. What follows a tab is
-// not part of it: git ends a path holding a space with one, and diff puts a
-// timestamp there.
-func trimDiffPath(raw, prefix string) string {
-	path, _, _ := strings.Cut(raw, "\t")
-	path = unquotePath(path)
+// diffPath reads a path out of a line of a file's header, less git's a/ or b/
+// prefix. /dev/null is no path at all.
+func diffPath(raw, prefix string) string {
+	path := utils.GitPath(raw)
 	if path == "/dev/null" {
 		return ""
 	}
-	return strings.TrimPrefix(path, prefix)
-}
-
-// unquotePath undoes the quoting git gives a path with unusual characters:
-// "caf\303\251.txt", in double quotes.
-func unquotePath(path string) string {
-	if len(path) >= 2 && path[0] == '"' {
-		if s, err := strconv.Unquote(path); err == nil {
-			return s
-		}
-	}
-	return path
+	return utils.QuoteGitPath(strings.TrimPrefix(path, prefix))
 }
 
 // hunkRanges reads a hunk header such as "@@ -12,7 +14,9 @@ func main() {": how

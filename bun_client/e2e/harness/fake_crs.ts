@@ -688,20 +688,46 @@ const AUTO_APPROVE_FEATURE = {
 };
 
 // The auto-approve verdict a PR's row and metadata carry: none while
-// auto-approve is off or for a closed PR, else where its run stands — a yes
-// once it has landed.
+// auto-approve is off or for a closed PR, else where its run stands, and its
+// report's verdict once it has landed.
 function autoApproveBadge(pr: PRFixture) {
     if (!state.autoApproveEnabled || pr.item.status === 'DONE') return undefined;
     const k = `${key(pr.item.owner, pr.item.repo, pr.item.number)}:${AUTO_APPROVE_FEATURE.id}`;
     if (state.aiRuns.has(k)) return { verdict: '', label: '', status: 'pending', stale: false };
     if (!state.aiDone.has(k)) return { verdict: '', label: '', status: 'not-run', stale: false };
+    const { verdict, label, lowered } = autoApproveReport(pr);
+    return {
+        verdict,
+        label,
+        status: 'success',
+        stale: false,
+        confidence: lowered ? undefined : 0.87,
+        review_ease: pr.item.review_ease || undefined,
+    };
+}
+
+// The report behind that verdict: the fixture's own, or a yes whose one check
+// passed the PR.
+function autoApproveReport(pr: PRFixture) {
     return {
         verdict: 'yes',
         label: 'Yes — direct approve',
-        status: 'success',
-        stale: false,
+        lowered: undefined as string | undefined,
         confidence: 0.87,
+        probabilities: { yes: 0.87, maybe: 0.1, no: 0.03 },
         review_ease: pr.item.review_ease || undefined,
+        review_ease_source: 'review-ease',
+        sections: ['Needs Review'],
+        checks: [
+            {
+                name: 'security',
+                status: 'success',
+                annotations: 0,
+                rating: 'pass',
+                notes: 'No security problems found.',
+            },
+        ],
+        ...pr.autoApprove,
     };
 }
 
@@ -764,20 +790,18 @@ function reportFeatures() {
 // A feature's canned result, once its run has landed.
 function aiResult(pr: PRFixture, feature: string) {
     if (feature === AUTO_APPROVE_FEATURE.id) {
+        const report = autoApproveReport(pr);
         return {
-            body:
-                '**Auto-approve: Yes — direct approve.** Every check ran and found nothing worth a look.\n\n' +
-                '| Check | Result | Annotations |\n|---|---|---|\n| security | ran | 0 |\n',
-            report: {
-                verdict: 'yes',
-                label: 'Yes — direct approve',
-                confidence: 0.87,
-                probabilities: { yes: 0.87, maybe: 0.1, no: 0.03 },
-                review_ease: pr.item.review_ease || undefined,
-                review_ease_source: 'review-ease',
-                sections: ['Needs Review'],
-                checks: [{ name: 'security', status: 'success', annotations: 0 }],
-            },
+            body: [
+                `**Auto-approve: ${report.label}.** Here is what it read.`,
+                '',
+                '| Check | Result | Its rating | Annotations |',
+                '|---|---|---|---|',
+                ...report.checks.map(
+                    c => `| ${c.name} | ran | ${c.rating ?? '—'} | ${c.annotations} |`
+                ),
+            ].join('\n'),
+            report,
             outstanding: null,
         };
     }

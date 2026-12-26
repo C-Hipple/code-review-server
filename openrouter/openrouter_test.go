@@ -131,13 +131,13 @@ func TestCompleteReportsAPIErrors(t *testing.T) {
 	// the choice.
 	srv = serve(t, http.StatusOK, `{"error": {"code": "provider_error", "message": "model overloaded"}}`)
 	_, err = testClient(srv).Complete(context.Background(), "p", nil)
-	if !errors.As(err, &apiErr) || !strings.Contains(apiErr.Message, "model overloaded") {
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 200 || !strings.Contains(apiErr.Message, "model overloaded") {
 		t.Errorf("error in a 200: got %v", err)
 	}
 
 	srv = serve(t, http.StatusOK, `{"choices": [{"message": {"content": ""}, "finish_reason": "error", "error": {"code": 502, "message": "upstream timeout"}}]}`)
 	_, err = testClient(srv).Complete(context.Background(), "p", nil)
-	if !errors.As(err, &apiErr) || !strings.Contains(apiErr.Message, "upstream timeout") {
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 502 || !strings.Contains(apiErr.Message, "upstream timeout") {
 		t.Errorf("error in a choice: got %v", err)
 	}
 }

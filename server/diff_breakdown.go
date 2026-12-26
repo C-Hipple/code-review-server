@@ -2,6 +2,7 @@ package server
 
 import (
 	"crs/ai"
+	"crs/utils"
 	"strings"
 )
 
@@ -32,10 +33,10 @@ func diffBreakdown(diff string) *DiffBreakdown {
 	for line := range strings.Lines(diff) {
 		// Every row of a hunk starts with '+', '-', ' ' or '\', so none can
 		// pass for a header.
-		if header, ok := strings.CutPrefix(line, "diff --git "); ok {
+		if strings.HasPrefix(line, "diff --git ") {
 			inHunk = false
 			size = &b.Code
-			if name := headerFileName(strings.TrimRight(header, "\r\n")); ai.IsTestPath(name) {
+			if _, name := utils.GitHeaderPaths(strings.TrimRight(line, "\r\n")); ai.IsTestPath(name) {
 				size = &b.Tests
 				b.TestFiles = append(b.TestFiles, name)
 			}
@@ -57,23 +58,4 @@ func diffBreakdown(diff string) *DiffBreakdown {
 		return nil
 	}
 	return b
-}
-
-// headerFileName is the head-side path in what follows "diff --git ":
-// `a/old b/new`, either side quoted when git escapes it.
-func headerFileName(header string) string {
-	// The same path twice, which may itself hold " b/".
-	if half := len(header) / 2; len(header)%2 == 1 && header[half] == ' ' {
-		before, after := strings.TrimPrefix(header[:half], "a/"), strings.TrimPrefix(header[half+1:], "b/")
-		if before == after {
-			return after
-		}
-	}
-	if i := strings.LastIndex(header, ` "b/`); i >= 0 {
-		return strings.TrimSuffix(header[i+len(` "b/`):], `"`)
-	}
-	if i := strings.LastIndex(header, " b/"); i >= 0 {
-		return header[i+len(" b/"):]
-	}
-	return ""
 }

@@ -79,7 +79,8 @@ test('on a PR page, the button opens the PR tools view for that PR', async ({ gi
     await expect(plugins.locator('.card-title')).toHaveText(['security_check', 'style_guidelines']);
     const security = card(panel, 'security_check');
     await expect(statusChip(security)).toHaveText('Success');
-    await expect(security.locator('.card-chips .pill')).toHaveText('3 annotations');
+    await expect(security.locator('.card-chips .pill')).toHaveText(['Block', '3 annotations']);
+    await expect(security.locator('.card-summary')).toContainText('the raw bearer token is logged');
     await expect(security.getByRole('button', { name: 'Re-run security_check' })).toBeEnabled();
     const style = card(panel, 'style_guidelines');
     await expect(statusChip(style)).toHaveText('On demand');
@@ -87,9 +88,11 @@ test('on a PR page, the button opens the PR tools view for that PR', async ({ gi
         'Runs on demand: press Run to run it for this PR.'
     );
 
-    // A plugin's body and annotations, each linking to its line in the diff.
+    // A plugin's notes on its rating, body and annotations, each of those
+    // linking to its line in the diff.
     await security.locator('.card-toggle').click();
-    await expect(security.locator('.markdown')).toContainText('Found 2 issues worth a look');
+    await expect(security.locator('.rating-notes')).toContainText('1 error, 1 warning and 1 note');
+    await expect(security.locator('.markdown').last()).toContainText('Found 2 issues worth a look');
     const first = security.locator('.annotation').first();
     await expect(first.locator('.annotation-loc')).toHaveText('internal/api/router.go:31');
     await expect(first.locator('.annotation-loc')).toHaveAttribute(

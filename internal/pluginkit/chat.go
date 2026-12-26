@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"syscall"
 )
 
 // ChatTool is a function a plugin offers the model in a Chat. Parameters
@@ -49,16 +50,42 @@ func (e *APIError) Error() string {
 // longer than the model's context, rather than failing to answer it: a rate
 // limit, a server error or the network, which asking again may get past.
 func RequestRejected(err error) bool {
-	status := 0
+	status := errorStatus(err)
+	return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
+}
+
+// Transient reports whether err is a chat request failing in a way that says
+// nothing about the next one, so that asking again may get past it: a rate
+// limit, an overloaded or broken server, a connection lost on the way, or a
+// reply with nothing in it, which a model gives now and then when a tool call of
+// its comes out malformed.
+func Transient(err error) bool {
+	switch status := errorStatus(err); {
+	case status == http.StatusOK, status == http.StatusRequestTimeout, status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return true // a 200 is OpenRouter's: a provider behind it failed midway
+	case status != 0:
+		return false
+	}
+	return errors.Is(err, errNoContent) || errors.Is(err, openrouter.ErrEmptyResponse) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
+}
+
+// errNoContent is a reply from Gemini with neither text nor a tool call in it.
+var errNoContent = errors.New("no content in response")
+
+// errorStatus is the HTTP status err says a provider answered with, or 0 when it
+// is some other failure.
+func errorStatus(err error) int {
 	var gemini *APIError
 	var or *openrouter.APIError
 	switch {
 	case errors.As(err, &gemini):
-		status = gemini.StatusCode
+		return gemini.StatusCode
 	case errors.As(err, &or):
-		status = or.StatusCode
+		return or.StatusCode
+	default:
+		return 0
 	}
-	return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
 }
 
 // ChatTurn is the model's turn: text, tool calls, or both.
@@ -366,7 +393,7 @@ func (c *Chat) nextGemini(ctx context.Context, require string) (ChatTurn, error)
 		if parsed.PromptFeedback != nil && parsed.PromptFeedback.BlockReason != "" {
 			return ChatTurn{}, fmt.Errorf("the prompt was blocked: %s", parsed.PromptFeedback.BlockReason)
 		}
-		return ChatTurn{}, errors.New("no content in response")
+		return ChatTurn{}, errNoContent
 	}
 	candidate := parsed.Candidates[0]
 	var content geminiChatContent
@@ -394,7 +421,7 @@ func (c *Chat) nextGemini(ctx context.Context, require string) (ChatTurn, error)
 	}
 	turn.Text = strings.Join(text, "")
 	if strings.TrimSpace(turn.Text) == "" && len(turn.ToolCalls) == 0 {
-		return ChatTurn{}, fmt.Errorf("no content in response (finish reason %q)", candidate.FinishReason)
+		return ChatTurn{}, fmt.Errorf("%w (finish reason %q)", errNoContent, candidate.FinishReason)
 	}
 
 	// The model's turn goes back as it came; a content without a role is the

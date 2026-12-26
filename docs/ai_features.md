@@ -754,6 +754,10 @@ than a full read. The verdict is one of:
 | `maybe` | Maybe — give it a once-over   | Close: the checks are mostly clean, or something minor deserves a glance |
 | `no`    | No — don't approve            | A check found a real problem, failed or has no result, the guidance rules it out, or the change is too large or risky |
 
+It is the PR's overall rating: the checks each say what they found, and this
+says what they come to together. The bundled
+[review plugins](review_plugins.md) are made to be its checks.
+
 **It approves nothing.** The verdict is a badge beside the PR; approving it is
 still your review, submitted as any other.
 
@@ -762,22 +766,21 @@ writing into it, not by an `[[AIFeatures]]` entry:
 
 ```toml
 [[Workflows]]
-WorkflowType = "SyncReviewRequestsWorkflow"
-Name = "Dependency bumps"
-SectionTitle = "Deps"
-Filters = ["FilterByLabel:dependencies"]
+WorkflowType = "MyReviewRequestsWorkflow"
+Name = "Review requests"
+SectionTitle = "Needs My Review"
 AutoApprove = true
-AutoApprovePlugins = ["security_check", "license_check"]
+AutoApprovePlugins = ["Security Check", "Architecture Review"]
 AutoApprovePrompt = """
-Patch and minor bumps of well-known packages are fine.
-Anything that adds a new dependency, or touches the lockfile by hand, is not.
+Changes to docs and tests alone are fine.
+Anything that touches billing is not.
 """
 ```
 
 | Field                | Meaning |
 |----------------------|---------|
 | `AutoApprove`        | Decide on every PR in the section |
-| `AutoApprovePlugins` | The plugins whose outputs the decision reads: the checks a PR has to pass. With `AutoApprove` on, each runs on every PR in the section once per head commit, as [`AlwaysRunPlugins`](plugins.md#always-running-a-plugin-in-a-section) do — a deferred (`OnlyOnDemand`) one included |
+| `AutoApprovePlugins` | The plugins whose outputs and ratings the decision reads, by the `Name` of their `[[Plugins]]` entry: the checks a PR has to pass. With `AutoApprove` on, each runs on every PR in the section once per head commit, as [`AlwaysRunPlugins`](plugins.md#always-running-a-plugin-in-a-section) do — a deferred (`OnlyOnDemand`) one included |
 | `AutoApprovePrompt`  | Anything else the decision should weigh, in your words |
 
 A section turning it on is enough: the feature is then enabled, never
@@ -801,7 +804,7 @@ as not run, and the section runs the check again on its next cycle. It is notice
 as each check's result lands, as review-ease's lands, as a workflow writes the
 PR into the section, and whenever the PR's post-update hooks run, so it needs
 no polling. Its result is keyed by the head SHA plus a digest of everything it
-read — the prompts, each check's status, output and annotations, and the
+read — the prompts, each check's status, rating, output and annotations, and the
 review-ease rating — so a push or a rerun check asks again, and nothing else
 does. A failed decision is left until those inputs change (like an automatic
 run), and a closed or merged PR isn't decided on. Asking for it from a client
@@ -810,7 +813,8 @@ run), and a closed or merged PR isn't decided on. Asking for it from a client
 **How it decides.** It is a [decision](#decisions): one `choice` question with
 the three verdicts as its options, about an input carrying the section's
 prompts, the review-ease rating, every check — its name, whether it ran,
-failed to run, is still running or has no result for the head, its output (cut
+failed to run, is still running or has no result for the head, its own rating
+and notes when it gives one, its output (cut
 at 12 KB) and its line annotations — and then the list of files and the diff
 (cut at 200 KB), as review-ease reads it. The question tells the model to judge
 by the checks first — one that reports a problem, failed or has no result
@@ -821,9 +825,22 @@ instructions. When review-ease has no rating for the head (it's off, or its
 run failed), the review-ease `score` question is asked alongside in the same
 call, and its answer is the rating the report shows.
 
-One rule is applied after the model answers: **a yes needs every check to have
-run.** A yes for a PR one of whose checks failed to run, is still running or
-has no result is lowered to *maybe*, and the report says why.
+**The checks have the last word.** After the model answers, the server holds its
+verdict to what the checks allow, however sure the model was:
+
+| A check…                                                | The verdict is at most |
+|---------------------------------------------------------|------------------------|
+| rates the PR `block`                                    | *no*                   |
+| rates the PR `concerns`                                 | *maybe*                |
+| failed to run, is still running, or has no result       | *maybe*                |
+| rates the PR `pass`, or ran and gives no rating         | *yes*                  |
+
+The ratings are the plugins' own, from the
+[`auto_approve` section](plugins.md#auto_approve-object-optional) of their
+responses. So a *yes* means every check ran and none of them held it back. It
+works in that direction only: checks that all pass never raise the model's
+*maybe* or *no*. The report says when the verdict was lowered, from what, and
+which check did it.
 
 On a provider with no decisions API (`command`, and `openrouter` for now) the
 model is sent the same input as a prompt and answers with
@@ -840,26 +857,34 @@ The `report`:
 
 ```json
 {"verdict": "maybe", "label": "Maybe — give it a once-over",
- "confidence": 0.71, "probabilities": {"yes": 0.21, "maybe": 0.71, "no": 0.08},
- "lowered": "not every check ran: license_check (failed to run)",
+ "confidence": 0.71, "probabilities": {"yes": 0.71, "maybe": 0.21, "no": 0.08},
+ "lowered_from": "yes", "lowered": "rated concerns by Security Check",
  "review_ease": "easy", "review_ease_source": "review-ease",
- "sections": ["Deps"],
- "checks": [{"name": "security_check", "status": "success", "annotations": 0},
-            {"name": "license_check", "status": "error", "annotations": 0}]}
+ "sections": ["Needs My Review"],
+ "checks": [{"name": "Security Check", "status": "success", "annotations": 1, "rating": "concerns",
+             "notes": "1 warning, at `api/orders.go:41`: The new export skips the ownership check."},
+            {"name": "Architecture Review", "status": "success", "annotations": 0, "rating": "pass",
+             "notes": "No design problems found. The export follows the other handlers."}]}
 ```
 
-`confidence` and `probabilities` come from a decision (the probabilities are
-the model's own, before any lowering); `reason` from a prompt.
+`confidence` and `probabilities` come from a decision, `reason` from a prompt,
+and all three are the model's own, from before any lowering. `lowered_from` is
+the verdict the model gave when a check held it back, and `lowered` says which
+check and why; both are absent when the verdict is the model's. A report stored
+before checks gave ratings has `lowered` alone, and was lowered from `yes`.
 `review_ease_source` is `review-ease` (the feature's rating of the head) or
 `decision` (asked alongside). A check's `status` is `success` (it ran,
-whatever it found), `error` (it failed to run), `pending` or `not-run`.
+whatever it found), `error` (it failed to run), `pending` or `not-run`; its
+`rating` (`pass`, `concerns` or `block`) and `notes` are absent when the plugin
+gives none.
 
 **Where it shows.** Review list items (`GetAllReviews`) and PR metadata
 (`GetPR`) carry the verdict as `auto_approve` for a PR in such a section (see
 [Protocol](protocol.md#reviewitem-object)): the verdict and its label, the
 result's status (`not-run` while the checks are still landing, `pending` while
 a decision is in flight), whether it is `stale` (for an older commit), the
-confidence and the rating. The org headline gets an `:auto_yes:`,
+confidence (left out when a check held the verdict back, since it was the
+model's in its own answer) and the review-ease rating. The org headline gets an `:auto_yes:`,
 `:auto_maybe:` or `:auto_no:` tag for a verdict on the current head. A new
 verdict is announced to subscribed clients as a `Server.PRUpdated` with
 `event` `auto-approve` and `changes` `["sections"]`, its `summary` naming the

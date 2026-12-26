@@ -122,6 +122,12 @@ type Agent struct {
 	// deadline less the reserve, so the answer always has it. Zero means
 	// DefaultFinishReserve.
 	FinishReserve time.Duration
+	// RetryWaits has a turn the model failed to give asked for again, after
+	// each of these waits in turn, when the failure may pass (Transient). A run
+	// is many requests, and without it one that meets a rate limit or an
+	// overloaded server ends them all. None is for a run somebody is watching,
+	// who can ask again.
+	RetryWaits []time.Duration
 	// Log, when set, gets a line per turn and per tool call — os.Stderr,
 	// which the server logs, is the usual place. Stdout is the plugin's
 	// answer, so never that.
@@ -368,7 +374,7 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 func (a Agent) next(ctx context.Context, conv Conversation, task Task, last bool, reserve time.Duration) (ChatTurn, bool, error) {
 	if !last {
 		turnCtx, cancel := untilReserve(ctx, reserve)
-		reply, err := conv.Next(turnCtx, "")
+		reply, err := a.ask(turnCtx, conv, "")
 		// Read before cancel, which would end turnCtx whatever happened: only
 		// a turn the reserve cut short is asked again.
 		cutShort := turnCtx.Err() != nil
@@ -382,8 +388,26 @@ func (a Agent) next(ctx context.Context, conv Conversation, task Task, last bool
 	if task.Submit != nil {
 		require = task.Submit.Name
 	}
-	reply, err := conv.Next(ctx, require)
+	reply, err := a.ask(ctx, conv, require)
 	return reply, true, err
+}
+
+// ask is conv.Next, asked again after a failure that may pass, as RetryWaits
+// says.
+func (a Agent) ask(ctx context.Context, conv Conversation, require string) (ChatTurn, error) {
+	for _, wait := range a.RetryWaits {
+		reply, err := conv.Next(ctx, require)
+		if err == nil || ctx.Err() != nil || !Transient(err) {
+			return reply, err
+		}
+		a.logf("asking again in %s: %v", wait, err)
+		select {
+		case <-ctx.Done():
+			return ChatTurn{}, err
+		case <-time.After(wait):
+		}
+	}
+	return conv.Next(ctx, require)
 }
 
 // untilReserve is ctx ending reserve before its deadline, when it has one.
@@ -446,7 +470,7 @@ func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCal
 		return "Error: " + err.Error(), record
 	}
 	a.logf("  %s %s: %d bytes in %s", call.Name, clip(string(call.Args), 200), len(out), record.Duration.Round(time.Millisecond))
-	return truncateOutput(out, orDefault(a.MaxToolOutput, DefaultMaxToolOutput)), record
+	return truncateOutput(ShowHidden(out), orDefault(a.MaxToolOutput, DefaultMaxToolOutput)), record
 }
 
 // runSafely runs a tool, turning a panic into an error the model sees rather

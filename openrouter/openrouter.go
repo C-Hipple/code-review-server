@@ -53,8 +53,11 @@ var (
 )
 
 // APIError is an error OpenRouter answered with: a non-200 status, or an
-// error object in the body of a 200.
+// error object in the body of a 200, which is how a provider behind it failing
+// once the reply had begun arrives.
 type APIError struct {
+	// StatusCode is the status, or the one the error object names; 200 for one
+	// that names none.
 	StatusCode int
 	Message    string
 }
@@ -366,14 +369,14 @@ func (c *Client) send(ctx context.Context, body chatRequest) (replyMessage, json
 		return reply, nil, "", fmt.Errorf("%w: %v", ErrDecode, err)
 	}
 	if parsed.Error != nil {
-		return reply, nil, "", &APIError{StatusCode: resp.StatusCode, Message: parsed.Error.String()}
+		return reply, nil, "", &APIError{StatusCode: parsed.Error.status(resp.StatusCode), Message: parsed.Error.String()}
 	}
 	if len(parsed.Choices) == 0 {
 		return reply, nil, "", ErrEmptyResponse
 	}
 	choice := parsed.Choices[0]
 	if choice.Error != nil {
-		return reply, nil, "", &APIError{StatusCode: resp.StatusCode, Message: choice.Error.String()}
+		return reply, nil, "", &APIError{StatusCode: choice.Error.status(resp.StatusCode), Message: choice.Error.String()}
 	}
 	if len(choice.Message) == 0 || string(choice.Message) == "null" {
 		return reply, nil, "", fmt.Errorf("%w (finish reason %q)", ErrEmptyResponse, choice.FinishReason)
@@ -389,6 +392,14 @@ func (e *apiErrorBody) String() string {
 		return e.Message
 	}
 	return fmt.Sprintf("%v: %s", e.Code, e.Message)
+}
+
+// status is the HTTP status the error names, or the one it was answered with.
+func (e *apiErrorBody) status(answered int) int {
+	if code, ok := e.Code.(float64); ok && code >= http.StatusBadRequest {
+		return int(code)
+	}
+	return answered
 }
 
 // errorMessage pulls the message out of an error response, falling back to

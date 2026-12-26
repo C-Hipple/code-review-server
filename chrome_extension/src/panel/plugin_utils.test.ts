@@ -7,6 +7,7 @@ import {
     pluginStatus,
     pluginStatusLabel,
     pluginStatusTone,
+    ratingDisplay,
     rerunsStillAwaited,
     resolvePluginBody,
     severityTone,
@@ -48,6 +49,15 @@ describe('plugin status and button', () => {
         expect(pluginStatusTone('deferred')).toBe('neutral');
         expect(pluginStatusTone('none')).toBe('neutral');
     });
+});
+
+test('ratingDisplay: a label and tone per rating, none without one', () => {
+    expect(ratingDisplay(undefined)).toBeNull();
+    expect(ratingDisplay('pass')).toMatchObject({ label: 'Pass', tone: 'success' });
+    expect(ratingDisplay('concerns')).toMatchObject({ label: 'Concerns', tone: 'attention' });
+    expect(ratingDisplay('block')).toMatchObject({ label: 'Block', tone: 'danger' });
+    // A newer server's rating shows as it is.
+    expect(ratingDisplay('defer')).toMatchObject({ label: 'defer', tone: 'neutral' });
 });
 
 describe('resolvePluginBody', () => {

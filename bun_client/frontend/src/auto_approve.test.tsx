@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { shouldRunOnOpen, type AIFeatureOutput } from './ai_utils';
 import {
     autoApproveDisplay,
+    checkResult,
     checkStatusText,
     currentAutoApproveBadge,
     parseAutoApproveReport,
@@ -111,6 +112,14 @@ describe('currentAutoApproveBadge', () => {
         expect(badge.confidence).toBe(0.6);
     });
 
+    test('a lowered verdict claims none of the confidence the decision had in its own', () => {
+        const report = { verdict: 'maybe', confidence: 0.9, lowered: 'rated concerns by security' };
+        const badge = currentAutoApproveBadge(fromMetadata, output({ report }))!;
+        expect(badge.verdict).toBe('maybe');
+        expect(badge.confidence).toBeUndefined();
+        expect(autoApproveDisplay(badge)!.title).not.toContain('confident');
+    });
+
     test('a failed decision has no verdict to show', () => {
         const badge = currentAutoApproveBadge(fromMetadata, output({ status: 'error' }))!;
         expect(badge.verdict).toBe('');
@@ -123,6 +132,10 @@ describe('parseAutoApproveReport', () => {
         const report = parseAutoApproveReport({ verdict: 'maybe' })!;
         expect(report.label).toBe('Maybe — give it a once-over');
         expect(report.checks).toEqual([]);
+        expect(report.lowered_from).toBeUndefined();
+        const lowered = { verdict: 'maybe', lowered: 'not every check ran: lint (failed)' };
+        expect(parseAutoApproveReport(lowered)!.lowered_from).toBe('yes');
+        expect(parseAutoApproveReport({ ...lowered, lowered_from: 'no' })!.lowered_from).toBe('no');
         expect(parseAutoApproveReport({ verdict: 'probably' })).toBeNull();
         expect(parseAutoApproveReport(null)).toBeNull();
     });
@@ -131,6 +144,22 @@ describe('parseAutoApproveReport', () => {
         expect(checkStatusText('success')).toBe('ran');
         expect(checkStatusText('error')).toBe('failed to run');
         expect(checkStatusText('not-run')).toBe('no result yet');
+    });
+
+    test("shows a check's own rating before whether it ran", () => {
+        const check = { name: 'security', status: 'success', annotations: 0 };
+        expect(checkResult(check)).toEqual({ text: 'ran', variant: 'success' });
+        expect(checkResult({ ...check, rating: 'pass' }).variant).toBe('success');
+        expect(checkResult({ ...check, rating: 'concerns' })).toMatchObject({
+            text: '~ Concerns',
+            variant: 'warning',
+        });
+        expect(checkResult({ ...check, rating: 'block' }).variant).toBe('danger');
+        // A newer server's rating shows as it is.
+        expect(checkResult({ ...check, rating: 'defer' })).toMatchObject({
+            text: 'defer',
+            variant: 'neutral',
+        });
     });
 });
 

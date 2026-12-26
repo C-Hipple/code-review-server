@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import PluginsPanel from './components/review/PluginsPanel';
-import type { PluginResult } from './plugin_utils';
+import type { PluginAutoApprove, PluginResult } from './plugin_utils';
 
 function markdown(content: string): PluginResult {
     return {
@@ -66,6 +66,41 @@ describe('PluginsPanel', () => {
         expect(html).toContain('101 lines');
         expect(html).not.toContain('Summary of the change');
         expect(html).not.toContain('Security findings');
+    });
+
+    test("shows each plugin's rating of the PR, with its notes above the output", () => {
+        const rated = (auto_approve: PluginAutoApprove) => ({
+            ...markdown('The report.'),
+            auto_approve,
+        });
+        const html = renderPanel({
+            security: rated({ rating: 'pass', notes: '' }),
+            architecture: rated({ rating: 'concerns', notes: 'Look at `cache.go` first.' }),
+            license: rated({ rating: 'block', notes: 'It vendors GPL code.' }),
+            summarize: markdown('A summary rates nothing.'),
+        });
+
+        expect(html.match(/crs-plugin-rating"/g)).toHaveLength(3);
+        expect(html).toContain('✓ Pass');
+        expect(html).toContain('~ Concerns');
+        expect(html).toContain('✗ Block');
+        expect(html).toContain('title="Ready to approve without a full review? A person should');
+        expect(html.match(/crs-plugin-rating-notes/g)).toHaveLength(2);
+        expect(html).toContain('<p>Look at <code>cache.go</code> first.</p>');
+        expect(html.indexOf('Look at')).toBeLessThan(html.lastIndexOf('The report.'));
+    });
+
+    test('keeps the ratings in view when the output is collapsed', () => {
+        const html = renderPanel({
+            security: {
+                ...longOutput('Security findings', 400),
+                auto_approve: { rating: 'block', notes: 'A token is logged.' },
+            },
+        });
+
+        expect(html).toContain('401 lines');
+        expect(html).toContain('✗ Block');
+        expect(html).not.toContain('A token is logged.');
     });
 
     test('collapses a plugin with its annotations', () => {

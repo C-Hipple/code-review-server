@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { LspClient } from '../lsp';
 import { API_BASE } from '../api';
+import { diffForDiffLsp } from '../lsp_utils';
 import { useLspQuery, type LspQueryTarget, type LspSection } from './useLspQuery';
 
 export type { LspData, LspQueryResult, LspSection } from './useLspQuery';
@@ -102,12 +103,13 @@ export function useLsp(options: UseLspOptions): UseLspResult {
                 // Prepare context for diff-lsp BEFORE connecting: connecting
                 // spawns the diff-lsp process, which reads its init params
                 // from this tempfile at startup.
+                const diff = diffForDiffLsp(options.diffContent);
                 const path = await client.prepareContext(
                     options.repoName,
                     options.repoPath,
                     `PR #${options.prNumber}`,
                     'code-review',
-                    options.diffContent,
+                    diff,
                     options.worktreePath
                 );
                 if (cancelled) {
@@ -129,7 +131,7 @@ export function useLsp(options: UseLspOptions): UseLspResult {
                 // server may already be running (the bun server shares them —
                 // see lsp_pool.ts), in which case the handshake is answered
                 // without waiting on it at all.
-                client.didOpen(uri, 'diff', 1, options.diffContent);
+                client.didOpen(uri, 'diff', 1, diff);
 
                 clientRef.current = client;
                 rootsRef.current = [options.worktreePath, options.repoPath].filter(Boolean);

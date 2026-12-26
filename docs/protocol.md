@@ -282,7 +282,7 @@ ever starts a decision. The full report is the feature's `GetAIOutput` result.
 | `label`       | string | The verdict in words: `Yes — direct approve`, `Maybe — give it a once-over`, `No — don't approve`; empty with `verdict` |
 | `status`      | string | The stored result's status — `success`, `error` or `insufficient-input` — or `pending` while a decision is in flight, or `not-run` before the first (the section's checks are still landing at the head) |
 | `stale`       | bool   | The verdict is for an older head commit; a new one follows once the checks have run at the new head |
-| `confidence`  | float  | The decision's probability for `verdict`; absent when a model's prompt, not a decisions API, gave it |
+| `confidence`  | float  | The decision's probability for `verdict`; absent when a model's prompt, not a decisions API, gave it, and when a check held the decision's own verdict back |
 | `review_ease` | string | The review-ease rating the decision weighed; absent when it had none |
 
 ---
@@ -305,7 +305,7 @@ the reply wholesale instead of patching local state.
 | `okay`              | bool           | `true` if the request succeeded                                             |
 | `content`           | string         | Formatted PR response (diff, comments, metadata)                            |
 | `metadata`          | PRMetadata     | Structured PR metadata                                                      |
-| `diff`              | string         | Raw diff content                                                            |
+| `diff`              | string         | The PR's unified diff, each file under git's own header. File names are written out where git would escape them (`café.go`, not `"caf\303\251.go"`) |
 | `head_sha`          | string         | The head commit `diff` is of; send it back as `AddComment`'s `HeadSHA`. Empty when it isn't known |
 | `comments`          | []CommentJSON  | Structured PR active comments                                               |
 | `outdated_comments` | []CommentJSON  | Structured PR outdated comments                                             |
@@ -1049,6 +1049,7 @@ Retrieves the output and status of all plugins for a specific pull request.
 | `status`      | string       | Execution status: `pending`, `success`, `error`, or `deferred`. `pending` covers a run in progress, and a run whose plugin gave an intermediate response that the server is polling about |
 | `body`        | PluginBody   | The plugin's output parsed against the [response contract](plugins.md#plugin-response-contract); non-conforming output is wrapped as a `markdown` body holding the raw output. While the server polls a plugin, this is the latest intermediate response's body (empty when it gave none) |
 | `annotations` | []Annotation | Line-level diff annotations declared by the plugin (empty for legacy output)       |
+| `auto_approve` | PluginAutoApprove | How ready the plugin says the PR is to be approved without a full review; absent when it doesn't say, and unless `status` is `success` |
 | `result_state` | string      | `intermediate` while the stored result is an [intermediate response](plugins.md#long-running-plugins) the server is polling the plugin about (`status` is `pending`); absent otherwise |
 
 #### `PluginBody` Object
@@ -1064,6 +1065,14 @@ Retrieves the output and status of all plugins for a specific pull request.
 | `line`     | int    | 1-based line number the annotation applies to        |
 | `severity` | string | Free-form severity, e.g. `info`, `warning`, `error`  |
 | `content`  | string | The annotation text                                  |
+
+#### `PluginAutoApprove` Object
+The plugin's own rating, from its response's [`auto_approve` section](plugins.md#auto_approve-object-optional). It is one check's say, and bounds the PR's [auto-approve verdict](#auto-approve-object) where a section reads the plugin.
+
+| Field    | Type   | Description |
+|----------|--------|-------------|
+| `rating` | string | `pass` (nothing it checks stands in the way), `concerns` (a person should look first) or `block` (don't approve as it stands). Never anything else: a rating the plugin got wrong is served as `concerns` |
+| `notes`  | string | Why, in markdown; may be empty |
 
 ---
 

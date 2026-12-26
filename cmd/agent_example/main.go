@@ -16,7 +16,6 @@ import (
 	"context"
 	"crs/decisions"
 	"crs/internal/pluginkit"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -55,24 +54,20 @@ judge, then submit with the submit_impact tool. Only that call is read as your
 answer.`
 
 func main() {
-	diff := flag.String("diff", "", "PR diff content")
-	headersJSON := flag.String("headers", "", "PR metadata JSON")
-	flag.String("owner", "", "PR owner")
-	flag.String("repo", "", "PR repo")
-	flag.Int("number", 0, "PR number")
-	flag.String("comments", "", "PR comments JSON")
-	flag.String("branch", "", "PR head branch name")
+	inputFlags := pluginkit.RegisterInputFlags()
 	verbose := flag.Bool("verbose", false, "log each turn and tool call to stderr")
-	callType := pluginkit.RegisterCallTypeFlag()
 	flag.Parse()
 
-	var metadata pluginkit.PRMetadata
-	if *headersJSON != "" {
-		if err := json.Unmarshal([]byte(*headersJSON), &metadata); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to parse headers: %v\n", err)
-		}
+	pr, err := inputFlags()
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
 	}
-	if *diff == "" {
+	metadata, err := pr.Metadata()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+	}
+	if pr.Diff == "" {
 		fmt.Println("Error: No diff provided (set IncludeDiff = true)")
 		os.Exit(1)
 	}
@@ -95,8 +90,8 @@ func main() {
 		workspace = nil
 	}
 
-	in := input{diff: *diff, metadata: metadata, workspace: workspace, turns: automaticTurns}
-	if callType().Requested() {
+	in := input{diff: pr.Diff, metadata: metadata, workspace: workspace, turns: automaticTurns}
+	if pr.CallType.Requested() {
 		// Someone asked for this run: spend more on it.
 		in.turns = requestedTurns
 	}

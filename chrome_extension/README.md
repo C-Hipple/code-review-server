@@ -243,7 +243,8 @@ cards.
 
 **Plugins.** A card for each configured plugin, with its status: not run yet,
 on demand (an `OnlyOnDemand` plugin nobody has asked for), running, success or
-failed. **Run** or **Re-run** reruns that plugin alone; **Re-run all** reruns
+failed, and its [rating](../docs/review_plugins.md) of the PR when it gives one.
+**Run** or **Re-run** reruns that plugin alone; **Re-run all** reruns
 every plugin that runs automatically, naming them so an on-demand plugin keeps
 the result someone asked for (`RerunPlugins` with no names would clear it).
 

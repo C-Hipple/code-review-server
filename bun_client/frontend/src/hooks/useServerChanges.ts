@@ -4,7 +4,10 @@ import { serverEvents, type ServerEvents } from '../server_events';
 export interface ServerChangesOptions {
     /** Resubscribes when it changes: the PR (and feature) being shown. */
     key: string;
-    /** Listen only while this is set. */
+    /**
+     * Unset while the caller can't refresh yet. Changes heard meanwhile aren't
+     * lost: one refresh makes up for them once it is set.
+     */
     enabled?: boolean;
     events?: ServerEvents;
 }
@@ -30,18 +33,20 @@ export function useServerChanges(
 ): void {
     const matchesRef = useRef(matches);
     const refreshRef = useRef(refresh);
+    const enabledRef = useRef(enabled);
+    const catchUpRef = useRef(() => {});
     useEffect(() => {
         matchesRef.current = matches;
         refreshRef.current = refresh;
+        enabledRef.current = enabled;
     });
 
     useEffect(() => {
-        if (!enabled) return;
         let active = true;
         let running = false;
         let again = false;
         const run = async () => {
-            if (running) {
+            if (running || !enabledRef.current) {
                 again = true;
                 return;
             }
@@ -59,6 +64,9 @@ export function useServerChanges(
                 running = false;
             }
         };
+        catchUpRef.current = () => {
+            if (again) void run();
+        };
         const offEvent = events.on(event, data => {
             if (matchesRef.current(data)) void run();
         });
@@ -68,5 +76,9 @@ export function useServerChanges(
             offEvent();
             offOpen();
         };
-    }, [event, key, enabled, events]);
+    }, [event, key, events]);
+
+    useEffect(() => {
+        if (enabled) catchUpRef.current();
+    }, [enabled]);
 }

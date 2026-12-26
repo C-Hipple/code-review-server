@@ -190,7 +190,7 @@ WorkflowType = "SyncReviewRequestsWorkflow"
 Name = "Agent PRs"
 Filters = ["FilterMyPRs", "FilterIsDraft"]
 SectionTitle = "Agent PRs"
-AlwaysRunPlugins = ["security_check"]   # plugins to run on every PR here
+AlwaysRunPlugins = ["Security Check"]   # plugins to run on every PR here
 ```
 
 Tell the agent which section to use, in its instructions (`CLAUDE.md`, `AGENTS.md`) say; the skill covers the command.

@@ -3,6 +3,7 @@ package pluginkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // testRepo is a git checkout holding a few files and two commits, with a
@@ -138,8 +140,8 @@ func TestReadFileAcceptsAnAbsolutePathInside(t *testing.T) {
 func TestWorkspaceRefusesOtherNamesForGit(t *testing.T) {
 	dir := t.TempDir()
 	// A worktree's .git is a file naming the real one.
-	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
-		t.Fatal(err)
+	if out, err := exec.Command("git", "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "git"), dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s", out)
 	}
 	if err := os.Link(filepath.Join(dir, ".git"), filepath.Join(dir, "gitlink")); err != nil {
 		t.Skipf("no hard links here: %v", err)
@@ -347,6 +349,43 @@ func TestWorkspaceWithoutGitWalksTheDirectory(t *testing.T) {
 	}
 }
 
+// A git checkout that git can't read isn't opened as a plain directory, which
+// would put the files it ignores within reach.
+func TestWorkspaceNeedsGitForAGitCheckout(t *testing.T) {
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s", out)
+	}
+	os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".env\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, ".env"), []byte("PASSWORD=hunter2\n"), 0o644)
+	os.MkdirAll(filepath.Join(repo, "sub"), 0o755)
+	if _, err := NewWorkspace(repo, false); err != nil {
+		t.Fatalf("with git: %v", err)
+	}
+
+	broken := t.TempDir() // a worktree whose clone is gone
+	os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: /nowhere\n"), 0o644)
+	// How git words it depends on its version.
+	var refused *exec.ExitError
+	if _, err := exec.Command("git", "-C", broken, "rev-parse").Output(); !errors.As(err, &refused) || len(refused.Stderr) == 0 {
+		t.Fatalf("git on a worktree whose clone is gone: %v, want it refused with a reason", err)
+	}
+	reason := strings.TrimSpace(string(refused.Stderr))
+	if _, err := NewWorkspace(broken, true); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Errorf("a checkout git refuses: %v, want git's reason: %s", err, reason)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	for _, dir := range []string{repo, filepath.Join(repo, "sub")} {
+		if ws, err := NewWorkspace(dir, false); err == nil {
+			t.Errorf("%s opened without git: %+v", dir, ws)
+		}
+	}
+	if _, err := NewWorkspace(t.TempDir(), false); err != nil {
+		t.Errorf("a plain directory needs no git: %v", err)
+	}
+}
+
 func TestWorkspaceFor(t *testing.T) {
 	worktree, clone := t.TempDir(), t.TempDir()
 	ws, err := WorkspaceFor(PRMetadata{WorktreePath: worktree, RepoPath: clone})
@@ -463,7 +502,7 @@ diff --git a/new.go b/new.go
 
 func TestDiffTools(t *testing.T) {
 	tools := DiffTools(prDiff)
-	if out := mustRun(t, tools, "list_pr_files", `{}`); out != "lib/greet.go (+1 -1)\nnew.go (+2 -0)\n" {
+	if out := mustRun(t, tools, "list_pr_files", `{}`); out != "lib/greet.go (+1 -1)\nnew.go (+2 -0, new file)\n" {
 		t.Errorf("list_pr_files = %q", out)
 	}
 	out := mustRun(t, tools, "read_pr_diff", `{"path": "lib/greet.go"}`)
@@ -478,6 +517,15 @@ func TestDiffTools(t *testing.T) {
 	}
 	if _, err := runTool(t, tools, "read_pr_diff", `{"path": "other.go"}`); err == nil || !strings.Contains(err.Error(), "not one of the PR's files") {
 		t.Errorf("an unknown file = %v", err)
+	}
+
+	// A file the diff has no text for is listed, and reading it says why.
+	tools = DiffTools(awkwardDiff)
+	if out := mustRun(t, tools, "list_pr_files", `{}`); !strings.Contains(out, "run.sh (no text in the diff: mode changed from 100644 to 100755)\n") {
+		t.Errorf("list_pr_files = %q", out)
+	}
+	if out := mustRun(t, tools, "read_pr_diff", `{"path": "tool.bin"}`); out != "tool.bin: no text in the diff: new file, binary, executable\n" {
+		t.Errorf("read_pr_diff of a binary = %q", out)
 	}
 }
 
@@ -566,5 +614,47 @@ func TestFileListOutlivesACancelledCall(t *testing.T) {
 	// The list the cancelled call read is still git's, ignored files left out.
 	if out := mustRun(t, tools, "find_files", `{"pattern": "*.go"}`); out != "lib/greet.go\nlib/greet_test.go\nmain.go\n" {
 		t.Errorf("find_files after a cancelled call = %q", out)
+	}
+}
+
+// TestLongLines: documentation often keeps a paragraph on one line, and a match
+// or a rule deep in one has to reach the model.
+func TestLongLines(t *testing.T) {
+	root := t.TempDir()
+	paragraph := strings.Repeat("filler é ", 600) + "the needle is here" + strings.Repeat(" more", 400)
+	if err := os.WriteFile(filepath.Join(root, "NOTES.md"), []byte("needle first, then "+strings.Repeat("x", 400)+"\n"+paragraph+"\nshort needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWorkspace(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := w.FileTools()
+
+	out := mustRun(t, tools, "search_code", `{"pattern": "needle"}`)
+	lines := strings.Split(out, "\n")
+	if !strings.HasPrefix(lines[0], "NOTES.md:1: needle first") || !strings.HasPrefix(lines[1], "NOTES.md:2: …") ||
+		!strings.Contains(lines[1], "the needle is here more more") || lines[2] != "NOTES.md:3: short needle" {
+		t.Errorf("search = %q", out)
+	}
+	if !utf8.ValidString(out) || len(lines[1]) > maxLineChars+30 {
+		t.Errorf("the long line came as %d bytes, valid = %v", len(lines[1]), utf8.ValidString(out))
+	}
+
+	if out := mustRun(t, tools, "read_file", `{"path": "NOTES.md"}`); !strings.Contains(out, "the needle is here more") || !strings.Contains(out, "     3| short needle\n") {
+		t.Errorf("read_file cut the paragraph: %d bytes", len(out))
+	}
+
+	// A read ends between two lines and says where to go on, within what the
+	// agent passes on.
+	if err := os.WriteFile(filepath.Join(root, "long.txt"), []byte(strings.Repeat(strings.Repeat("y", 999)+"\n", 60)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = mustRun(t, tools, "read_file", `{"path": "long.txt"}`)
+	if len(out) > DefaultMaxToolOutput || !strings.HasPrefix(out, "long.txt, lines 1-27 of 60:\n") || !strings.HasSuffix(out, "\n... (33 more lines; read on with start_line 28)\n") {
+		t.Errorf("a long read of %d bytes starts %q and ends %q", len(out), out[:40], out[len(out)-60:])
+	}
+	if out := mustRun(t, tools, "read_file", `{"path": "long.txt", "start_line": 55}`); !strings.HasPrefix(out, "long.txt, lines 55-60 of 60:\n") || strings.Contains(out, "read on") {
+		t.Errorf("the end of it starts %q", out[:40])
 	}
 }

@@ -25,15 +25,23 @@
   "Insert one plugin's entry from a GetPluginOutput reply at point.
 NAME is the plugin name and DATA its output alist.  The parsed response
 contract body is preferred over the raw result (which is JSON for
-contract-emitting plugins); the plugin's annotations, when present, are
-listed beneath the body sorted by file and line."
+contract-emitting plugins).  A plugin that rates how ready the PR is to
+be approved has its rating and notes above the body; its annotations,
+when present, are listed beneath, sorted by file and line."
   (let* ((status (cdr (assq 'status data)))
          (body (cdr (assq 'body data)))
          (body-content (cdr (assq 'body_content body)))
          (res (cdr (assq 'result data)))
+         (rating (cdr (assq 'auto_approve data)))
          (annotations (append (cdr (assq 'annotations data)) nil)))
     (insert (format "# Plugin: %s (Status: %s)\n" name status))
     (insert "──────────────────────────────────\n")
+    (when rating
+      (insert (string-trim-right
+               (format "**Auto-approve rating: %s.** %s"
+                       (cdr (assq 'rating rating))
+                       (or (cdr (assq 'notes rating)) "")))
+              "\n\n"))
     (insert (or (and body-content
                      (not (string-empty-p body-content))
                      body-content)

@@ -88,7 +88,8 @@ func TestChatPluginToolsSayWhereEachResultStands(t *testing.T) {
 	config.SetC(cfg)
 	lint := `{"body": {"body_type": "markdown", "body_content": "Two warnings."},
 		"annotations": [{"filename": "src/main.ts", "line": 2, "severity": "warning", "content": "unused import"},
-		                {"filename": "src/greet.ts", "line": 5, "severity": "error", "content": "missing doc"}]}`
+		                {"filename": "src/greet.ts", "line": 5, "severity": "error", "content": "missing doc"}],
+		"auto_approve": {"rating": "concerns", "notes": "An exported function has no doc."}}`
 	for _, r := range []struct{ name, result, status, sha string }{
 		{"lint", lint, "success", "sha-1"},
 		{"summary", "An older summary.", "success", "sha-0"},
@@ -106,7 +107,7 @@ func TestChatPluginToolsSayWhereEachResultStands(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustContain(t, "list_plugins", list,
-		"- lint: success", "(2 annotations)",
+		"- lint: success", "(2 annotations), rates the PR concerns",
 		"- summary: success, for an older head (sha-0; the PR is at sha-1)",
 		"- deep-review: not run: it runs only when asked (run_plugin)",
 		"- licenses: not run yet",
@@ -117,9 +118,15 @@ func TestChatPluginToolsSayWhereEachResultStands(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustContain(t, "get_plugin_output", out, "lint: success", "Two warnings.",
+		"Readiness to approve without a full review, by its own checks: concerns — An exported function has no doc.\n",
 		"- src/greet.ts:5 [error]: missing doc", "- src/main.ts:2 [warning]: unused import")
 	if strings.Index(out, "src/greet.ts:5") > strings.Index(out, "src/main.ts:2") {
 		t.Errorf("annotations aren't in file order:\n%s", out)
+	}
+
+	// A plugin that rates nothing isn't said to.
+	if out, err := callChatTool(t, tools, "get_plugin_output", map[string]string{"plugin": "summary"}); err != nil || strings.Contains(out, "Readiness") {
+		t.Errorf("summary: %q (%v)", out, err)
 	}
 
 	out, _ = callChatTool(t, tools, "get_plugin_output", map[string]string{"plugin": "licenses"})

@@ -302,3 +302,66 @@ func TestRequestRejectedTellsARefusedRequestFromAFailedOne(t *testing.T) {
 		t.Error("an error without a status was taken for a rejected request")
 	}
 }
+
+// TestTransient goes through real replies: what each backend's failures look
+// like by the time an agent sees them.
+func TestTransient(t *testing.T) {
+	var status int
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	gemini := &Model{provider: ProviderGemini, name: "gemini-x", geminiEndpoint: srv.URL, geminiKey: "k"}
+	or := &Model{provider: ProviderOpenRouter, name: "vendor/model", openrouter: &openrouter.Client{
+		APIKey: "k", Model: "vendor/model", BaseURL: srv.URL, HTTP: srv.Client(),
+	}}
+	for _, c := range []struct {
+		name   string
+		models []*Model
+		status int
+		body   string
+		want   bool
+	}{
+		{"rate limit", []*Model{gemini, or}, 429, `{"error": {"message": "Resource exhausted"}}`, true},
+		{"overloaded", []*Model{gemini, or}, 503, `{"error": {"message": "The model is overloaded"}}`, true},
+		{"bad key", []*Model{gemini, or}, 401, `{"error": {"message": "invalid key"}}`, false},
+		{"too long", []*Model{gemini, or}, 400, `{"error": {"message": "too many tokens"}}`, false},
+		{"cut off", []*Model{gemini}, 200, `{"candidates": [{"content"`, true},
+		{"malformed tool call", []*Model{gemini}, 200, `{"candidates": [{"content": {}, "finishReason": "MALFORMED_FUNCTION_CALL"}]}`, true},
+		{"no candidate", []*Model{gemini}, 200, `{}`, true},
+		{"blocked", []*Model{gemini}, 200, `{"promptFeedback": {"blockReason": "SAFETY"}}`, false},
+		{"empty", []*Model{or}, 200, `{"choices": [{"message": {"content": ""}, "finish_reason": "stop"}]}`, true},
+		{"upstream down", []*Model{or}, 200, `{"error": {"code": 502, "message": "upstream timeout"}}`, true},
+		{"upstream down, no status", []*Model{or}, 200, `{"error": {"code": "provider_error", "message": "failed midway"}}`, true},
+		{"upstream refused", []*Model{or}, 200, `{"error": {"code": 400, "message": "too many tokens"}}`, false},
+	} {
+		status, body = c.status, c.body
+		for _, m := range c.models {
+			_, err := m.NewChat("", nil).Next(context.Background(), "")
+			if err == nil {
+				t.Fatalf("%s from %s was no error", c.name, m.provider)
+			}
+			if got := Transient(fmt.Errorf("turn 1: %w", err)); got != c.want {
+				t.Errorf("%s from %s: Transient = %v, want %v (%v)", c.name, m.provider, got, c.want, err)
+			}
+		}
+	}
+
+	// A connection dropped before any reply.
+	drop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	}))
+	defer drop.Close()
+	_, err := (&Model{provider: ProviderGemini, geminiEndpoint: drop.URL, geminiKey: "k"}).NewChat("", nil).Next(context.Background(), "")
+	if !Transient(err) {
+		t.Errorf("a dropped connection should be asked again: %v", err)
+	}
+	if Transient(nil) || Transient(errors.New("no such host")) || Transient(context.Canceled) {
+		t.Error("an error asking again won't change was taken for a passing one")
+	}
+}

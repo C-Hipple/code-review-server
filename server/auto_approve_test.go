@@ -7,6 +7,9 @@ import (
 	"crs/database"
 	"crs/decisions"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +70,20 @@ func useAutoApproveRunner(t *testing.T, decider ai.Decider) *ai.Runner {
 	r.NewDecider = func(config.AIProviderChoice) (ai.Decider, error) { return decider, nil }
 	r.NewProvider = func(config.AIProviderChoice) (ai.Provider, error) { return &recordingProvider{}, nil }
 	return r
+}
+
+// writePluginScript writes a plugin that prints output whatever it is given.
+func writePluginScript(t *testing.T, output string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "output"), []byte(output), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "plugin.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat '"+filepath.Join(dir, "output")+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
 }
 
 func waitForAutoApprove(t *testing.T, db *database.DB) database.AIResult {
@@ -176,6 +193,64 @@ func TestAutoApproveDecidesOnceTheSectionsChecksHaveRun(t *testing.T) {
 	}
 	if org, _, _ := NewOrgRenderer(db).RenderAndGetItems(RenderOptions{}); strings.Contains(org, ":auto_") {
 		t.Errorf("a stale verdict stays in the headline:\n%s", org)
+	}
+}
+
+// TestAutoApproveFollowsAChecksOwnRating runs a check that rates the PR block
+// against a decision that would approve it: the verdict is no everywhere it
+// shows, without the decision's confidence, and a rerun that passes the PR
+// asks again.
+func TestAutoApproveFollowsAChecksOwnRating(t *testing.T) {
+	t.Setenv("CRS_HOME", t.TempDir())
+	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
+	db := setupTestDB(t)
+	security := writePluginScript(t, `{"body": {"body_type": "markdown", "body_content": "Report"},
+		"auto_approve": {"rating": "block", "notes": "GET /admin has no guard."}}`)
+	lint, _ := runLogScript(t, "lint")
+	config.SetC(autoApproveConfig(db, security, lint))
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	decider := &verdictDecider{verdict: ai.VerdictYes}
+	useAutoApproveRunner(t, decider)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	putPRInSection(t, db, "Team")
+
+	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
+	stored := waitForAutoApprove(t, db)
+	report, ok := ai.StoredAutoApprove(stored.Result)
+	if !ok || report.Verdict != ai.VerdictNo || report.LoweredFrom != ai.VerdictYes || report.Lowered != "rated block by security" {
+		t.Fatalf("report = %+v", report)
+	}
+	want := []ai.CheckSummary{
+		{Name: "security", Status: ai.StatusSuccess, Rating: "block", Notes: "GET /admin has no guard."},
+		{Name: "lint", Status: ai.StatusSuccess},
+	}
+	if !slices.Equal(report.Checks, want) {
+		t.Errorf("checks = %+v, want %+v", report.Checks, want)
+	}
+	if asked := decider.asked(); len(asked) != 1 || !strings.Contains(asked[0], "Its own rating: block — GET /admin has no guard.") {
+		t.Errorf("the decision read %q", asked)
+	}
+	badge := prAutoApproveBadge(aiOwner, aiRepo, aiNumber)
+	if badge == nil || badge.Verdict != ai.VerdictNo || badge.Label != "No — don't approve" || badge.Confidence != nil {
+		t.Errorf("badge = %+v, want a no without the confidence in a yes", badge)
+	}
+	if org, _, _ := NewOrgRenderer(db).RenderAndGetItems(RenderOptions{}); !strings.Contains(org, ":auto_no:") {
+		t.Errorf("org headline:\n%s", org)
+	}
+
+	// The same report with another rating is another input: decided again.
+	if _, err := db.UpsertPluginResult(aiOwner, aiRepo, aiNumber, "security", `{"body": {"body_type": "markdown", "body_content": "Report"},
+		"auto_approve": {"rating": "pass", "notes": "The route is behind the admin guard."}}`, "success", "sha-1", "rerun"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := aiFeatureOutput(aiOwner, aiRepo, aiNumber, ai.AutoApprove{}); !out.Stale {
+		t.Error("a check's new rating should make the verdict stale")
+	}
+	checkAutoApprove(aiOwner, aiRepo, aiNumber)
+	waitForAutoApprove(t, db)
+	badge = prAutoApproveBadge(aiOwner, aiRepo, aiNumber)
+	if badge == nil || badge.Verdict != ai.VerdictYes || badge.Confidence == nil {
+		t.Errorf("badge once the check passes = %+v", badge)
 	}
 }
 

@@ -1,3 +1,4 @@
+import type { Route } from '@playwright/test';
 import { expect, modal, openReview, PR42, test } from './harness/test';
 
 // With auto-approve on (backend.setAutoApprove, as a workflow's AutoApprove
@@ -45,13 +46,14 @@ test.describe('Auto-approve', () => {
         await expect(badge).toHaveText('✓ Auto-approve');
         await expect(page.getByRole('button', { name: '✦ Auto-approve' })).toHaveCount(0);
 
-        // Its details: the verdict, how sure, the checks.
+        // Its details: the verdict, how sure, the checks and how they rated it.
         await badge.click();
         const details = page.getByRole('dialog', { name: 'Auto-approve' });
         await expect(details).toContainText('Yes — direct approve');
         await expect(details).toContainText('87% confident');
-        await expect(details).toContainText('security');
-        await expect(details).toContainText('ran');
+        await expect(details.getByRole('listitem')).toHaveText([
+            /^security✓ PassNo security problems found\.$/,
+        ]);
         await expect(details).toContainText('nothing is approved on GitHub');
 
         // The report opens without asking for another decision.
@@ -76,6 +78,75 @@ test.describe('Auto-approve', () => {
         await expect.poll(async () => (await backend.calls('SubmitReview')).length).toBe(1);
         const [sent] = await backend.calls('SubmitReview');
         expect(sent.params).toMatchObject({ ...ownerRepoNumber(PR42), Event: 'APPROVE' });
+    });
+
+    test('the badge’s details say which check held the verdict back, and why', async ({
+        page,
+        backend,
+    }) => {
+        const pr = { owner: 'acme', repo: 'widgets', number: 43 };
+        await backend.setAutoApprove(true);
+        await backend.runAIFeature('auto-approve', pr);
+        await openReview(page, pr, 'Refactor build scripts');
+
+        const badge = page.locator('button.crs-auto-approve-button:visible');
+        await expect(badge).toHaveText('~ Once-over');
+        await badge.click();
+        const details = page.getByRole('dialog', { name: 'Auto-approve' });
+        await expect(details).toContainText('Lowered from yes: rated concerns by architecture.');
+        // How sure the decision was of its yes says nothing about the maybe.
+        await expect(details).not.toContainText('confident');
+        await expect(details.getByRole('listitem')).toHaveText([
+            /^security✓ PassNo security problems found\.$/,
+            /^architecture~ Concerns · 1 annotation1 warning, build\.sh:4: a second copy/,
+            // A check that rates nothing shows that it ran.
+            /^lintran$/,
+        ]);
+    });
+
+    test('a verdict that lands while the review is loading is shown', async ({ page, backend }) => {
+        await backend.setAutoApprove(true);
+        const badge = page.locator('button.crs-auto-approve-button:visible');
+
+        // Has the page's next read of the AI outputs answered before the
+        // decision lands, and the answer arrive after it. Returns when it has.
+        const landDuringNextRead = async (pr: typeof PR42 | { number: number }) => {
+            await backend.holdRuns(true);
+            await backend.runAIFeature('auto-approve', { ...PR42, ...pr });
+            const { promise, resolve } = Promise.withResolvers<void>();
+            const late = async (route: Route) => {
+                const answer = await route.fetch();
+                await backend.holdRuns(false);
+                await page.waitForTimeout(600);
+                await route.fulfill({ response: answer });
+                await page.waitForTimeout(200);
+                resolve();
+            };
+            await page.route('**/api/get-ai-output', late, { times: 1 });
+            return () => promise;
+        };
+
+        const arrived = await landDuringNextRead(PR42);
+        await openReview(page);
+        await arrived();
+        await expect(badge).toHaveText('✓ Auto-approve');
+
+        // And on the next PR, when the page is listening already.
+        const nextArrived = await landDuringNextRead({ number: 43 });
+        await page.getByRole('button', { name: 'Next PR →' }).click();
+        await nextArrived();
+        await expect(badge).toHaveText('~ Once-over');
+    });
+
+    test('the badge’s details fit a phone’s window', async ({ page, backend }) => {
+        await backend.setAutoApprove(true);
+        await backend.runAIFeature('auto-approve');
+        await page.setViewportSize({ width: 390, height: 844 });
+        await openReview(page);
+        await page.locator('button.crs-auto-approve-button:visible').click();
+        const box = await page.getByRole('dialog', { name: 'Auto-approve' }).boundingBox();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(390);
     });
 
     test('Decide again forces a fresh decision', async ({ page, backend }) => {

@@ -98,9 +98,9 @@ const shots: Record<string, (page: Page) => Promise<void>> = {
 
     // The plugins view.
     async plugins(page) {
-        await page.setViewportSize({ width: 1440, height: 540 });
+        await page.setViewportSize({ width: 1440, height: 1000 });
         await page.goto(`${PR}&view=plugins`);
-        await page.getByText('No issues found.').waitFor();
+        await page.getByText('architecture_review').waitFor();
         await settle(page);
         await page.screenshot({ path: `${OUT}/bun-plugins.png` });
     },

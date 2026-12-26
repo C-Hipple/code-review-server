@@ -61,7 +61,7 @@ Model = "anthropic/claude-sonnet-4.5"    # The OpenRouter model to ask for
 
 - `Name` (string, required): Display name for the plugin; unique across plugins
 - `Command` (string, required): Executable name on your `$PATH`
-- `IncludeDiff` (bool, optional): Pass the PR diff via `--diff` flag
+- `IncludeDiff` (bool, optional): Pass the PR diff via `--diff` flag. It is a unified diff with git's own header above each file, so a binary file, a rename or a change of mode is in it too. File names are written out where git would escape them (`café.go`, not `"caf\303\251.go"`)
 - `IncludeHeaders` (bool, optional): Pass PR metadata via `--headers` flag (includes `head_ref` among other fields)
 - `IncludeComments` (bool, optional): Pass PR comments via `--comments` flag
 - `IncludeBranch` (bool, optional): Pass the PR's head branch name via `--branch` flag
@@ -73,8 +73,8 @@ Model = "anthropic/claude-sonnet-4.5"    # The OpenRouter model to ask for
 
 ## Choosing a Model
 
-The bundled LLM plugins — Summarize Diff, Security Check, Style Guidelines and
-Agent Example — call one of two backends:
+The bundled LLM plugins — Summarize Diff, Security Check, Architecture Review,
+Style Guidelines and Agent Example — call one of two backends:
 
 - **`gemini`** (the default): the latest Gemini Flash model
   (`gemini-flash-latest`), with the key in `GEMINI_API_KEY`.
@@ -112,32 +112,34 @@ on `openrouter` any model OpenRouter serves. `ModelFromEnv` keeps Gemini on
 `gemini-flash-latest`, since `CRS_LLM_MODEL` names an OpenRouter model and a
 value exported to the server for OpenRouter reaches a plugin set to Gemini too.
 
-The plugins ask Gemini for structured JSON output where they emit
-[annotations](#plugin-response-contract), and OpenRouter for the same schema
-through its structured outputs. Not every model behind OpenRouter supports
-those, so the prompt also spells out the JSON wanted; a reply that still isn't
-JSON becomes the plugin's body verbatim, without annotations.
+Summarize Diff sends one prompt. It asks Gemini for structured JSON output, and
+OpenRouter for the same schema through its structured outputs. Not every model
+behind OpenRouter supports those, so the prompt also spells out the JSON wanted;
+a reply that still isn't JSON becomes the plugin's body verbatim, without
+annotations.
 
-Style Guidelines is the exception: rather than send one prompt, it gives the
-model tools for searching and reading your style guide and lets it call them
-until it has its answer, so the model must support **tool calling** (Gemini's
-function calling, or OpenRouter's tool calls — most current models do; check
-the model's page on OpenRouter for "tools"). That loop is built into the
-plugin, so you configure it the same way as the others, with a `Provider`,
-`Model` and API key. You don't install or configure an agent: no Claude Code,
-and no `command` provider, which only the [AI features](ai_features.md#providers)
-have. Its answers arrive as tool calls, so it asks for no structured output.
-See [Style Guidelines Plugin](#style-guidelines-plugin).
+The others are agents: they give the model tools for reading the diff and the
+code around it, and let it call them until it has its answer. So the model must
+support **tool calling** (Gemini's function calling, or OpenRouter's tool calls —
+most current models do; check the model's page on OpenRouter for "tools"). That
+loop is built into the plugin, so you configure one the same way as any other,
+with a `Provider`, `Model` and API key. You don't install or configure an agent:
+no Claude Code, and no `command` provider, which only the
+[AI features](ai_features.md#providers) have. Their answers arrive as tool calls,
+so they ask for no structured output.
 
 ## Included Plugins
 
 - **Summarize Diff**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model), to explain what a PR is trying to accomplish and to mark its hotspots. Emits the [response contract](#plugin-response-contract): a markdown body stating the PR's goal and the approach it takes, plus up to four annotations on the lines carrying the key implementation or business logic — the ones that deserve the closest review. Mechanical changes (renames, moved code, formatting) are deliberately left unannotated.
-- **Security Check**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model), to analyze the diff for potential security risks, specifically looking for unprotected sensitive endpoints, hardcoded secrets, or missing security decorators (like `@authenticated`).
-- **Style Guidelines**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model) (it must support tool calling), to check a PR's diff against your style guide — a single Markdown file, or a whole directory of them. It runs two phases, each a tool loop built into the plugin: a reviewer that searches and reads the guide to find violations, then a validator that checks each finding against the guide and drops the ones that are wrong or out of scope, such as a frontend rule applied to backend code. Emits the [response contract](#plugin-response-contract): a markdown body holding the report, plus an annotation on each confirmed violation. It needs only an LLM: `GEMINI_API_KEY`, or on OpenRouter `OPENROUTER_API_KEY` plus a `Model` that supports tool calling. There's no agent to install or configure. See [Style Guidelines Plugin](#style-guidelines-plugin) below.
-- **Agent Example**: The worked example of the [agent harness](#agent-harness): an impact check, run on [the model you choose](#choosing-a-model) (it must support tool calling). It reads the PR's diff, follows what the PR changes into the rest of the checkout with the standard tools — the callers of a changed function, the tests around it, a file's history — and reports where the PR is likely to break something, each finding annotated on the line that causes it. Then it asks the [decisions API](#decisions) how likely the PR is to break something, and puts the probability in the report. Needs `IncludeDiff` and, for the checkout, `IncludeHeaders`; a requested run (`explicit` or `rerun`) gets twice the turns. Source in `cmd/agent_example`.
-- **Claude Review**: Runs `claude -p "review PR #<number> on repo <owner>/<repo>" --model sonnet` via the Claude CLI. Written in Zig. Build with `zig build` inside `cmd/claude_review/` and place the resulting binary on your `$PATH`.
+- **Security Check** (`security_check`): A security review. It looks for what someone could now read, change, run or break because of the PR: missing sign-in and permission checks, untrusted text reaching a query, a shell or a page, leaked secrets, unsafe CI jobs and dependencies. Rates the PR.
+- **Architecture Review** (`architecture_review`): Judges how the PR is built: whether it fits the codebase and the rules the repository states, builds again what is already there, needs more machinery than its problem, or commits the project to something hard to undo. Rates the PR.
+- **Style Guidelines** (`style_guidelines`): Checks the lines a PR adds against your style guide — a single Markdown file, or a whole directory of them. Rates the PR. See [Style Guidelines Plugin](#style-guidelines-plugin) below.
+- **Agent Example**: The worked example of the [agent harness](#agent-harness): an impact check, run on [the model you choose](#choosing-a-model) (it must support tool calling). It reads the PR's diff, follows what the PR changes into the rest of the checkout with the standard tools — the callers of a changed function, the tests around it, a file's history — and reports where the PR is likely to break something, each finding annotated on the line that causes it. Then it asks the [decisions API](#decisions) how likely the PR is to break something, and puts the probability in the report. It gives no rating. Needs `IncludeDiff` and, for the checkout, `IncludeHeaders`; a requested run (`explicit` or `rerun`) gets twice the turns. Source in `cmd/agent_example`.
+- **Claude Review** (`claude_review`): Has the `claude` CLI review the PR, so it needs Claude Code installed and signed in on the server's machine. Gives no rating.
 
-Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`), plus `--poll-token` if they answer with [intermediate responses](#long-running-plugins).
+The three that rate the PR share an engine: one agent looks for problems, a second one takes each back to the code and drops what doesn't hold up. Their ratings are made for [auto-approve](ai_features.md#auto-approve). **[Review Plugins](review_plugins.md)** says what each looks at, what its ratings mean and how to use them together. All three need `IncludeDiff` and `IncludeHeaders`, and a [model](#choosing-a-model) that supports tool calling.
+
+Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`), plus `--poll-token` if they answer with [intermediate responses](#long-running-plugins). A plugin that should work on very large PRs also takes the [file forms](#large-pull-requests) of the content flags.
 
 ## Call Types
 
@@ -154,24 +156,39 @@ Every invocation carries a `--call-type` flag naming why the plugin is being run
 
 Both `explicit` and `rerun` mean the run was asked for — by a person, or by a section configured to always run the plugin — which is the signal worth acting on: skip a cached result, spend a larger model budget, or re-fetch external state that an `automatic` run would have reused. The distinction between the two says whether the configuration makes the run a requested one (`explicit`: a deferred plugin, or a section that always runs it) or the plugin was rerun on top of work it does routinely (`rerun`).
 
-Go plugins in this repository can use `internal/pluginkit` rather than parsing the value by hand:
+Go plugins in this repository can use `internal/pluginkit` rather than parsing the value by hand. `RegisterInputFlags` declares it with every other flag the server passes:
 
 ```go
-callType := pluginkit.RegisterCallTypeFlag() // declares --call-type
+inputs := pluginkit.RegisterInputFlags() // --owner, --repo, --number, --call-type, --diff, ...
 flag.Parse()
 
-if callType().Requested() {
+in, err := inputs()
+if in.CallType.Requested() {
     // A person asked for this run — redo the expensive work.
 }
 ```
 
-`ParseCallType` maps an unrecognised or empty value to `automatic`, so a plugin built against a different server version keeps working. It maps `poll` to `CallTypePoll`, which is never `Requested()`: a poll continues a run rather than being a new request (see [Long-Running Plugins](#long-running-plugins)). Plugins that don't act on the value can still call `pluginkit.RegisterCallTypeFlag()` and discard the result, purely so `flag.Parse` accepts the flag — that's what the bundled `summarize_diff`, `security_check`, `style_guidelines` and `claude_review` plugins do.
+`ParseCallType` maps an unrecognised or empty value to `automatic`, so a plugin built against a different server version keeps working. It maps `poll` to `CallTypePoll`, which is never `Requested()`: a poll continues a run rather than being a new request (see [Long-Running Plugins](#long-running-plugins)). A plugin that parses the rest of its flags itself can call `pluginkit.RegisterCallTypeFlag()` for this one alone, and discard the result if it doesn't act on the value.
 
 ## Writing a Plugin
 
 You can write a plugin in any language you like. The only requirement is that the binary must be discoverable on your `$PATH`.
 
 The `example_plugin` included in this repository demonstrates the interface and potential options.
+
+### Large Pull Requests
+
+The server passes a plugin's inputs as command-line arguments, and systems limit those: Linux refuses any single argument of 128 KiB or more, and macOS a command line of more than 1 MiB in all. A large PR's diff outgrows that. When the system refuses the command line, the server runs the plugin with whatever is over 32 KB in files instead:
+
+| Instead of        | The plugin gets                                          |
+|-------------------|----------------------------------------------------------|
+| `--diff <diff>`   | `--diff-file <path>`: a file holding what the flag would |
+| `--headers <json>`  | `--headers-file <path>`                                |
+| `--comments <json>` | `--comments-file <path>`                               |
+
+The files are private to the server's user and are deleted when the plugin exits. This only ever happens on a run that couldn't have started otherwise, so a plugin that doesn't take these flags loses nothing: it fails on those PRs as it did before, with an error naming the flag. In Go, `pluginkit.RegisterInputFlags()` declares both forms and reads whichever came.
+
+### Output
 
 When your plugin runs, its standard output (stdout) is captured and stored in the database. Clients can then retrieve and display this output when you are reviewing a PR. For example, in the web client, plugin outputs appear in a dedicated "Plugins" section for each PR.
 
@@ -205,13 +222,15 @@ res, err = agent.Run(ctx, pluginkit.Task{
 })
 ```
 
-Each `Run` is a fresh conversation, so a plugin with several phases — find, then verify — runs several, on the same model or different ones. The loop asks the model for a turn, runs the tools it calls and hands back their results, until it answers. On its last turn (`MaxTurns`, 20 by default), or once the context's deadline is closer than `FinishReserve` (45 seconds), the model is made to answer: to call the submit tool, or to write its answer without calling any. Tool calls and the turns before the last stop at the deadline less the reserve — a turn the model is still on then is asked again, as the last — so the answer always has that time. A tool's error, a panic in one, an unknown tool name or a call that outlasts `ToolTimeout` (two minutes; a tool that ignores its context is left behind rather than waited for) goes back to the model as the call's result rather than ending the run; each result is cut to `MaxToolOutput` bytes (30,000), since the whole conversation is resent each turn. `Log: os.Stderr` writes a line per turn and tool call. `Result` carries the answer, the turns and every call made.
+Each `Run` is a fresh conversation, so a plugin with several phases — find, then verify — runs several, on the same model or different ones. The loop asks the model for a turn, runs the tools it calls and hands back their results, until it answers. On its last turn (`MaxTurns`, 20 by default), or once the context's deadline is closer than `FinishReserve` (45 seconds), the model is made to answer: to call the submit tool, or to write its answer without calling any. Tool calls and the turns before the last stop at the deadline less the reserve — a turn the model is still on then is asked again, as the last — so the answer always has that time. A tool's error, a panic in one, an unknown tool name or a call that outlasts `ToolTimeout` (two minutes; a tool that ignores its context is left behind rather than waited for) goes back to the model as the call's result rather than ending the run; each result is cut to `MaxToolOutput` bytes (30,000), since the whole conversation is resent each turn. `Log: os.Stderr` writes a line per turn and tool call. `Result` carries the answer, the turns and every call made. A run is many requests, and one that fails ends it; with `RetryWaits` set, a request that failed for the moment (a rate limit, an overloaded server, a lost connection: `pluginkit.Transient`) is sent again after each wait.
+
+What the model reads has its invisible characters written out, as `<U+202E>`: a diff can hold instructions only a model would see, or code that shows as something else than it is.
 
 The standard tools, each on only when `ToolOptions` gives what it needs:
 
 | Tool | Needs | What it does |
 |------|-------|--------------|
-| `read_file` | `Workspace` | A file, numbered, 400 lines a call (`start_line`/`end_line` for a part) |
+| `read_file` | `Workspace` | A file, numbered, 400 lines a call (`start_line`/`end_line` for a part). A call that can't return all it was asked for says where to read on |
 | `list_directory` | `Workspace` | A directory's entries, with sizes |
 | `find_files` | `Workspace` | Paths matching a glob (`**` across directories; `*.go` matches anywhere) |
 | `search_code` | `Workspace` | grep over the checkout: an RE2 pattern, a path or glob to narrow it, case-insensitive, context lines |
@@ -224,13 +243,44 @@ The standard tools, each on only when `ToolOptions` gives what it needs:
 | `run_command` | `Workspace` and `Commands` | A command line starting with one of `Commands` (`"go test"`, `"go vet"`), run without a shell, its output and exit status back |
 | `delegate` | `Agent.DelegateTool` | A self-contained question for a subagent with the same model and tools; only its answer comes back |
 
-The file and git tools read the checkout and write nothing. A path is relative to the checkout and stays inside it: `..`, an absolute path elsewhere and a symlink out of it (which a PR could add) are refused, and so is the `.git` directory, whose config can hold credentials, in any case (`.GIT` is the same directory on macOS and Windows) and by any other name for it the filesystem has — history goes through the git tools, which take only revisions and paths, never options, and run no external diff or textconv program. In a git checkout, what git ignores is out of reach too, since a local clone's ignored files (a `.env`, local config, keys) can hold secrets: `read_file` refuses such a file, or a symlink to one, `list_directory` leaves them out and `find_files` and `search_code` never see them; a file git tracks is read whatever `.gitignore` says. A path git can't answer for (inside a submodule) is refused, and a search fails rather than walk the directory when git can't list the files. `WorkspaceFor` opens the PR's worktree when the server has one, at the PR's head, and otherwise the repository's local clone, which may be on another commit; `Workspace.Describe()` says which for the prompt. With neither, a plugin can still give the agent the diff tools.
+The file and git tools read the checkout and write nothing. A path is relative to the checkout and stays inside it: `..`, an absolute path elsewhere and a symlink out of it (which a PR could add) are refused, and so is the `.git` directory, whose config can hold credentials, in any case (`.GIT` is the same directory on macOS and Windows) and by any other name for it the filesystem has — history goes through the git tools, which take only revisions and paths, never options, and run no external diff or textconv program. In a git checkout, what git ignores is out of reach too, since a local clone's ignored files (a `.env`, local config, keys) can hold secrets: `read_file` refuses such a file, or a symlink to one, `list_directory` leaves them out and `find_files` and `search_code` never see them; a file git tracks is read whatever `.gitignore` says. A path git can't answer for (inside a submodule) is refused, and a search fails rather than walk the directory when git can't list the files. A git checkout that git can't read at all, because it isn't installed or refuses one that belongs to somebody else, isn't opened. `WorkspaceFor` opens the PR's worktree when the server has one, at the PR's head, and otherwise the repository's local clone, which may be on another commit; `Workspace.Describe()` says which for the prompt. With neither, a plugin can still give the agent the diff tools.
 
 `run_command` is off unless the plugin lists the commands it allows: a test or a build runs the PR's code, so offer it only on repositories whose PRs you trust. It runs in the checkout with a timeout (`CommandTimeout`, two minutes by default) that stops the command's whole process group. A plugin inherits the server's whole environment, so every variable whose name looks secret — containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `AUTH` and the like (`GEMINI_API_KEY`, `CRS_GITHUB_TOKEN`, `JIRA_API_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `SSH_AUTH_SOCK`, ...) — is kept out of the command's environment, except a few toolchain settings that only look secret (Go's `GOPRIVATE` and `GOAUTH`, git's `GIT_AUTHOR_*`); a secret in a variable named otherwise, such as a database URL with a password in it, is not.
 
 A plugin can add tools of its own beside these — `style_guidelines` gives its agent tools that search and read the style guide — as `pluginkit.Tool`s: a `ChatTool` (name, description, parameters `Schema`) and a `Run` function. `agent_example` is a complete agentic plugin on the harness, decisions included.
 
 The harness also holds a conversation over several runs, which is how the review chat's [built-in agent](configuration.md#the-built-in-agent-preferred) runs on it: `agent.Start()` opens one and `agent.Converse(ctx, conv, task)` runs a turn of it, the model seeing everything said before; `Task.Images` attach images to the turn's prompt, `Agent.OnStep` reports each text, tool call and result as the turn goes, and `Chat.Transcript()` saves a conversation that `Model.ResumeChat` carries on later.
+
+A plugin that vouches for a PR has to know what the model never saw. `pluginkit.NewDiffView(diff)` puts as much of the diff as fits in the prompt (`Inline`), gives the model the diff tools for the rest (`Tools`), and says afterwards which files it left unread (`Unread`).
+
+### Review Engine
+
+`internal/reviewkit` is what [Security Check, Architecture Review and Style Guidelines](review_plugins.md) run on. A plugin says what to look for; the engine does the rest: two agents, one that finds problems and one that confirms or dismisses each, then the report, the annotations and the rating.
+
+```go
+func main() {
+    reviewkit.Main(func(in reviewkit.Input) (reviewkit.Reviewer, error) {
+        return reviewkit.Reviewer{
+            Title:    "Accessibility Review",
+            Noun:     "accessibility problems",
+            Find:     reviewkit.Phase{System: findSystem, Instructions: findInstructions},
+            Validate: reviewkit.Phase{System: validateSystem, Instructions: validateInstructions},
+            Severity: reviewkit.Scale{
+                Error:   "someone can't use the page at all",
+                Warning: "someone can use it only with difficulty",
+                Info:    "a suggestion",
+            },
+            Topic:         reviewkit.Field{Name: "category", Label: "category", Description: "The kind of problem."},
+            Basis:         reviewkit.Field{Name: "evidence", Label: "evidence", Description: "What shows it, with a file:line."},
+            NeedsCheckout: true,
+        }, nil
+    })
+}
+```
+
+The rating follows from the findings, not from the model's opinion of the PR: a confirmed `error` is *block*, a confirmed `warning` *concerns*, anything less *pass*. It is never better than *concerns* when the review can't vouch for the PR: a finding was neither confirmed nor dismissed, part of the diff went unread, there was no checkout (`NeedsCheckout`), or the PR changes something a person should always look at (`Areas`). `cmd/architecture_review` is the example to copy: its `review.go` is all there is to it but for finding the repository's own guidance.
+
+To see each turn of a review, run the plugin by hand with `--verbose`. To see how its ratings sort past PRs, name it in `--plugins` of [`validate_reviewers`](review_plugins.md#validating-the-reviews).
 
 ### Decisions
 
@@ -259,7 +309,7 @@ Decisions and the agent harness go together: the agent investigates and writes u
 
 ## Plugin Response Contract
 
-A plugin's stdout can be plain text, but a plugin may instead emit a JSON document matching the response contract. This lets it declare how its body should be rendered and attach line-level annotations to the PR diff:
+A plugin's stdout can be plain text, but a plugin may instead emit a JSON document matching the response contract. This lets it declare how its body should be rendered, attach line-level annotations to the PR diff, and rate how ready the PR is to be approved without a full review:
 
 ```json
 {
@@ -269,7 +319,8 @@ A plugin's stdout can be plain text, but a plugin may instead emit a JSON docume
   },
   "annotations": [
     {"filename": "test.py", "line": 75, "severity": "warning", "content": "this line looks wrong"}
-  ]
+  ],
+  "auto_approve": {"rating": "concerns", "notes": "Have a look at line 75 of test.py first."}
 }
 ```
 
@@ -293,6 +344,27 @@ Each annotation anchors a remark to a line of a file in the PR:
 
 Annotations without a `filename` or a positive `line` are dropped, since they can't be anchored to the diff.
 
+### `auto_approve` Object (optional)
+
+A plugin that judges the PR can say how ready it is to be approved without a full review, going by what the plugin checks and nothing else:
+
+| Field    | Type   | Description                                                                 |
+|----------|--------|-----------------------------------------------------------------------------|
+| `rating` | string | `pass`, `concerns` or `block` (case-insensitive)                            |
+| `notes`  | string | Why, for the person deciding: a sentence or two of markdown                 |
+
+| Rating     | What the plugin is saying                                            | The most [auto-approve](ai_features.md#auto-approve) can then say |
+|------------|----------------------------------------------------------------------|------------------|
+| `pass`     | Nothing I check stands in the way                                    | yes              |
+| `concerns` | A person should look before this is approved, and the notes say at what | maybe          |
+| `block`    | This shouldn't be approved as it stands                              | no               |
+
+The web, Emacs and Chrome clients show the rating and its notes with the plugin's output on any PR. In a section with `AutoApprove` on that names the plugin in `AutoApprovePlugins`, the rating also bounds the verdict, however sure the decision was; a rating never raises it.
+
+Leave the section out if the plugin doesn't judge that. A summary, say, has no opinion on whether to approve, and a plugin without a rating doesn't limit the verdict: the decision reads its output instead. A section that is there but whose `rating` is missing or not one of the three counts as `concerns`, and its notes say so, since a typo shouldn't be able to pass a PR. The rating of a run that failed, or of an [intermediate response](#intermediate-responses), is ignored.
+
+Rate only what the run established. A plugin that couldn't read part of the diff, or whose service was down, should say `concerns` and why, or exit with an error (a check that didn't run also holds the verdict at *maybe*): `pass` is a claim that it looked.
+
 ### `result_state` and `poll_token` (optional)
 
 A plugin whose work outlives its run (an external job, say) can answer with `"result_state": "intermediate"` and a `poll_token`. The server then polls it for the result. See [Long-Running Plugins](#long-running-plugins). A response without `result_state` is the plugin's result, as every response was before polling existed.
@@ -307,11 +379,15 @@ Output that doesn't match the contract — plain text, invalid JSON, JSON withou
 
 so existing plugins keep working unchanged. The exception is an [intermediate response](#intermediate-responses): its body is optional, and one it lacks shows as empty. The raw stdout is always stored and returned as-is in the `result` field of `GetPluginOutput`; parsing happens when results are served to clients.
 
+In Go, `pluginkit.MarkdownResponse(body, annotations).WithAutoApprove(pluginkit.RatingConcerns, notes)` builds the response, and `pluginkit.WorseRating` combines two judgements into one.
+
 Annotations from every successfully executed plugin for a PR are also aggregated into the `annotations` field of the `GetPR` response (each tagged with the plugin's name), so clients can render them into the diff.
 
 ### Rendering in the Web Client
 
 The web client renders a `markdown` body as markdown and an `html` body inside a sandboxed frame that inherits the current theme. The frame withholds `allow-scripts`, so scripts and inline event handlers in a plugin's HTML never execute — plugin bodies are often LLM-generated text derived from a PR's diff and description, which is not trusted markup.
+
+A plugin that [rates the PR](#auto_approve-object-optional) has the rating as a pill beside its name (✓ Pass, ~ Concerns, ✗ Block), and its notes above the body.
 
 Annotations are listed beneath each plugin's body on both the plugin output page and the review view's plugin drawer, sorted by file and line.
 
@@ -327,7 +403,7 @@ The diff reads annotations from the plugin results it has loaded, so rerunning a
 
 ### Rendering in the Emacs Client
 
-Plugin output buffers show each plugin's parsed body (instead of its raw stdout, which is JSON for contract-emitting plugins), with the plugin's annotations listed beneath the body sorted by file and line.
+Plugin output buffers show each plugin's parsed body (instead of its raw stdout, which is JSON for contract-emitting plugins), under the plugin's rating of the PR and its notes when it gives one, with its annotations listed beneath the body sorted by file and line.
 
 Annotations also render inline in the review buffer's diff, from the `annotations` aggregate on the `GetPR` reply. They are inserted after the diff has been washed with git-delta — the same way review comments are — so the washer's syntax highlighting is unaffected. Annotations start collapsed: an annotated line carries a right-aligned `<A: plugin>` indicator, and placing the cursor on such a line previews the annotations in the echo area. Toggling comments open with `H` expands annotations along with them; `A` toggles annotations on their own.
 
@@ -347,7 +423,7 @@ A line carrying several annotations prompts for which one to file. Annotations t
 
 ### Rendering in the Chrome Extension
 
-The [Chrome extension](clients.md#chrome-extension) shows a card per configured plugin in its PR view, with the plugin's status — not run yet, on demand (a deferred plugin nobody has asked for), running, success or failed — and a count of its annotations. Expanding a card shows the parsed body: `markdown` is rendered with raw HTML dropped and the rest sanitized, and `html` goes in a sandboxed frame without `allow-scripts`, styled to follow the panel's light or dark theme, whose links open in a new tab. A plugin whose output has no recognised `body_type` has its raw stdout rendered as markdown.
+The [Chrome extension](clients.md#chrome-extension) shows a card per configured plugin in its PR view, with the plugin's status — not run yet, on demand (a deferred plugin nobody has asked for), running, success or failed — its rating of the PR when it gives one, and a count of its annotations. The rating's notes are what a collapsed card shows, and stand above the body in an expanded one. Expanding a card shows the parsed body: `markdown` is rendered with raw HTML dropped and the rest sanitized, and `html` goes in a sandboxed frame without `allow-scripts`, styled to follow the panel's light or dark theme, whose links open in a new tab. A plugin whose output has no recognised `body_type` has its raw stdout rendered as markdown.
 
 Annotations are listed beneath the body, sorted by file and line. The extension doesn't render the diff, so each one links to its line in GitHub's own Files changed tab instead (`https://github.com/<owner>/<repo>/pull/<n>/files#diff-<sha256 of the path>R<line>`, the anchor GitHub gives a line on the head side).
 
@@ -568,6 +644,8 @@ The `style_guidelines` plugin checks PR diffs against your own style rules, writ
 
 All it needs besides the guide is an LLM: a Gemini API key, or an OpenRouter key and model. The plugin drives the model itself, letting it search and read the guide as it works, so there's no Claude Code or other agent to install or configure.
 
+Like the other [review plugins](review_plugins.md), it rates the PR for [auto-approve](ai_features.md#auto-approve).
+
 ### Setup
 
 1. **Install the binary:**
@@ -649,7 +727,7 @@ All it needs besides the guide is an LLM: a Gemini API key, or an OpenRouter key
 
 ### How It Works
 
-The tool loop is the plugin kit's [agent harness](#agent-harness), compiled into the plugin, and the plugin runs it twice on the model its entry names. In each phase the model is given the PR's title and description, its diff with head-side line numbers, and the guide, plus two tools for reading the guide:
+The plugin runs on the [review engine](#review-engine), in two phases on the model its entry names. In each the model is given the PR's title and description, its diff with head-side line numbers, and the guide, plus two tools for reading the guide:
 
 - `search_style_guide` — a case-insensitive regular expression search over the guide (or one file of it), returning `file:line: text` for each match.
 - `read_style_guide` — a guide file, or a range of its lines, numbered.
@@ -658,21 +736,24 @@ With `IncludeHeaders` and a local clone of the repository, it also gets the harn
 
 A guide of up to about 40 KB goes into the prompt whole; a larger one is given as an index of its files and their headings, and the model reads the sections that bear on the diff with the tools. Each phase ends when the model calls its submit tool; the loop checks the answer and hands any problem back as the tool's result, so the model can correct it and submit again.
 
-1. **Review** (`submit_findings`, up to 12 turns). The model finds the rules that apply to each changed file and submits up to 25 candidate findings, each naming the file and line, a severity, the guide file and the rule it breaks. Only lines the PR adds can be flagged: a finding on a file that isn't in the diff, a line the diff doesn't show, or an unchanged line is sent back to be fixed.
-2. **Validation** (`submit_verdicts`, up to 10 turns). A fresh conversation, told to be skeptical, takes each candidate back to the guide and the diff and confirms it only if the rule exists as cited, applies to that file (a frontend rule on backend code, a Python rule on Go, or a test convention on production code is rejected), is actually broken by the line, and isn't a duplicate. It can adjust the severity and rewrite the remark. A candidate it gives no verdict is treated as rejected. A review with no candidates skips this phase.
+1. **Review** (`submit_findings`, up to 12 turns). The model finds the rules that apply to each changed file and submits up to 25 candidate findings, each naming the file and line, a severity, the guide file and the rule it breaks. Only lines the PR adds can be flagged: a finding on a file that isn't in the diff, a line the diff doesn't show, or an unchanged line is sent back to be fixed. One that is still wrong on the last turn skips validation and stays unconfirmed.
+2. **Validation** (`submit_verdicts`, up to 10 turns). A fresh conversation, told to be skeptical, takes each candidate back to the guide and the diff and confirms it only if the rule exists as cited, applies to that file (a frontend rule on backend code, a Python rule on Go, or a test convention on production code is rejected), is actually broken by the line, and isn't a duplicate. It can adjust the severity and rewrite the remark. A candidate it gives no verdict stays unconfirmed. A review with no candidates skips this phase.
 
 On its last turn, or when the phase's deadline is under 45 seconds away, the model is made to call the submit tool. The whole run is bounded at 4½ minutes, inside the server's 5-minute plugin timeout, with the review phase getting at most 2½ of them.
 
 ### Output
 
-The plugin emits the [response contract](#plugin-response-contract).
+The plugin emits the [response contract](#plugin-response-contract): a report, annotations and a rating.
 
-Its markdown body is a report with:
+The markdown body is the report, with:
 - The validator's overall assessment of the diff's compliance
 - The confirmed violations, worst first, each with its file and line, severity, remark and the guide rule it breaks
+- The unconfirmed ones, which nobody could validate, each with the reason
 - The findings dismissed on validation, each with the reason — so you can see what was filtered out, and spot a guide rule whose scope needs stating more clearly
 - A footer naming the guide it read, the model, and the turns and tool calls each phase took
 
 Alongside the report it returns up to ten annotations — the most severe confirmed violations — so they render inline in the diff as well as in the report. Each annotation says what's wrong and how to fix the line, followed by the guide file it comes from, with a severity of `info` for a nit, `warning` for a clear violation, or `error` for one that breaks a rule the guide states as a hard requirement. Dismissed findings are never annotated.
 
-If the validation phase fails (an API error, or the model never submits), the report lists the candidates as unconfirmed and no annotations are returned, rather than putting unchecked findings in the diff. If the review phase fails, the plugin prints the error and exits non-zero, as before. A diff with no parseable hunks can't be anchored, so it yields no annotations, and the report alone is returned.
+The rating is `block` with a confirmed `error`, `concerns` with a confirmed `warning`, and `pass` with nothing worse than a nit. It is at most `concerns` when a finding was neither confirmed nor dismissed, or part of the diff went unread.
+
+If the validation phase fails (an API error, or the model never submits), the report lists the candidates as unconfirmed and no annotations are returned, rather than putting unchecked findings in the diff. If the review phase fails, or the diff names no files, the plugin prints the error and exits non-zero, and there is no rating.

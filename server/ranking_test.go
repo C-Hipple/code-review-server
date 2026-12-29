@@ -154,6 +154,32 @@ func TestRankSectionsOrdersTheSection(t *testing.T) {
 	}
 }
 
+func TestRankSectionsReadsThePRSizeFromItsDiff(t *testing.T) {
+	db, fake := rankingFixture(t, "Small ones first.")
+	// As a workflow cycle caches a PR it listed: metadata with no size.
+	if err := db.UpsertPRMetadataCache("acme", "widgets", 1, `{"number":1,"title":"Add a greeting"}`); err != nil {
+		t.Fatalf("seeding metadata: %v", err)
+	}
+	if err := db.UpsertPullRequest(1, "widgets", "sha-1", "base-1", aiTestDiff); err != nil {
+		t.Fatalf("seeding the diff: %v", err)
+	}
+	// No diff cached: the size the metadata has.
+	if err := db.UpsertPRMetadataCache("acme", "widgets", 2, `{"number":2,"title":"Cut it","additions":9,"deletions":8,"changed_files":7}`); err != nil {
+		t.Fatalf("seeding metadata: %v", err)
+	}
+
+	RankSections()
+	if fake.calls() != 1 {
+		t.Fatalf("decisions calls = %d, want 1", fake.calls())
+	}
+	input := fake.asked[0].Input[0].Text
+	for _, want := range []string{"- Size: +3 −1 across 2 files", "- Size: +9 −8 across 7 files"} {
+		if !strings.Contains(input, want) {
+			t.Errorf("the input lacks %q:\n%s", want, input)
+		}
+	}
+}
+
 func TestRankSectionsAsksAgainOnlyWhenSomethingChanged(t *testing.T) {
 	db, fake := rankingFixture(t, "Releases first.")
 	RankSections()

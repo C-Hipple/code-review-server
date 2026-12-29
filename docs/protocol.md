@@ -384,7 +384,7 @@ AI annotations come from [`GetAIOutput`](#rpchandlergetaioutput).
 | `release_status`       | string   | Release status from the configured release check command, if any |
 | `review_ease`          | string   | How easy the PR is to review: `easy`, `medium`, or `hard`. Empty unless the [review-ease](ai_features.md#review-ease) AI feature is enabled and has rated the PR |
 | `auto_approve`         | object   | The [auto-approve](ai_features.md#auto-approve) verdict on the PR, when a section holding it turns `AutoApprove` on; absent otherwise. See [the auto-approve object](#auto-approve-object) |
-| `changed_files`        | int      | Number of files changed by the PR                         |
+| `changed_files`        | int      | Number of files changed by the PR. This and the two below are counted from the diff, or are what the forge last reported when there is no diff |
 | `additions`            | int      | Lines added by the PR                                     |
 | `deletions`            | int      | Lines removed by the PR                                   |
 | `diff_breakdown`       | object   | The PR's size split into tests and the rest, counted from the diff for each reply: `code` and `tests`, each `{files, additions, deletions}`, and `test_files`, the paths counted under `tests` (judged by file name and directory: `*_test.go`, `*.test.ts`, `tests/`, ...). `code` is everything else, docs and lockfiles included. Absent when there is no diff |

@@ -260,11 +260,14 @@ export function otherAgents(
 /**
  * The models of `backend` a session on `current` can be carried over to: the
  * others that can run. An empty ID, a session's or the agent's own default's,
- * stands for the model it runs.
+ * stands for `default_model`, unless the agent's own default can't run: then
+ * `default_model` is what new sessions get in its place, and a session on the
+ * default can be carried over to it.
  */
 export function otherModels(backend: ChatBackendInfo | undefined, current: string): ChatModel[] {
     if (!backend?.available) return [];
-    const runs = (id: string) => id || backend.default_model;
+    const ownDefaultRuns = !backend.models.find(m => !m.id)?.unavailable;
+    const runs = (id: string) => id || (ownDefaultRuns ? backend.default_model : '');
     return backend.models.filter(m => !m.unavailable && runs(m.id) !== runs(current));
 }
 

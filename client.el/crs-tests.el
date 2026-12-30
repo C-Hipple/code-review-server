@@ -4178,6 +4178,39 @@ the transcript, so the transcript's `read-only' must not rely on it."
           (should (equal crs--chat-id "chat-2"))
           (should (equal crs--chat-last-models '(("builtin" . "")))))))))
 
+(ert-deftest crs-test-chat-select-model-when-the-default-cannot-run ()
+  "A session on a default that can't run any more can go to the one new sessions get."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends"
+         . ((backends
+             . [((id . "builtin") (name . "Built-in agent") (available . t) (builtin . t)
+                 (models . [((id . "") (name . "Default (gemini-flash-latest)") (provider . "Gemini")
+                             (unavailable . "GEMINI_API_KEY isn't set"))
+                            ((id . "openrouter:vendor/m") (name . "vendor/m") (provider . "OpenRouter"))])
+                 (default_model . "openrouter:vendor/m"))])
+            (agent . "builtin")))
+        ("RPCHandler.ListChats" . ((chats . [])))
+        ("RPCHandler.ForkChat" . ((okay . t) (chat . ,(crs-test--chat 'id "chat-2" 'backend "builtin"
+                                                                      'model "openrouter:vendor/m"
+                                                                      'forked_from "chat-1")))))
+    (let ((crs--chat-last-models nil))
+      (with-current-buffer (crs-chat "acme" "widgets" 42)
+        (should (equal crs--chat-model "openrouter:vendor/m"))
+        (setq crs--chat (crs-test--chat 'backend "builtin" 'model "")
+              crs--chat-id "chat-1")
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) "vendor/m · OpenRouter"))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (crs-chat-select-model))
+        (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                       "[{\"ChatID\":\"chat-1\",\"Agent\":\"builtin\",\"Model\":\"openrouter:vendor/m\"}]"))
+        (should (equal crs--chat-id "chat-2"))
+        ;; The session is on it now: picking it again has nothing to fork.
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) "vendor/m · OpenRouter"))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Nothing to fork"))))
+          (crs-chat-select-model))))))
+
 (ert-deftest crs-test-chat-new-server-reads-again ()
   "A new server's subscription re-reads the agents and each open chat."
   (crs-test--with-chat

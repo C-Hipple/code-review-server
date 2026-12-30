@@ -54,6 +54,7 @@ import {
     type Chat,
     type ChatBackendInfo,
     type ChatMessage,
+    type ChatModel,
     type ChatSummary,
 } from './chat_utils';
 
@@ -140,6 +141,16 @@ describe('an agent with models of several providers', () => {
         // Claude's default is sonnet here, so the two are one.
         expect(ids(claude, 'sonnet')).toEqual(['opus']);
         expect(ids({ ...reviewer, available: false }, '')).toEqual([]);
+        // The agent's own default can't run any more: new sessions get the
+        // first model that can, which a session on the default isn't on.
+        const [own, ...rest] = reviewer.models as [ChatModel, ...ChatModel[]];
+        const keyless: ChatBackendInfo = {
+            ...reviewer,
+            models: [{ ...own, unavailable: 'no key' }, ...rest],
+            default_model: 'gemini-2.5-pro',
+        };
+        expect(ids(keyless, '')).toEqual(['gemini-2.5-pro']);
+        expect(ids(keyless, 'gemini-2.5-pro')).toEqual([]);
         expect(otherModels(undefined, '')).toEqual([]);
     });
 });

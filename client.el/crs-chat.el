@@ -175,10 +175,15 @@ default."
         (t (or (cdr (assq 'default_model backend)) ""))))
 
 (defun crs--chat-model-run (backend model)
-  "The model BACKEND runs for MODEL, an ID: its default when that is empty."
-  (if (and (stringp model) (not (string-empty-p model)))
-      model
-    (or (cdr (assq 'default_model backend)) "")))
+  "The model BACKEND runs for MODEL, an ID: its default when that is empty.
+Empty still when BACKEND's own default can't run: its `default_model' is
+then what new sessions get in its place, not what one on the default runs."
+  (cond ((and (stringp model) (not (string-empty-p model))) model)
+        ((seq-find (lambda (m) (and (equal (cdr (assq 'id m)) "")
+                                    (crs--chat-model-problem m)))
+                   (crs--chat-models backend))
+         "")
+        (t (or (cdr (assq 'default_model backend)) ""))))
 
 (defun crs--chat-model-label (backend model)
   "How MODEL reads: its name in BACKEND's list, else its ID, else \"Default\"."

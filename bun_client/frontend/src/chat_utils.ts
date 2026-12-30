@@ -4,8 +4,9 @@
 // agents installed on the machine (Claude Code, Antigravity, any ACP agent)
 // are fallbacks. The server config defines the agents and names the default
 // ([Chat] Agent, else the first available, built-in first), which a new
-// session starts with; the reviewer can pick another, or carry a session over
-// to one by forking it. A message
+// session starts with; the reviewer can pick another, and one of its models
+// (the built-in agent's can be on Gemini and OpenRouter both), or carry a
+// session over to either by forking it. A message
 // can attach images — pasted, dropped or picked — which the agent sees with
 // it. See docs/protocol.md#review-chat for the RPCs these types mirror.
 
@@ -15,6 +16,14 @@ import { API_BASE } from './api';
 export interface ChatModel {
     id: string;
     name: string;
+    /**
+     * The LLM API it is on ("Gemini", "OpenRouter"), for the built-in agent,
+     * which can offer models of both; absent for an agent that reaches its
+     * models itself.
+     */
+    provider?: string;
+    /** Why it can't run on the server (its provider's API key isn't set, say); absent when it can. */
+    unavailable?: string;
 }
 
 /** What ListChatBackends says: every agent, and the default. */
@@ -248,11 +257,71 @@ export function otherAgents(
     return (backends ?? []).filter(b => b.available && b.id !== current);
 }
 
-/** The model to preselect for `backend`: the remembered one if it offers it, else its default. */
+/**
+ * The models of `backend` a session on `current` can be carried over to: the
+ * others that can run. An empty ID, a session's or the agent's own default's,
+ * stands for `default_model`, unless the agent's own default can't run: then
+ * `default_model` is what new sessions get in its place, and a session on the
+ * default can be carried over to it.
+ */
+export function otherModels(backend: ChatBackendInfo | undefined, current: string): ChatModel[] {
+    if (!backend?.available) return [];
+    const ownDefaultRuns = !backend.models.find(m => !m.id)?.unavailable;
+    const runs = (id: string) => id || (ownDefaultRuns ? backend.default_model : '');
+    return backend.models.filter(m => !m.unavailable && runs(m.id) !== runs(current));
+}
+
+/** An agent's models as a picker lists them. */
+export interface ModelGroups {
+    /** Listed first, outside any group: the agent's default, or every model when all are on one provider. */
+    top: ChatModel[];
+    /** The rest by provider, in the order the agent lists them. */
+    groups: { provider: string; models: ChatModel[] }[];
+}
+
+/** `models` grouped by the provider they are on, when they are on more than one. */
+export function modelGroups(models: ChatModel[]): ModelGroups {
+    if (new Set(models.map(m => m.provider ?? '')).size < 2) return { top: models, groups: [] };
+    const out: ModelGroups = { top: models.filter(m => !m.id), groups: [] };
+    for (const m of models) {
+        if (!m.id) continue;
+        const provider = m.provider || 'Other';
+        const group = out.groups.find(g => g.provider === provider);
+        if (group) group.models.push(m);
+        else out.groups.push({ provider, models: [m] });
+    }
+    return out;
+}
+
+/** Why some of an agent's models can't be picked, each reason once with its models; '' when all can. */
+export function unavailableModelsNote(models: ChatModel[]): string {
+    const byReason = new Map<string, string[]>();
+    for (const m of models) {
+        if (!m.unavailable) continue;
+        byReason.set(m.unavailable, [...(byReason.get(m.unavailable) ?? []), m.name]);
+    }
+    return [...byReason]
+        .map(([reason, names]) => `Unavailable: ${names.join(', ')} (${reason})`)
+        .join('\n');
+}
+
+/**
+ * The model to preselect for `backend`: the remembered one if it offers it and
+ * can run it, else its default.
+ */
 export function pickModel(backend: ChatBackendInfo | null, remembered: string | null): string {
     if (!backend) return '';
-    if (remembered !== null && backend.models.some(m => m.id === remembered)) return remembered;
+    if (remembered !== null && backend.models.some(m => m.id === remembered && !m.unavailable))
+        return remembered;
     return backend.default_model;
+}
+
+/** What a fork talks to instead of the forked session's agent and model. */
+export interface ForkTarget {
+    /** The agent's ID. */
+    agent: string;
+    /** One of its models (empty: its default); absent for the one last chosen for that agent. */
+    model?: string;
 }
 
 /** How a chat's model reads: its name in the backend's list, else the ID as asked for. */

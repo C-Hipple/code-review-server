@@ -152,17 +152,37 @@ say) takes the first agent it can run, else the first listed."
   (cdr (assq 'id (crs--chat-agent-backend (crs--chat-backends) crs-chat-agent))))
 
 (defun crs--chat-models (backend)
-  "The models BACKEND offers, as a list of alists with `id' and `name'."
+  "The models BACKEND offers, as a list of alists with `id' and `name'.
+The built-in agent's also have a `provider', the LLM API each is on, and
+one the server can't run an `unavailable' saying why."
   (append (cdr (assq 'models backend)) nil))
+
+(defun crs--chat-model-problem (model)
+  "Why the server can't run MODEL, one of `crs--chat-models', or nil."
+  (let ((why (cdr (assq 'unavailable model))))
+    (and (stringp why) (not (string-empty-p why)) why)))
 
 (defun crs--chat-pick-model (backend preferred)
   "The model a new chat with BACKEND asks for.
-PREFERRED, a model's ID, when BACKEND offers it; else its default."
+PREFERRED, a model's ID, when BACKEND offers it and can run it; else its
+default."
   (cond ((null backend) "")
         ((and preferred
-              (seq-find (lambda (m) (equal (cdr (assq 'id m)) preferred))
+              (seq-find (lambda (m) (and (equal (cdr (assq 'id m)) preferred)
+                                         (not (crs--chat-model-problem m))))
                         (crs--chat-models backend)))
          preferred)
+        (t (or (cdr (assq 'default_model backend)) ""))))
+
+(defun crs--chat-model-run (backend model)
+  "The model BACKEND runs for MODEL, an ID: its default when that is empty.
+Empty still when BACKEND's own default can't run: its `default_model' is
+then what new sessions get in its place, not what one on the default runs."
+  (cond ((and (stringp model) (not (string-empty-p model))) model)
+        ((seq-find (lambda (m) (and (equal (cdr (assq 'id m)) "")
+                                    (crs--chat-model-problem m)))
+                   (crs--chat-models backend))
+         "")
         (t (or (cdr (assq 'default_model backend)) ""))))
 
 (defun crs--chat-model-label (backend model)
@@ -283,6 +303,32 @@ built-in agent, that one is marked recommended and the others fallbacks."
         (user-error "%s isn't available: %s"
                     (cdr (assq 'name backend)) (or (cdr (assq 'reason backend)) "")))
       backend)))
+
+(defun crs--chat-read-model (backend current)
+  "Read one of BACKEND's models, CURRENT's ID the default, and return its ID.
+Models on more than one provider say which each is on.  One the server
+can't run is offered too, marked, and picking it says why not."
+  (let* ((models (crs--chat-models backend))
+         (name (cdr (assq 'name backend)))
+         (many (cdr (seq-uniq (mapcar (lambda (m) (cdr (assq 'provider m))) models))))
+         (choices (mapcar (lambda (m)
+                            (let ((provider (cdr (assq 'provider m))))
+                              (cons (concat (cdr (assq 'name m))
+                                            (if (and many provider) (format " · %s" provider) "")
+                                            (if (crs--chat-model-problem m) " (unavailable)" ""))
+                                    m)))
+                          models))
+         (initial (car (seq-find (lambda (c) (equal (cdr (assq 'id (cdr c))) current))
+                                 choices))))
+    (unless (cdr choices)
+      (user-error "%s offers no choice of model (its config lists none)" name))
+    (let* ((model (cdr (assoc (completing-read (format "%s model: " name)
+                                               choices nil t nil nil initial)
+                              choices)))
+           (problem (crs--chat-model-problem model)))
+      (when problem
+        (user-error "%s isn't available: %s" (cdr (assq 'name model)) problem))
+      (or (cdr (assq 'id model)) ""))))
 
 
 ;;; Small helpers
@@ -1671,10 +1717,10 @@ From a new session, the one before is the PR's latest."
 
 (defun crs--chat-fork (owner repo number id &optional agent model)
   "Fork chat ID of OWNER/REPO #NUMBER, and show the fork in the PR's chat buffer.
-The fork talks to AGENT, an agent's ID, with MODEL; nil or empty takes
-the chat's agent (else the server's default) and the server's choice
-of model.  The buffer is shown in the selected window when it isn't on
-screen."
+The fork talks to AGENT, an agent's ID, with MODEL, one of its models
+\(nil or empty: its default).  AGENT nil or empty keeps the chat's agent
+and model (else takes the server's defaults).  The buffer is shown in
+the selected window when it isn't on screen."
   (crs--send-request
    "RPCHandler.ForkChat"
    (vector (list (cons 'ChatID id) (cons 'Agent (or agent "")) (cons 'Model (or model ""))))
@@ -1800,8 +1846,13 @@ picks the conversation up (`crs-chat-fork')."
 (defun crs-chat-select-model ()
   "Choose the model this buffer's next new chat asks its agent for.
 The agent is the buffer's (`crs-chat-select-agent'), and the model one
-of those it offers.  The choice is remembered for that agent's chats
-opened after it this session."
+of those it offers: the built-in agent's can be on more than one
+provider.  The choice is remembered for that agent's chats opened after
+it this session.
+
+A session that has started keeps its model.  When the buffer shows one
+of that agent's, picking another model offers to fork the session to it,
+so that model picks the conversation up (`crs-chat-fork')."
   (interactive)
   (crs--chat-check-buffer)
   (crs--chat-backends-now)
@@ -1812,21 +1863,22 @@ opened after it this session."
       (user-error "%s isn't available: %s"
                   (cdr (assq 'name backend)) (or (cdr (assq 'reason backend)) "")))
     (let* ((id (cdr (assq 'id backend)))
-           (models (mapcar (lambda (m) (cons (cdr (assq 'name m)) (cdr (assq 'id m))))
-                           (crs--chat-models backend))))
-      (unless (cdr models)
-        (user-error "%s offers no choice of model (its config lists none)" (cdr (assq 'name backend))))
-      (let ((model (cdr (assoc (completing-read
-                                (format "%s model: " (cdr (assq 'name backend)))
-                                models nil t nil nil
-                                (crs--chat-model-label backend crs--chat-model))
-                               models))))
-        (setq crs--chat-model (or model ""))
-        (setf (alist-get id crs--chat-last-models nil nil #'equal) crs--chat-model)
-        (crs--chat-render (current-buffer))
+           (model (crs--chat-read-model backend crs--chat-model))
+           (label (crs--chat-model-label backend model))
+           (fork (and crs--chat-id
+                      (equal id (crs--chat-backend-id))
+                      (not (equal (crs--chat-model-run backend model)
+                                  (crs--chat-model-run backend (cdr (assq 'model crs--chat)))))
+                      (not (crs--chat-running-p))
+                      (y-or-n-p (format "Fork this session to %s, carrying the conversation over? "
+                                        label)))))
+      (setq crs--chat-model model)
+      (setf (alist-get id crs--chat-last-models nil nil #'equal) model)
+      (crs--chat-render (current-buffer))
+      (if fork
+          (crs--chat-fork crs--chat-owner crs--chat-repo crs--chat-number crs--chat-id id model)
         (message "%s%s · %s" (crs--chat-new-session-label)
-                 (cdr (assq 'name backend))
-                 (crs--chat-model-label backend crs--chat-model))))))
+                 (cdr (assq 'name backend)) label)))))
 
 (defun crs-chat-refresh ()
   "Read the agents and this buffer's chat from the server again."

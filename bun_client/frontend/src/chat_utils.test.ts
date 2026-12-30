@@ -42,15 +42,19 @@ import {
     modelLabel,
     otherAgents,
     parseChatChanged,
+    modelGroups,
+    otherModels,
     pickModel,
     relativeTime,
     saveChatModel,
     sniffImageType,
     sessionDetail,
     shouldCloseOnLeave,
+    unavailableModelsNote,
     type Chat,
     type ChatBackendInfo,
     type ChatMessage,
+    type ChatModel,
     type ChatSummary,
 } from './chat_utils';
 
@@ -88,6 +92,68 @@ const builtin: ChatBackendInfo = {
     default_model: '',
     builtin: true,
 };
+
+/** The built-in agent with models of both providers, OpenRouter's key missing for one test's sake. */
+const reviewer: ChatBackendInfo = {
+    ...builtin,
+    models: [
+        { id: '', name: 'Default (gemini-flash-latest)', provider: 'Gemini' },
+        { id: 'gemini-2.5-pro', name: 'gemini-2.5-pro', provider: 'Gemini' },
+        {
+            id: 'openrouter:vendor/m',
+            name: 'vendor/m',
+            provider: 'OpenRouter',
+            unavailable: 'no key',
+        },
+        {
+            id: 'openrouter:vendor/n',
+            name: 'vendor/n',
+            provider: 'OpenRouter',
+            unavailable: 'no key',
+        },
+    ],
+};
+
+describe('an agent with models of several providers', () => {
+    test('lists them by provider, the default first', () => {
+        const { top, groups } = modelGroups(reviewer.models);
+        expect(top.map(m => m.id)).toEqual(['']);
+        expect(groups.map(g => [g.provider, g.models.map(m => m.name)])).toEqual([
+            ['Gemini', ['gemini-2.5-pro']],
+            ['OpenRouter', ['vendor/m', 'vendor/n']],
+        ]);
+        // On one provider, or none said, there is nothing to group by.
+        expect(modelGroups(reviewer.models.slice(0, 2)).groups).toEqual([]);
+        expect(modelGroups(claude.models)).toEqual({ top: claude.models, groups: [] });
+    });
+
+    test('says why a model cannot be picked', () => {
+        expect(unavailableModelsNote(reviewer.models)).toBe(
+            'Unavailable: vendor/m, vendor/n (no key)'
+        );
+        expect(unavailableModelsNote(claude.models)).toBe('');
+    });
+
+    test('carries a session over to its other models that can run', () => {
+        const ids = (b: ChatBackendInfo, current: string) => otherModels(b, current).map(m => m.id);
+        expect(ids(reviewer, '')).toEqual(['gemini-2.5-pro']);
+        expect(ids(reviewer, 'openrouter:vendor/m')).toEqual(['', 'gemini-2.5-pro']);
+        // Claude's default is sonnet here, so the two are one.
+        expect(ids(claude, 'sonnet')).toEqual(['opus']);
+        expect(ids({ ...reviewer, available: false }, '')).toEqual([]);
+        // The agent's own default can't run any more: new sessions get the
+        // first model that can, which a session on the default isn't on.
+        const [own, ...rest] = reviewer.models as [ChatModel, ...ChatModel[]];
+        const keyless: ChatBackendInfo = {
+            ...reviewer,
+            models: [{ ...own, unavailable: 'no key' }, ...rest],
+            default_model: 'gemini-2.5-pro',
+        };
+        expect(ids(keyless, '')).toEqual(['gemini-2.5-pro']);
+        expect(ids(keyless, 'gemini-2.5-pro')).toEqual([]);
+        expect(otherModels(undefined, '')).toEqual([]);
+    });
+});
 
 describe('parseChatChanged', () => {
     test('reads a notification', () => {
@@ -133,6 +199,9 @@ describe('agentBackend and pickModel', () => {
         expect(pickModel(claude, 'gpt')).toBe('sonnet');
         expect(pickModel(claude, null)).toBe('sonnet');
         expect(pickModel(null, 'opus')).toBe('');
+        // One that can't run any more gives way to the default.
+        expect(pickModel(reviewer, 'gemini-2.5-pro')).toBe('gemini-2.5-pro');
+        expect(pickModel(reviewer, 'openrouter:vendor/m')).toBe('');
     });
 
     test('find the agent picked, else the default', () => {

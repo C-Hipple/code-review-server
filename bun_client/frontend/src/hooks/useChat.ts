@@ -24,6 +24,7 @@ import {
     type ChatAgents,
     type ChatBackendInfo,
     type ChatSummary,
+    type ForkTarget,
     type PendingImage,
 } from '../chat_utils';
 import { isChangeFor, serverEvents, type ServerEvents } from '../server_events';
@@ -72,11 +73,11 @@ export interface ChatState {
     openChat: (id: string) => void;
     /**
      * Forks the open chat into a new session carrying its messages, and opens
-     * it; the agent starts afresh with the next message. With `agentId`, the
-     * fork talks to that agent (which new chats then talk to too): how a
+     * it; the agent starts afresh with the next message. With `to`, the fork
+     * talks to that agent and model (which new chats then talk to too): how a
      * conversation moves to another. Resolves true once the server made it.
      */
-    forkChat: (agentId?: string) => Promise<boolean>;
+    forkChat: (to?: ForkTarget) => Promise<boolean>;
     /** Retitles a chat. Resolves true once the server took the title. */
     renameChat: (id: string, title: string) => Promise<boolean>;
     deleteChat: (id: string) => void;
@@ -230,24 +231,23 @@ export function useChat({ owner, repo, number, events = serverEvents }: UseChatO
         setModel(pickModel(picked, picked ? loadChatModel(picked.id) : null));
     };
 
-    const forkChat = async (agentId?: string): Promise<boolean> => {
+    const forkChat = async (to?: ForkTarget): Promise<boolean> => {
         const id = chatIdRef.current;
         if (!id || sending) return false;
-        // Another agent starts with the model last chosen for it; the same
-        // one keeps the session's (the server's choice when none is sent).
-        const switching = !!agentId && agentId !== chat?.backend;
-        const to = switching ? (agents?.backends.find(b => b.id === agentId) ?? null) : null;
-        const toModel = to ? pickModel(to, loadChatModel(to.id)) : '';
+        // Another agent starts with the model last chosen for it unless one is
+        // named; naming neither keeps the session's.
+        const toAgent = to ? (agents?.backends.find(b => b.id === to.agent) ?? null) : null;
+        const toModel = to?.model ?? (toAgent ? pickModel(toAgent, loadChatModel(toAgent.id)) : '');
         setSending(true);
         setError(null);
         try {
-            const reply = await forkChatRpc(id, switching ? agentId : '', toModel);
+            const reply = await forkChatRpc(id, to?.agent ?? '', toModel);
             if (!reply.okay || !reply.chat) {
                 setError(reply.message || 'The server refused to fork the session.');
                 return false;
             }
-            if (to) {
-                setAgent(to);
+            if (toAgent) {
+                setAgent(toAgent);
                 setModel(toModel);
             }
             chatIdRef.current = reply.chat.id;

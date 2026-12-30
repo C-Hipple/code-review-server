@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,9 +20,11 @@ import (
 
 // BuiltinBackend is the server's own chat agent, the preferred one
 // (config.ChatProtocolBuiltin): the plugin kit's tool loop (pluginkit.Agent)
-// on an LLM API — Gemini or OpenRouter, whichever its table's Provider names —
-// running in the server. It needs nothing installed, only the provider's API
-// key, and its tools reach where no agent outside the server can: beside the
+// on an LLM API, running in the server. The API is Gemini or OpenRouter: the
+// one its table's Provider names, or for a model that names its own
+// (config.SplitChatModel) that one, so an agent can offer models of both. It
+// needs nothing installed, only the API key of a provider it has a model on,
+// and its tools reach where no agent outside the server can: beside the
 // PR's diff and checkout (the kit's standard tools, read-only), the server
 // hands it its own (Tools): the PR's plugins and their output, its AI
 // features' results, and the reviewer's pending local comments, which it can
@@ -120,8 +123,8 @@ func (b *BuiltinBackend) getenv(key string) string {
 	return os.Getenv(key)
 }
 
-// provider is the LLM API the agent calls: the table's, as config resolved
-// it, else Gemini.
+// provider is the LLM API of the agent's models that name none: the table's,
+// as config resolved it, else Gemini.
 func provider(s config.ChatBackendSettings) string {
 	if p := strings.TrimSpace(s.Provider); p != "" {
 		return p
@@ -129,45 +132,54 @@ func provider(s config.ChatBackendSettings) string {
 	return config.AIProviderGemini
 }
 
-// defaultModel is the model a chat that names none runs: the table's
-// DefaultModel, else Gemini's default model, else (OpenRouter, which has
-// none) the first of Models; empty when there is none.
-func defaultModel(s config.ChatBackendSettings) string {
-	if m := strings.TrimSpace(s.DefaultModel); m != "" {
-		return m
+// defaultModel is the model a chat that names none runs, and the provider it
+// is on: the table's DefaultModel, else Gemini's default model, else
+// (OpenRouter, which has none) the first of Models there, or failing that the
+// first of them at all; the model is empty when there is none.
+func defaultModel(s config.ChatBackendSettings) (string, string) {
+	own := provider(s)
+	if p, model := config.SplitChatModel(s.DefaultModel, own); model != "" {
+		return p, model
 	}
-	if provider(s) == config.AIProviderGemini {
-		return pluginkit.GeminiDefaultModel
+	if own == config.AIProviderGemini {
+		return own, pluginkit.GeminiDefaultModel
 	}
-	for _, m := range s.Models {
-		if m = strings.TrimSpace(m); m != "" {
-			return m
+	var first [2]string
+	for _, id := range s.Models {
+		p, model := config.SplitChatModel(id, own)
+		switch {
+		case model == "":
+		case p == own:
+			return p, model
+		case first[1] == "":
+			first = [2]string{p, model}
 		}
 	}
-	return ""
+	if first[1] != "" {
+		return first[0], first[1]
+	}
+	return own, ""
 }
 
+// Info says what the agent offers. It can run when any of its models can:
+// each is on one provider, whose API key may be missing while the other's is
+// set. The model a new chat starts with is the agent's default, or when that
+// one can't run the first that can.
 func (b *BuiltinBackend) Info() BackendInfo {
 	s := b.settings()
-	table := config.ChatTable(b.ID())
-	p := provider(s)
-	info := BackendInfo{ID: b.ID(), Name: agentName(s, builtinName), Builtin: true, Models: builtinModels(s)}
-	key, known := builtinKeyEnv[p]
-	switch {
-	case s.Disabled:
-		info.Reason = "it is disabled in the config (" + table + " Disabled)"
+	info := BackendInfo{ID: b.ID(), Name: agentName(s, builtinName), Builtin: true, Models: b.models(s)}
+	if s.Disabled {
+		info.Reason = "it is disabled in the config (" + config.ChatTable(b.ID()) + " Disabled)"
 		info.Disabled = true
-	case !known:
-		info.Reason = fmt.Sprintf("its provider %q is none it can call (%s Provider: %q or %q)",
-			p, table, config.AIProviderGemini, config.AIProviderOpenRouter)
-	case strings.TrimSpace(b.getenv(key)) == "":
-		info.Reason = fmt.Sprintf("%s isn't set in the server's environment (it calls %s; %s Provider picks the API)",
-			key, providerName(p), table)
-	case defaultModel(s) == "":
-		info.Reason = fmt.Sprintf("OpenRouter needs a model: set %s DefaultModel, or [AI] DefaultModel", table)
-	default:
-		info.Available = true
+		return info
 	}
+	runs := slices.IndexFunc(info.Models, func(m Model) bool { return m.Unavailable == "" })
+	if runs < 0 {
+		info.Reason = info.Models[0].Unavailable
+		return info
+	}
+	info.Available = true
+	info.DefaultModel = info.Models[runs].ID
 	return info
 }
 
@@ -182,32 +194,71 @@ func providerName(p string) string {
 	return p
 }
 
-// builtinModels are the models the built-in agent offers: its default first,
-// named for the model it runs, then the configured ones.
-func builtinModels(s config.ChatBackendSettings) []Model {
-	def := defaultModel(s)
-	name := "Default"
-	if def != "" {
-		name = "Default (" + def + ")"
+// models are the models the built-in agent offers: its default first, named
+// for the model it runs, then the configured ones, each with its provider and
+// why it can't run when it can't.
+func (b *BuiltinBackend) models(s config.ChatBackendSettings) []Model {
+	type key struct{ provider, model string }
+	p, model := defaultModel(s)
+	def := Model{Name: "Default", Provider: providerName(p), Unavailable: b.modelProblem(p, model)}
+	if model != "" {
+		def.Name = "Default (" + model + ")"
 	}
-	models := []Model{{ID: "", Name: name}}
-	seen := map[string]bool{def: true}
+	models := []Model{def}
+	seen := map[key]bool{{p, model}: true}
 	for _, id := range s.Models {
-		if id = strings.TrimSpace(id); id != "" && !seen[id] {
-			seen[id] = true
-			models = append(models, Model{ID: id, Name: id})
+		p, model := config.SplitChatModel(id, provider(s))
+		if model == "" || seen[key{p, model}] {
+			continue
 		}
+		seen[key{p, model}] = true
+		models = append(models, Model{ID: strings.TrimSpace(id), Name: model,
+			Provider: providerName(p), Unavailable: b.modelProblem(p, model)})
 	}
 	return models
+}
+
+// modelProblem is why the agent can't run model on provider p, as far as can
+// be told without asking the provider; empty when it can.
+func (b *BuiltinBackend) modelProblem(p, model string) string {
+	table := config.ChatTable(b.ID())
+	key, known := builtinKeyEnv[p]
+	switch {
+	case !known:
+		return fmt.Sprintf("its provider %q is none it can call (%s Provider: %q or %q)",
+			p, table, config.AIProviderGemini, config.AIProviderOpenRouter)
+	case strings.TrimSpace(b.getenv(key)) == "":
+		return fmt.Sprintf("%s isn't set in the server's environment (it calls %s; %s Provider and Models pick the API)",
+			key, providerName(p), table)
+	case model == "":
+		return fmt.Sprintf("OpenRouter needs a model: set %s DefaultModel, or [AI] DefaultModel", table)
+	case p == config.AIProviderGemini && strings.Contains(strings.TrimPrefix(model, "models/"), "/"):
+		return fmt.Sprintf("it isn't a Gemini model ID (for one on OpenRouter, write \"%s:%s\" in %s)",
+			config.AIProviderOpenRouter, model, table)
+	}
+	return ""
+}
+
+// ModelProblem is why the agent can't run the model a chat names, listed or
+// not: a chat keeps the one it started with whatever the config has done
+// since, and an ID that names no provider moves with the table's.
+func (b *BuiltinBackend) ModelProblem(picked string) string {
+	return b.modelProblem(pickedModel(b.settings(), picked))
+}
+
+// pickedModel is the provider and model of a chat that names picked: that
+// one, else the default.
+func pickedModel(s config.ChatBackendSettings, picked string) (string, string) {
+	if p, model := config.SplitChatModel(picked, provider(s)); model != "" {
+		return p, model
+	}
+	return defaultModel(s)
 }
 
 // model builds the model a turn talks to: the one the chat picked, else the
 // default.
 func (b *BuiltinBackend) model(s config.ChatBackendSettings, picked string) (BuiltinModel, error) {
-	name := strings.TrimSpace(picked)
-	if name == "" {
-		name = defaultModel(s)
-	}
+	p, name := pickedModel(s, picked)
 	newModel := b.NewModel
 	if newModel == nil {
 		newModel = func(provider, model string) (BuiltinModel, error) {
@@ -218,7 +269,7 @@ func (b *BuiltinBackend) model(s config.ChatBackendSettings, picked string) (Bui
 			return m, nil
 		}
 	}
-	return newModel(provider(s), name)
+	return newModel(p, name)
 }
 
 // sessionIDPattern is the form of the conversation IDs the Manager hands out,

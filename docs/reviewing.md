@@ -49,8 +49,9 @@ change it. The preferred agent is the server's built-in one, which needs only
 features, can run a plugin, and adds pending comments when you ask it to, for you
 to submit with your review. Coding agents installed on the machine (Claude Code,
 Antigravity, or any agent that speaks ACP) are fallbacks. The config names the
-default agent; both clients let you pick another for a session, or carry a
-session over to another agent. See
+default agent, and the models the built-in one offers, on Gemini and OpenRouter
+both if you like; both clients let you pick another agent or model for a session, or
+carry a session over to one. See
 [Review chat](protocol.md#review-chat) and its [`[Chat]`](configuration.md#review-chat) config.
 
 ![Review chat in the web client](img/bun-review-chat.png)

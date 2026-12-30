@@ -574,10 +574,11 @@ type ChatBackendSettings struct {
 	// always ChatProtocolBuiltin, [Chat.Claude] always ChatProtocolClaudeCode
 	// and [Chat.Antigravity] always ChatProtocolAntigravity.
 	Protocol string `toml:"Protocol,omitempty"`
-	// Provider is the LLM API a built-in-protocol agent calls:
-	// AIProviderGemini (GEMINI_API_KEY) or AIProviderOpenRouter
-	// (OPENROUTER_API_KEY, and a model). Empty takes [AI] DefaultProvider when
-	// it is one of those, else Gemini. Only the built-in protocol reads it.
+	// Provider is the LLM API a built-in-protocol agent calls for the models
+	// that name none of their own (SplitChatModel): AIProviderGemini
+	// (GEMINI_API_KEY) or AIProviderOpenRouter (OPENROUTER_API_KEY, and a
+	// model). Empty takes [AI] DefaultProvider when it is one of those, else
+	// Gemini. Only the built-in protocol reads it.
 	Provider string `toml:"Provider,omitempty"`
 	// Command is the program to run, a name on PATH or a path, with any
 	// arguments (split like a shell would): for an ACP agent, the command line
@@ -592,11 +593,14 @@ type ChatBackendSettings struct {
 	// --model, an ACP agent's model IDs); empty offers the protocol's own
 	// list — Claude Code's aliases, the models an ACP agent offered, none
 	// beyond the default for the built-in agent. The agent's own default is
-	// always offered first.
+	// always offered first. The built-in agent's can be on either LLM API,
+	// each on Provider unless it names the other ahead of it:
+	// "openrouter:anthropic/claude-sonnet-4.5", "gemini:gemini-2.5-pro".
 	Models []string `toml:"Models,omitempty"`
 	// DefaultModel is the model picked when a chat starts without naming one;
-	// empty leaves it to the agent. The built-in agent's own default is
-	// Gemini's gemini-flash-latest, or for OpenRouter [AI] DefaultModel.
+	// empty leaves it to the agent. The built-in agent's, which may name its
+	// provider as Models do, defaults to Gemini's gemini-flash-latest, or for
+	// OpenRouter to the first of Models there, else [AI] DefaultModel.
 	DefaultModel string `toml:"DefaultModel,omitempty"`
 	// Mode is an ACP agent's session mode to switch each conversation to
 	// ("plan", say); empty leaves the agent's default, except for Antigravity,
@@ -658,13 +662,17 @@ func IsPresetChatAgent(id string) bool {
 // [Chat.Claude] or [Chat.Antigravity] for the preset agents, else its
 // [Chat.Agents] table, with Protocol filled in. An agent on the built-in
 // protocol also has its Provider filled in (ChatProvider), and for
-// OpenRouter its DefaultModel, from [AI] DefaultModel when it sets none. An
-// unknown id gets the zero settings.
+// OpenRouter its DefaultModel, from [AI] DefaultModel when it sets none and
+// lists no OpenRouter model. An unknown id gets the zero settings.
 func (c Config) ChatBackend(id string) ChatBackendSettings {
 	s := c.chatTable(id)
 	if s.Protocol == ChatProtocolBuiltin {
 		s.Provider = c.ChatProvider(s)
-		if s.Provider == AIProviderOpenRouter && strings.TrimSpace(s.DefaultModel) == "" && len(s.Models) == 0 {
+		if s.Provider == AIProviderOpenRouter && strings.TrimSpace(s.DefaultModel) == "" &&
+			!slices.ContainsFunc(s.Models, func(id string) bool {
+				p, model := SplitChatModel(id, s.Provider)
+				return p == AIProviderOpenRouter && model != ""
+			}) {
 			s.DefaultModel = strings.TrimSpace(c.AI.DefaultModel)
 		}
 	}
@@ -711,6 +719,27 @@ func (c Config) ChatProvider(s ChatBackendSettings) string {
 		return p
 	}
 	return AIProviderGemini
+}
+
+// chatModelProviders are the LLM APIs an agent on the built-in protocol can
+// call, each a prefix its models may carry (SplitChatModel).
+var chatModelProviders = []string{AIProviderGemini, AIProviderOpenRouter}
+
+// SplitChatModel reads a built-in-protocol agent's model as its Models and
+// DefaultModel write it, and as a chat asks for it: a model ID on provider
+// (the agent's), or one that names the API it is on ahead of a colon, so one
+// agent can offer models of both ("openrouter:anthropic/claude-sonnet-4.5").
+// It returns that API and the model's ID there, which is empty when id names
+// no model. A colon after anything else is the ID's own, as in OpenRouter's
+// "vendor/model:free".
+func SplitChatModel(id, provider string) (string, string) {
+	id = strings.TrimSpace(id)
+	for _, p := range chatModelProviders {
+		if model, ok := strings.CutPrefix(id, p+":"); ok {
+			return p, strings.TrimSpace(model)
+		}
+	}
+	return provider, id
 }
 
 // ChatAgent is the ID of the default chat agent as the config names it

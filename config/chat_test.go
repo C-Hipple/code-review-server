@@ -192,6 +192,8 @@ func TestTheBuiltinAgentTakesItsProviderFromAI(t *testing.T) {
 			ChatBackendSettings{DefaultModel: "vendor/other"}, AIProviderOpenRouter, "vendor/other"},
 		{"a list of models leaves the default to the agent", AISettings{DefaultProvider: AIProviderOpenRouter, DefaultModel: "vendor/m"},
 			ChatBackendSettings{Models: []string{"vendor/a"}}, AIProviderOpenRouter, ""},
+		{"models of the other provider leave [AI]'s", AISettings{DefaultProvider: AIProviderOpenRouter, DefaultModel: "vendor/m"},
+			ChatBackendSettings{Models: []string{"gemini:gemini-x", "openrouter:"}}, AIProviderOpenRouter, "vendor/m"},
 		{"the table's provider wins", AISettings{DefaultProvider: AIProviderOpenRouter, DefaultModel: "vendor/m"},
 			ChatBackendSettings{Provider: AIProviderGemini}, AIProviderGemini, ""},
 	} {
@@ -201,6 +203,24 @@ func TestTheBuiltinAgentTakesItsProviderFromAI(t *testing.T) {
 				t.Errorf("Provider, DefaultModel = %q, %q; want %q, %q", got.Provider, got.DefaultModel, tt.provider, tt.defModel)
 			}
 		})
+	}
+}
+
+func TestSplitChatModel(t *testing.T) {
+	for _, tt := range []struct{ id, provider, wantProvider, wantModel string }{
+		{"gemini-2.5-pro", AIProviderGemini, AIProviderGemini, "gemini-2.5-pro"},
+		{" openrouter: vendor/m ", AIProviderGemini, AIProviderOpenRouter, "vendor/m"},
+		{"gemini:gemini-x", AIProviderOpenRouter, AIProviderGemini, "gemini-x"},
+		// A colon of the model's own, and OpenRouter's own vendor.
+		{"vendor/m:free", AIProviderOpenRouter, AIProviderOpenRouter, "vendor/m:free"},
+		{"openrouter:vendor/m:free", AIProviderGemini, AIProviderOpenRouter, "vendor/m:free"},
+		{"openrouter/auto", AIProviderOpenRouter, AIProviderOpenRouter, "openrouter/auto"},
+		{"", AIProviderGemini, AIProviderGemini, ""},
+		{"openrouter:", AIProviderGemini, AIProviderOpenRouter, ""},
+	} {
+		if p, m := SplitChatModel(tt.id, tt.provider); p != tt.wantProvider || m != tt.wantModel {
+			t.Errorf("SplitChatModel(%q, %q) = %q, %q; want %q, %q", tt.id, tt.provider, p, m, tt.wantProvider, tt.wantModel)
+		}
 	}
 }
 
@@ -261,6 +281,10 @@ func TestValidateChecksTheChatAgents(t *testing.T) {
 			"Chat.Builtin.Provider", `unknown provider "command"`},
 		{"OpenRouter without a model", ChatSettings{Builtin: ChatBackendSettings{Provider: "openrouter"}},
 			"Chat.Builtin.DefaultModel", "OpenRouter needs a model"},
+		{"a model on an unknown provider", ChatSettings{Builtin: ChatBackendSettings{Models: []string{"gemini-x", "anthropic:claude"}}},
+			"Chat.Builtin.Models", `entry 1: "anthropic:claude" names an unknown provider "anthropic"`},
+		{"a provider without a model", ChatSettings{Builtin: ChatBackendSettings{DefaultModel: "openrouter:"}},
+			"Chat.Builtin.DefaultModel", "names a provider but no model"},
 		{"a built-in-protocol agent with a command", ChatSettings{Agents: map[string]ChatBackendSettings{"x": {Protocol: "builtin", Command: "x"}}},
 			"Chat.Agents.x.Command", "takes no command"},
 		{"a provider for Claude Code", ChatSettings{Claude: ChatBackendSettings{Provider: "gemini"}},
@@ -289,6 +313,14 @@ func TestValidateChecksTheChatAgents(t *testing.T) {
 			t.Errorf("problems = %v", problems)
 		}
 	}
+	// The built-in agent offers models of both providers; another agent's
+	// model IDs are its own.
+	if problems := Validate(withChat(ChatSettings{
+		Builtin: ChatBackendSettings{DefaultModel: "openrouter:vendor/m:free", Models: []string{"gemini-x", "gemini:gemini-y", "openrouter:vendor/n"}},
+		Claude:  ChatBackendSettings{Models: []string{"us.anthropic:claude"}},
+	})); len(problems) != 0 {
+		t.Errorf("problems = %v", problems)
+	}
 	// OpenRouter takes its model from [AI] DefaultModel.
 	cfg := withChat(ChatSettings{Builtin: ChatBackendSettings{Provider: AIProviderOpenRouter}})
 	cfg.AI.DefaultModel = "vendor/m"
@@ -310,10 +342,11 @@ func TestValidateChecksTheChatAgents(t *testing.T) {
 			t.Errorf("an agent inheriting OpenRouter from [AI] (%+v): problems = %v", chat, problems)
 		}
 	}
-	// Nor is a disabled agent's provider.
+	// Nor are a disabled agent's provider and models.
 	for _, builtin := range []ChatBackendSettings{
 		{Disabled: true, Provider: AIProviderOpenRouter},
 		{Disabled: true, Provider: "command"},
+		{Disabled: true, Models: []string{"anthropic:claude"}},
 	} {
 		if problems := Validate(withChat(ChatSettings{Builtin: builtin})); len(problems) != 0 {
 			t.Errorf("a disabled agent (%+v): problems = %v", builtin, problems)

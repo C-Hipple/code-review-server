@@ -62,6 +62,15 @@ const gemini: ChatBackendInfo = {
     default_model: '',
 };
 
+const builtin: ChatBackendInfo = {
+    id: 'builtin',
+    name: 'Built-in agent',
+    available: true,
+    models: [{ id: '', name: 'Default (gemini-flash-latest)' }],
+    default_model: '',
+    builtin: true,
+};
+
 function state(fields: Partial<ChatState> = {}): ChatState {
     return {
         backends: [claude],
@@ -210,7 +219,58 @@ describe('ChatPanel', () => {
         const html = panel({ backends: [gemini], defaultAgent: 'gemini', agent: gemini });
         expect(html).toContain('>Gemini CLI</span>');
         expect(html).not.toContain('aria-label="Model"');
+        expect(html).not.toContain('crs-chat-model');
         expect(html).toContain('Ask Gemini CLI about this PR');
+    });
+
+    test('the built-in agent shows its configured model before a chat starts, and the model in use once started', () => {
+        const html = panel({ backends: [builtin], defaultAgent: 'builtin', agent: builtin });
+        expect(html).toContain('>Built-in agent</span>');
+        expect(html).not.toContain('aria-label="Model"');
+        expect(html).toContain('class="crs-chat-model"');
+        expect(html).toContain('title="Configured model: Default (gemini-flash-latest)"');
+        expect(html).toContain('>Default (gemini-flash-latest)</span>');
+
+        // Alongside fallback agents, it still shows its configured model beside the agent picker.
+        const withFallbacks = panel({
+            backends: [builtin, claude],
+            defaultAgent: 'builtin',
+            agent: builtin,
+        });
+        expect(withFallbacks).toContain('aria-label="Agent"');
+        expect(withFallbacks).not.toContain('aria-label="Model"');
+        expect(withFallbacks).toContain('>Default (gemini-flash-latest)</span>');
+
+        // With extra configured models, it shows the model picker instead of static text.
+        const multiModel: ChatBackendInfo = {
+            ...builtin,
+            models: [
+                { id: '', name: 'Default (gemini-2.5-pro)' },
+                { id: 'gemini-flash-latest', name: 'gemini-flash-latest' },
+            ],
+        };
+        const withPicker = panel({
+            backends: [multiModel],
+            defaultAgent: 'builtin',
+            agent: multiModel,
+        });
+        expect(withPicker).toContain('aria-label="Model"');
+        expect(withPicker).toContain('>Default (gemini-2.5-pro)</option>');
+        expect(withPicker).toContain('>gemini-flash-latest</option>');
+        expect(withPicker).not.toContain('class="crs-chat-model"');
+
+        // Once a chat is open, the meta bar names the agent and the model being used.
+        const builtinChat: Chat = { ...chat, backend: 'builtin', model: '', cost_usd: 0 };
+        const open = panel({
+            backends: [builtin],
+            defaultAgent: 'builtin',
+            agent: builtin,
+            chat: builtinChat,
+            chats: [builtinChat],
+        });
+        expect(open).toContain(
+            'title="Built-in agent · Default (gemini-flash-latest)">Built-in agent · Default (gemini-flash-latest)</span>'
+        );
     });
 
     test('a new chat offers every agent, the default preselected', () => {

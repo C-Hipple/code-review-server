@@ -22,6 +22,7 @@ import {
     closeDelayMs,
     elapsedLabel,
     fallbackNote,
+    fixedModelLabel,
     formatCost,
     hasChatContentBelow,
     imageLabel,
@@ -366,6 +367,9 @@ export function ChatPanel({
     };
 
     const cost = chat ? formatCost(chat.cost_usd) : null;
+    const chatMeta = chat
+        ? [agentName, modelLabel(chatBackend, chat.model), cost].filter(Boolean).join(' · ')
+        : '';
     const disabled = !!unavailable || noBackends || backends === null;
 
     // Images come pasted into the box, dropped anywhere on the panel, or
@@ -667,9 +671,8 @@ export function ChatPanel({
                 <>
                     {chat ? (
                         <div className="crs-chat-meta">
-                            <span className="crs-chat-meta-text">
-                                {agentName} · {modelLabel(chatBackend, chat.model)}
-                                {cost && ` · ${cost}`}
+                            <span className="crs-chat-meta-text" title={chatMeta}>
+                                {chatMeta}
                             </span>
                             <span className="crs-chat-meta-actions">
                                 <ContinueWith
@@ -1119,7 +1122,8 @@ function SessionRow({ session, current, detail, onOpen, onRename, onDelete }: Se
 /**
  * The agent a new chat talks to — the server config's default until the
  * reviewer picks another, when it has more than one — and the model it asks
- * for, when the agent offers more than its default.
+ * for: a picker when the agent offers more than its default, else the
+ * configured model's name when the agent names it (as the built-in agent does).
  */
 function AgentLine({ state }: { state: ChatState }) {
     const agent: ChatBackendInfo | null = state.agent;
@@ -1138,6 +1142,7 @@ function AgentLine({ state }: { state: ChatState }) {
     }
     // The built-in agent is the one to use; the rest are fallbacks.
     const grouped = options.some(o => o.builtin) && options.some(o => !o.builtin);
+    const fixedModel = fixedModelLabel(agent);
     return (
         <div className="crs-chat-picker">
             {options.length > 1 ? (
@@ -1169,7 +1174,7 @@ function AgentLine({ state }: { state: ChatState }) {
                     {agent.name}
                 </span>
             )}
-            {agent.models.length > 1 && (
+            {agent.models.length > 1 ? (
                 <label>
                     <span>Model</span>
                     <select
@@ -1186,6 +1191,13 @@ function AgentLine({ state }: { state: ChatState }) {
                         ))}
                     </select>
                 </label>
+            ) : (
+                fixedModel && (
+                    <span className="crs-chat-model" title={`Configured model: ${fixedModel}`}>
+                        <span className="crs-chat-model-label">Model</span>
+                        <span className="crs-chat-model-name">{fixedModel}</span>
+                    </span>
+                )
             )}
         </div>
     );

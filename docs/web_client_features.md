@@ -901,8 +901,10 @@ or × closes it. On a touch screen the button toggles it.
   unless the server's config chose the fallback: the built-in agent disabled there
   (`disabled`), or the fallback named as the default while the built-in one can run. The pick
   holds for the new sessions started while the PR is open; the next PR starts at the
-  default again. The agent's models are offered when it has more than its default,
-  the one picked remembered per browser and per agent. The first message (Enter
+  default again. The agent's models are offered in a picker when it has more than
+  its default, the one picked remembered per browser and per agent; when it has
+  only its configured default and names it (as the built-in agent does), that
+  model is shown beside the agent. The first message (Enter
   sends, Shift+Enter is a newline) calls `StartChat` with the agent and model; the
   server sends the agent that we're reviewing the PR, the message, then the PR's
   description and diff, and the message shows a 📎 line saying so.

@@ -262,6 +262,20 @@ export function modelLabel(backend: ChatBackendInfo | undefined, model: string):
     return model || 'Default';
 }
 
+/**
+ * The model an agent is fixed to when it offers no choice to pick from and its
+ * sole entry names an actual model (as the built-in agent's
+ * "Default (gemini-flash-latest)" does) rather than an opaque "Default".
+ * Null when the agent offers several models to pick from, or none named.
+ */
+export function fixedModelLabel(backend: ChatBackendInfo | null): string | null {
+    if (!backend || backend.models.length !== 1) return null;
+    const only = backend.models[0];
+    const label = only.name.trim();
+    if (!label || (!only.id && label === 'Default')) return null;
+    return label;
+}
+
 /** The PR has moved on since the chat attached its diff. */
 export function chatIsStale(chat: Pick<Chat, 'head_sha' | 'current_sha'>): boolean {
     return !!chat.head_sha && !!chat.current_sha && chat.head_sha !== chat.current_sha;

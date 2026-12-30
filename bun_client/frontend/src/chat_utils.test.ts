@@ -21,6 +21,7 @@ import {
     encodeImages,
     fallbackNote,
     findAgent,
+    fixedModelLabel,
     formatCost,
     hasChatContentBelow,
     imageLabel,
@@ -249,8 +250,34 @@ describe('agentBackend and pickModel', () => {
     test('label a model by the backend’s name for it', () => {
         expect(modelLabel(claude, 'opus')).toBe('Opus');
         expect(modelLabel(claude, '')).toBe('Default');
+        expect(modelLabel(builtin, '')).toBe('Default (gemini-flash-latest)');
         expect(modelLabel(claude, 'claude-x-1')).toBe('claude-x-1');
         expect(modelLabel(undefined, '')).toBe('Default');
+    });
+
+    test('report a single named model when the agent offers no picker', () => {
+        expect(fixedModelLabel(builtin)).toBe('Default (gemini-flash-latest)');
+        expect(
+            fixedModelLabel({
+                ...builtin,
+                models: [{ id: '', name: 'Default (anthropic/claude-sonnet-4.5)' }],
+            })
+        ).toBe('Default (anthropic/claude-sonnet-4.5)');
+        // Multiple models use the picker instead.
+        expect(fixedModelLabel(claude)).toBeNull();
+        expect(
+            fixedModelLabel({
+                ...builtin,
+                models: [
+                    { id: '', name: 'Default (gemini-flash-latest)' },
+                    { id: 'gemini-2.5-pro', name: 'gemini-2.5-pro' },
+                ],
+            })
+        ).toBeNull();
+        // An opaque "Default" with no model name is not shown.
+        expect(fixedModelLabel(hermes)).toBeNull();
+        expect(fixedModelLabel({ ...builtin, models: [] })).toBeNull();
+        expect(fixedModelLabel(null)).toBeNull();
     });
 });
 

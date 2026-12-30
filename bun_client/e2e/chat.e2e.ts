@@ -351,10 +351,21 @@ test.describe('Review chat', () => {
         ).toHaveText(['Claude Code', 'Hermes']);
         await expect(dialog).toContainText('add pending comments for you to submit');
         await expect(dialog).not.toContainText('is a fallback');
+        await expect(dialog.locator('.crs-chat-model')).toContainText(
+            'Default (gemini-flash-latest)'
+        );
 
         await agent.selectOption({ label: 'Hermes' });
         await expect(dialog).toContainText(
             'Hermes is a fallback: the built-in agent is recommended.'
+        );
+        await expect(dialog.locator('.crs-chat-model')).toHaveCount(0);
+
+        await agent.selectOption('builtin');
+        await messageBox(page).fill('Check this PR');
+        await messageBox(page).press('Enter');
+        await expect(dialog.locator('.crs-chat-meta-text')).toContainText(
+            'Built-in agent · Default (gemini-flash-latest)'
         );
     });
 

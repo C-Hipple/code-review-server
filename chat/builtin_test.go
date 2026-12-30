@@ -381,6 +381,81 @@ func TestBuiltinChatsMoveBetweenProviders(t *testing.T) {
 	}
 }
 
+// A chat keeps its model when the config stops listing it. One that can't run
+// as the config stands now is refused before anything is stored, like a
+// listed one, and a plain fork leaves it behind.
+func TestBuiltinRefusesAnUnlistedModelThatCannotRun(t *testing.T) {
+	const claude = "anthropic/claude-sonnet-4.5"
+	table := func(provider, model string, models ...string) config.ChatBackendSettings {
+		return config.ChatBackendSettings{Protocol: config.ChatProtocolBuiltin, Provider: provider, DefaultModel: model, Models: models}
+	}
+	for name, tc := range map[string]struct {
+		now     config.ChatBackendSettings
+		noKey   string
+		problem string // empty: it still runs
+	}{
+		"its provider was the table's, now another": {
+			now:     table(config.AIProviderGemini, "", "openrouter:"+claude),
+			problem: claude + " isn't available: it isn't a Gemini model ID",
+		},
+		"it is the default now, its key gone": {
+			now:     table(config.AIProviderOpenRouter, claude, "gemini:gemini-2.5-pro"),
+			noKey:   "OPENROUTER_API_KEY",
+			problem: claude + " isn't available: OPENROUTER_API_KEY isn't set",
+		},
+		"only taken off the list": {now: table(config.AIProviderOpenRouter, "vendor/other")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			llm := &fakeLLM{name: "any", replies: []pluginkit.ChatTurn{{Text: "One."}, {Text: "Two."}}}
+			h, b, _ := newBuiltinHarness(t, llm)
+			env := map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}
+			b.Getenv = func(key string) string { return env[key] }
+			b.NewModel = func(string, string) (BuiltinModel, error) { return llm, nil }
+			settings := table(config.AIProviderOpenRouter, "vendor/other", claude)
+			b.Settings = func() config.ChatBackendSettings { return settings }
+			session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Model: claude, Message: "Hi"})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			h.waitIdle(t, session.ID)
+
+			settings = tc.now
+			delete(env, tc.noKey)
+			err = h.m.Send(context.Background(), session.ID, "More?")
+			if err == nil {
+				h.waitIdle(t, session.ID)
+			}
+			fork, forkErr := h.m.Fork(session.ID, "", "")
+			if forkErr != nil {
+				t.Fatalf("Fork: %v", forkErr)
+			}
+			h.waitIdle(t, fork.ID)
+			stored := roles(h.view(t, session.ID).Messages)
+			if tc.problem == "" {
+				if err != nil || stored != "user,assistant,user,assistant" || fork.Model != claude {
+					t.Errorf("Send = %v, messages %s, fork on %q", err, stored, fork.Model)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.problem) || !strings.Contains(err.Error(), "fork the session") {
+				t.Errorf("Send = %v", err)
+			}
+			if stored != "user,assistant" {
+				t.Errorf("a refused message was stored: %s", stored)
+			}
+			if want := b.Info().DefaultModel; fork.Model != want {
+				t.Errorf("the fork is on %q, want %q", fork.Model, want)
+			}
+			if _, err := h.m.Fork(session.ID, config.ChatBackendBuiltin, claude); err == nil {
+				t.Error("a fork to it should be refused")
+			}
+			if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Model: claude, Message: "Hi"}); err == nil {
+				t.Error("a new chat with it should be refused")
+			}
+		})
+	}
+}
+
 func TestBuiltinAgentAnswersWithToolsAndCarriesOn(t *testing.T) {
 	llm := &fakeLLM{name: "flash", replies: []pluginkit.ChatTurn{
 		{Text: "Checking the plugins.", ToolCalls: []pluginkit.ToolCall{llmCall("list_plugins", `{}`)}},

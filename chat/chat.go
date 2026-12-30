@@ -50,6 +50,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -106,16 +107,29 @@ type Model struct {
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
-// checkModel is an error when the backend lists model as one that can't run.
-// One it doesn't list, taken out of the config since a chat started with it
-// say, is the backend's to refuse.
-func (info BackendInfo) checkModel(model string) error {
-	for _, m := range info.Models {
-		if m.ID == model && m.Unavailable != "" {
-			return fmt.Errorf("%s isn't available: %s", m.Name, m.Unavailable)
-		}
+// ModelChecker is a Backend that can tell whether a model it doesn't list
+// would run: one taken out of the config since a chat started with it, say.
+type ModelChecker interface {
+	// ModelProblem is why the model a chat names can't run, in the terms of
+	// Model.Unavailable; empty when it can, as far as the server knows.
+	ModelProblem(model string) string
+}
+
+// checkModel is an error when backend, which says info of itself, can't run
+// model: it lists it as Unavailable or, for one it doesn't list, says so as a
+// ModelChecker. An unlisted model of any other backend is the agent's to
+// refuse.
+func checkModel(backend Backend, info BackendInfo, model string) error {
+	var problem string
+	if i := slices.IndexFunc(info.Models, func(m Model) bool { return m.ID == model }); i >= 0 {
+		problem = info.Models[i].Unavailable
+	} else if c, ok := backend.(ModelChecker); ok {
+		problem = c.ModelProblem(model)
 	}
-	return nil
+	if problem == "" {
+		return nil
+	}
+	return fmt.Errorf("%s isn't available: %s", info.modelLabel(model), problem)
 }
 
 // modelLabel is what clients call model: its name in the backend's list, else
@@ -410,7 +424,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (database.ChatSes
 	if model == "" {
 		model = info.DefaultModel
 	}
-	if err := info.checkModel(model); err != nil {
+	if err := checkModel(backend, info, model); err != nil {
 		return database.ChatSession{}, err
 	}
 	if m.LoadPR == nil {
@@ -516,7 +530,7 @@ func (m *Manager) Send(ctx context.Context, id, message string, images ...Image)
 	if !info.Available {
 		return fmt.Errorf("%s isn't available: %s", info.Name, info.Reason)
 	}
-	if err := info.checkModel(session.Model); err != nil {
+	if err := checkModel(backend, info, session.Model); err != nil {
 		return fmt.Errorf("%w (fork the session to continue it with another model)", err)
 	}
 	// A conversation the agent never confirmed holding (its first turn failed
@@ -573,11 +587,11 @@ func (m *Manager) Fork(id, agent, model string) (database.ChatSession, error) {
 	}
 	if model == "" {
 		model = info.DefaultModel
-		if keep && from.Backend == backend.ID() && info.checkModel(from.Model) == nil {
+		if keep && from.Backend == backend.ID() && checkModel(backend, info, from.Model) == nil {
 			model = from.Model
 		}
 	}
-	if err := info.checkModel(model); err != nil {
+	if err := checkModel(backend, info, model); err != nil {
 		return database.ChatSession{}, err
 	}
 	fork := database.ChatSession{

@@ -239,13 +239,26 @@ func (b *BuiltinBackend) modelProblem(p, model string) string {
 	return ""
 }
 
+// ModelProblem is why the agent can't run the model a chat names, listed or
+// not: a chat keeps the one it started with whatever the config has done
+// since, and an ID that names no provider moves with the table's.
+func (b *BuiltinBackend) ModelProblem(picked string) string {
+	return b.modelProblem(pickedModel(b.settings(), picked))
+}
+
+// pickedModel is the provider and model of a chat that names picked: that
+// one, else the default.
+func pickedModel(s config.ChatBackendSettings, picked string) (string, string) {
+	if p, model := config.SplitChatModel(picked, provider(s)); model != "" {
+		return p, model
+	}
+	return defaultModel(s)
+}
+
 // model builds the model a turn talks to: the one the chat picked, else the
 // default.
 func (b *BuiltinBackend) model(s config.ChatBackendSettings, picked string) (BuiltinModel, error) {
-	p, name := config.SplitChatModel(picked, provider(s))
-	if name == "" {
-		p, name = defaultModel(s)
-	}
+	p, name := pickedModel(s, picked)
 	newModel := b.NewModel
 	if newModel == nil {
 		newModel = func(provider, model string) (BuiltinModel, error) {

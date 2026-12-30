@@ -272,9 +272,10 @@ export async function stopChat(chatId: string): Promise<boolean> {
  * Forks a session: a new one carrying its messages, which the agent gets with
  * the reviewer's next message, along with the PR's description and diff as
  * they are then. Nothing runs until that message. The fork talks to `agent`
- * (empty: the session's own), so naming another carries the conversation over
- * to it. Refused (okay: false) while the agent is answering in the session
- * forked, or when the agent asked for can't run.
+ * with `model` (empty: that agent's default), so naming another carries the
+ * conversation over to it; with neither it keeps the session's own. Refused
+ * (okay: false) while the agent is answering in the session forked, or when
+ * the agent or model asked for can't run.
  */
 export async function forkChat(chatId: string, agent = '', model = ''): Promise<ChatReply> {
     return rpcCall<ChatReply>('RPCHandler.ForkChat', [

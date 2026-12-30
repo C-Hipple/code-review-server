@@ -525,7 +525,9 @@ a whole number of lines."
 
 (defcustom crs-chat-model nil
   "ID of the model a new chat asks its agent for, such as \"sonnet\".
-Nil, or a model the agent doesn't offer, takes the agent's default."
+The built-in agent's are as its config lists them, such as
+\"openrouter:anthropic/claude-sonnet-4.5\".  Nil, or a model the agent
+doesn't offer or can't run, takes the agent's default."
   :type '(choice (const :tag "The agent's default" nil)
                  (string :tag "Model ID"))
   :group 'crs)

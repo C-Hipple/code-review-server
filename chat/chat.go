@@ -28,8 +28,9 @@
 // reviewer can clear the context by starting another and go back to an older
 // one later. Fork starts a new conversation that carries an old one's
 // messages: the agent gets them, and the PR as it is now, with the next
-// message. The fork may talk to another agent, which is how a reviewer
-// switches agents partway through a conversation. Rename titles a chat.
+// message. The fork may talk to another agent, or another of its models, which
+// is how a reviewer switches partway through a conversation. Rename titles a
+// chat.
 //
 // Nothing here waits on the agent: Start and Send store the reviewer's
 // message and return, the turn runs in the background, and the Manager's
@@ -39,6 +40,7 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"crs/database"
 	"crypto/rand"
@@ -79,7 +81,8 @@ type BackendInfo struct {
 	// suggesting it.
 	Disabled bool `json:"disabled,omitempty"`
 	// Models are the models to offer, the backend's own default first (its ID
-	// empty). DefaultModel is the one to pick when a chat names none.
+	// empty). DefaultModel is the ID of the one to pick when a chat names
+	// none.
 	Models       []Model `json:"models"`
 	DefaultModel string  `json:"default_model"`
 	// Builtin is true for the server's own agent (BuiltinBackend), the
@@ -94,6 +97,36 @@ type Model struct {
 	// ID is what the backend is asked for; empty leaves the choice to it.
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Provider is the LLM API the model is on ("Gemini", "OpenRouter"), for
+	// the built-in agent, which can offer models of both; empty for an agent
+	// that reaches its models itself.
+	Provider string `json:"provider,omitempty"`
+	// Unavailable says why the model can't run here (its provider's API key
+	// isn't set, say); empty when it can, as far as the server knows.
+	Unavailable string `json:"unavailable,omitempty"`
+}
+
+// checkModel is an error when the backend lists model as one that can't run.
+// One it doesn't list, taken out of the config since a chat started with it
+// say, is the backend's to refuse.
+func (info BackendInfo) checkModel(model string) error {
+	for _, m := range info.Models {
+		if m.ID == model && m.Unavailable != "" {
+			return fmt.Errorf("%s isn't available: %s", m.Name, m.Unavailable)
+		}
+	}
+	return nil
+}
+
+// modelLabel is what clients call model: its name in the backend's list, else
+// the ID asked for.
+func (info BackendInfo) modelLabel(model string) string {
+	for _, m := range info.Models {
+		if m.ID == model {
+			return m.Name
+		}
+	}
+	return cmp.Or(model, "Default")
 }
 
 // Turn is one turn of a conversation, as a Backend runs it.
@@ -377,6 +410,9 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (database.ChatSes
 	if model == "" {
 		model = info.DefaultModel
 	}
+	if err := info.checkModel(model); err != nil {
+		return database.ChatSession{}, err
+	}
 	if m.LoadPR == nil {
 		return database.ChatSession{}, fmt.Errorf("the server can't read PRs for chats")
 	}
@@ -476,8 +512,12 @@ func (m *Manager) Send(ctx context.Context, id, message string, images ...Image)
 	if !ok {
 		return fmt.Errorf("this chat's backend %q is no longer offered", session.Backend)
 	}
-	if info := backend.Info(); !info.Available {
+	info := backend.Info()
+	if !info.Available {
 		return fmt.Errorf("%s isn't available: %s", info.Name, info.Reason)
+	}
+	if err := info.checkModel(session.Model); err != nil {
+		return fmt.Errorf("%w (fork the session to continue it with another model)", err)
 	}
 	// A conversation the agent never confirmed holding (its first turn failed
 	// before it said) starts over, with the PR attached again.
@@ -501,10 +541,11 @@ var forkedRoles = []string{RoleUser, RoleAssistant, RoleTool}
 // runs yet. The reviewer's next message starts it, and the agent gets this
 // chat's history with it, and the PR's description and diff as they are by
 // then; so a fork is also how a chat follows a PR that has moved on, and how
-// it moves to another agent. The new chat talks to agent (empty: the old
-// chat's while it can run, else the one new chats talk to by default), with
-// model (empty: the old chat's when it is the same agent, else the agent's
-// default). A chat whose agent is still answering can't be forked.
+// it moves to another agent or model. The new chat talks to agent, with model
+// (empty: the agent's default). An empty agent keeps the old chat's, and with
+// an empty model its model too, while they can run; an agent that can't gives
+// way to the one new chats talk to by default, a model that can't to the
+// agent's default. A chat whose agent is still answering can't be forked.
 func (m *Manager) Fork(id, agent, model string) (database.ChatSession, error) {
 	store, err := m.store()
 	if err != nil {
@@ -520,7 +561,8 @@ func (m *Manager) Fork(id, agent, model string) (database.ChatSession, error) {
 	if m.Running(id) {
 		return database.ChatSession{}, ErrBusy
 	}
-	if agent == "" {
+	keep := agent == ""
+	if keep {
 		if b, ok := m.backend(from.Backend); ok && b.Info().Available {
 			agent = from.Backend
 		}
@@ -531,9 +573,12 @@ func (m *Manager) Fork(id, agent, model string) (database.ChatSession, error) {
 	}
 	if model == "" {
 		model = info.DefaultModel
-		if from.Backend == backend.ID() {
+		if keep && from.Backend == backend.ID() && info.checkModel(from.Model) == nil {
 			model = from.Model
 		}
+	}
+	if err := info.checkModel(model); err != nil {
+		return database.ChatSession{}, err
 	}
 	fork := database.ChatSession{
 		ID:         newID(),
@@ -557,12 +602,15 @@ func (m *Manager) Fork(id, agent, model string) (database.ChatSession, error) {
 			}
 		}
 	}
-	origin := fmt.Sprintf("“%s”", from.Title)
+	origin, with := fmt.Sprintf("“%s”", from.Title), info.Name
 	if from.Backend != backend.ID() {
 		origin += ", a conversation with " + m.agentName(from.Backend)
+	} else if from.Model != model {
+		origin += ", a conversation with " + info.modelLabel(from.Model)
+		with += " on " + info.modelLabel(model)
 	}
 	notice := fmt.Sprintf("Forked from %s. Your next message starts a new conversation with %s, "+
-		"which gets the messages above and the PR's description and diff as they are then.", origin, info.Name)
+		"which gets the messages above and the PR's description and diff as they are then.", origin, with)
 	if _, err := store.AddChatMessage(database.ChatMessage{SessionID: fork.ID, Role: RoleNotice, Content: notice}); err != nil {
 		slog.Warn("Could not note a chat's fork", "chat", fork.ID, "error", err)
 	}

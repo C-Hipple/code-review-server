@@ -174,7 +174,8 @@ func validateChat(cfg *Config) []ValidationError {
 // the built-in agent needs no table - isn't held against the config: a
 // config whose [AI] DefaultProvider is OpenRouter with no DefaultModel, its
 // features each naming their own, is fine, and the agent then says it can't
-// run (BuiltinBackend.Info). Nor is a disabled agent's provider checked.
+// run (BuiltinBackend.Info). Nor are a disabled agent's provider and models
+// checked.
 func validateChatAgent(cfg *Config, id, field string) []ValidationError {
 	s := cfg.ChatBackend(id)
 	if s.Protocol != ChatProtocolBuiltin {
@@ -193,7 +194,19 @@ func validateChatAgent(cfg *Config, id, field string) []ValidationError {
 		problems = append(problems, rootError(field+".Env",
 			"the built-in agent runs in the server and reads its API key from the server's environment (GEMINI_API_KEY, OPENROUTER_API_KEY)"))
 	}
-	if s.Disabled || strings.TrimSpace(cfg.chatTable(id).Provider) == "" {
+	if s.Disabled {
+		return problems
+	}
+	table := cfg.chatTable(id)
+	if err := checkChatModel(table.DefaultModel); err != nil {
+		problems = append(problems, rootError(field+".DefaultModel", "%v", err))
+	}
+	for i, model := range table.Models {
+		if err := checkChatModel(model); err != nil {
+			problems = append(problems, rootError(field+".Models", "entry %d: %v", i, err))
+		}
+	}
+	if strings.TrimSpace(table.Provider) == "" {
 		return problems
 	}
 	switch s.Provider {
@@ -208,6 +221,25 @@ func validateChatAgent(cfg *Config, id, field string) []ValidationError {
 			"unknown provider %q (expected %q or %q)", s.Provider, AIProviderGemini, AIProviderOpenRouter))
 	}
 	return problems
+}
+
+// checkChatModel checks the provider a built-in-protocol agent's model names
+// ahead of a colon (SplitChatModel), when it names one: that it is one the
+// agent can call, and that a model follows. A colon after a "/" is part of an
+// OpenRouter ID ("vendor/model:free").
+func checkChatModel(id string) error {
+	provider, model, ok := strings.Cut(strings.TrimSpace(id), ":")
+	if !ok || strings.Contains(provider, "/") {
+		return nil
+	}
+	if !slices.Contains(chatModelProviders, provider) {
+		return fmt.Errorf("%q names an unknown provider %q (expected %q or %q, as in \"openrouter:anthropic/claude-sonnet-4.5\")",
+			id, provider, AIProviderGemini, AIProviderOpenRouter)
+	}
+	if strings.TrimSpace(model) == "" {
+		return fmt.Errorf("%q names a provider but no model", id)
+	}
+	return nil
 }
 
 // validateChatCommand checks a chat agent's Command, when it has one, splits

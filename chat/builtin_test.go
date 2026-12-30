@@ -199,12 +199,13 @@ func TestBuiltinInfo(t *testing.T) {
 	}
 	env["GEMINI_API_KEY"] = "k"
 	info = b.Info()
-	if !info.Available || info.DefaultModel != "" || len(info.Models) != 1 || info.Models[0] != (Model{ID: "", Name: "Default (gemini-flash-latest)"}) {
+	if !info.Available || info.DefaultModel != "" || len(info.Models) != 1 || info.Models[0] != (Model{ID: "", Name: "Default (gemini-flash-latest)", Provider: "Gemini"}) {
 		t.Errorf("with a key: %+v", info)
 	}
 
 	settings.Models = []string{"gemini-flash-latest", " gemini-x ", "gemini-x", ""}
-	if got := b.Info().Models; !slices.Equal(got, []Model{{ID: "", Name: "Default (gemini-flash-latest)"}, {ID: "gemini-x", Name: "gemini-x"}}) {
+	if got := b.Info().Models; !slices.Equal(got, []Model{{ID: "", Name: "Default (gemini-flash-latest)", Provider: "Gemini"},
+		{ID: "gemini-x", Name: "gemini-x", Provider: "Gemini"}}) {
 		t.Errorf("models = %+v", got)
 	}
 
@@ -225,6 +226,158 @@ func TestBuiltinInfo(t *testing.T) {
 	settings = config.ChatBackendSettings{Provider: "command"}
 	if info := b.Info(); info.Available || info.Disabled || !strings.Contains(info.Reason, `its provider "command"`) {
 		t.Errorf("an unknown provider: %+v", info)
+	}
+}
+
+func TestBuiltinOffersModelsOfBothProviders(t *testing.T) {
+	settings := config.ChatBackendSettings{Protocol: config.ChatProtocolBuiltin, Provider: config.AIProviderGemini,
+		Models: []string{"gemini-2.5-pro", " openrouter:anthropic/claude-sonnet-4.5 ", "openrouter:vendor/m:free",
+			"gemini:gemini-flash-latest", "gemini:gemini-2.5-pro", "anthropic/claude-sonnet-4.5", "openrouter:"}}
+	env := map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}
+	b := &BuiltinBackend{
+		Settings: func() config.ChatBackendSettings { return settings },
+		Getenv:   func(key string) string { return env[key] },
+	}
+	info := b.Info()
+	// The default and the pro model again, spelled with their provider, are
+	// the ones already there; an entry naming no model is passed over.
+	want := []Model{
+		{ID: "", Name: "Default (gemini-flash-latest)", Provider: "Gemini"},
+		{ID: "gemini-2.5-pro", Name: "gemini-2.5-pro", Provider: "Gemini"},
+		{ID: "openrouter:anthropic/claude-sonnet-4.5", Name: "anthropic/claude-sonnet-4.5", Provider: "OpenRouter"},
+		{ID: "openrouter:vendor/m:free", Name: "vendor/m:free", Provider: "OpenRouter"},
+	}
+	if !info.Available || info.DefaultModel != "" || len(info.Models) != 5 || !slices.Equal(info.Models[:4], want) {
+		t.Errorf("info = %+v", info)
+	}
+	// An OpenRouter ID without its provider can't run on Gemini, and says how
+	// to write it.
+	if m := info.Models[4]; m.Provider != "Gemini" || !strings.Contains(m.Unavailable, `write "openrouter:anthropic/claude-sonnet-4.5"`) {
+		t.Errorf("an OpenRouter model on Gemini = %+v", m)
+	}
+
+	// One provider's key missing takes its models out, not the agent.
+	delete(env, "OPENROUTER_API_KEY")
+	info = b.Info()
+	if !info.Available || info.DefaultModel != "" || info.Models[1].Unavailable != "" ||
+		!strings.Contains(info.Models[2].Unavailable, "OPENROUTER_API_KEY isn't set") {
+		t.Errorf("without OpenRouter's key: %+v", info)
+	}
+	// Without the default's, a new chat starts with the first that can run.
+	env = map[string]string{"OPENROUTER_API_KEY": "k"}
+	info = b.Info()
+	if !info.Available || info.DefaultModel != "openrouter:anthropic/claude-sonnet-4.5" ||
+		!strings.Contains(info.Models[0].Unavailable, "GEMINI_API_KEY isn't set") {
+		t.Errorf("without Gemini's key: %+v", info)
+	}
+	env = nil
+	if info = b.Info(); info.Available || !strings.Contains(info.Reason, "GEMINI_API_KEY isn't set") {
+		t.Errorf("without a key: %+v", info)
+	}
+}
+
+func TestBuiltinDefaultModel(t *testing.T) {
+	const gemini, openrouter = config.AIProviderGemini, config.AIProviderOpenRouter
+	for _, tt := range []struct {
+		name            string
+		settings        config.ChatBackendSettings
+		provider, model string
+	}{
+		{"nothing set", config.ChatBackendSettings{}, gemini, pluginkit.GeminiDefaultModel},
+		{"another provider's", config.ChatBackendSettings{Provider: gemini, DefaultModel: "openrouter:vendor/m"}, openrouter, "vendor/m"},
+		{"Gemini's from an agent on OpenRouter", config.ChatBackendSettings{Provider: openrouter, DefaultModel: "gemini:gemini-x"}, gemini, "gemini-x"},
+		{"the first on OpenRouter", config.ChatBackendSettings{Provider: openrouter, Models: []string{"gemini:gemini-x", "", "vendor/a", "vendor/b"}}, openrouter, "vendor/a"},
+		{"none on OpenRouter", config.ChatBackendSettings{Provider: openrouter, Models: []string{"gemini:gemini-x"}}, gemini, "gemini-x"},
+		{"none at all", config.ChatBackendSettings{Provider: openrouter}, openrouter, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if p, m := defaultModel(tt.settings); p != tt.provider || m != tt.model {
+				t.Errorf("defaultModel = %q, %q; want %q, %q", p, m, tt.provider, tt.model)
+			}
+		})
+	}
+}
+
+// A chat runs the model it picked on that model's provider, and a fork moves
+// the conversation to a model of the other.
+func TestBuiltinChatsMoveBetweenProviders(t *testing.T) {
+	llm := &fakeLLM{name: "any", replies: []pluginkit.ChatTurn{{Text: "From Claude."}, {Text: "From Gemini."}}}
+	h, b, _ := newBuiltinHarness(t, llm)
+	env := map[string]string{"GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}
+	b.Getenv = func(key string) string { return env[key] }
+	b.Settings = func() config.ChatBackendSettings {
+		return config.ChatBackendSettings{Protocol: config.ChatProtocolBuiltin, Provider: config.AIProviderGemini,
+			Models: []string{"openrouter:anthropic/claude-sonnet-4.5"}}
+	}
+	var asked []string
+	b.NewModel = func(provider, model string) (BuiltinModel, error) {
+		asked = append(asked, provider+" "+model)
+		return llm, nil
+	}
+	const claude = "openrouter:anthropic/claude-sonnet-4.5"
+	session, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Model: claude, Message: "Hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.waitIdle(t, session.ID)
+
+	// Naming the agent and no model asks for its default; naming neither
+	// keeps the chat's.
+	kept, err := h.m.Fork(session.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, kept.ID)
+	if kept.Model != claude {
+		t.Errorf("a plain fork = %+v", kept)
+	}
+	fork, err := h.m.Fork(session.ID, config.ChatBackendBuiltin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, fork.ID)
+	if fork.Backend != config.ChatBackendBuiltin || fork.Model != "" {
+		t.Errorf("a fork to the default model = %+v", fork)
+	}
+	messages := h.view(t, fork.ID).Messages
+	if notice := messages[len(messages)-1].Content; !strings.Contains(notice, "a conversation with anthropic/claude-sonnet-4.5.") ||
+		!strings.Contains(notice, "a new conversation with Built-in agent on Default (gemini-flash-latest),") {
+		t.Errorf("notice = %q", notice)
+	}
+	if err := h.m.Send(context.Background(), fork.ID, "And you?"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, fork.ID)
+	if want := []string{"openrouter anthropic/claude-sonnet-4.5", "gemini gemini-flash-latest"}; !slices.Equal(asked, want) {
+		t.Errorf("asked for %q, want %q", asked, want)
+	}
+	if opening := llm.started[1].users()[0]; !strings.Contains(opening, "**You:** From Claude.") {
+		t.Errorf("the fork should carry the conversation:\n%s", opening)
+	}
+
+	// With OpenRouter's key gone its model is refused before anything is
+	// stored, and a fork that names nothing moves to one that runs.
+	delete(env, "OPENROUTER_API_KEY")
+	if _, err := h.m.Start(context.Background(), StartRequest{Owner: "acme", Repo: "widgets", Number: 42, Model: claude, Message: "Hi"}); err == nil ||
+		!strings.Contains(err.Error(), "anthropic/claude-sonnet-4.5 isn't available: OPENROUTER_API_KEY isn't set") {
+		t.Errorf("Start = %v", err)
+	}
+	if err := h.m.Send(context.Background(), session.ID, "More?"); err == nil || !strings.Contains(err.Error(), "fork the session") {
+		t.Errorf("Send = %v", err)
+	}
+	if got := roles(h.view(t, session.ID).Messages); got != "user,assistant" {
+		t.Errorf("a refused message was stored: %s", got)
+	}
+	if _, err := h.m.Fork(session.ID, config.ChatBackendBuiltin, claude); err == nil {
+		t.Error("a fork to a model that can't run should be refused")
+	}
+	moved, err := h.m.Fork(session.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(t, moved.ID)
+	if moved.Model != "" {
+		t.Errorf("a fork of a chat whose model can't run = %+v", moved)
 	}
 }
 

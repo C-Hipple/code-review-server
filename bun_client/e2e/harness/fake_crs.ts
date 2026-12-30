@@ -429,7 +429,7 @@ interface FakeChatAgent {
     name: string;
     available: boolean;
     reason?: string;
-    models: { id: string; name: string }[];
+    models: { id: string; name: string; provider?: string; unavailable?: string }[];
     default_model: string;
     builtin?: boolean;
 }
@@ -441,6 +441,31 @@ function chatAgent(id: string): FakeChatAgent {
             name: 'Built-in agent',
             available: true,
             models: [{ id: '', name: 'Default (gemini-flash-latest)' }],
+            default_model: '',
+            builtin: true,
+        };
+    }
+    // A built-in-protocol agent with models of both providers.
+    if (id === 'reviewer') {
+        return {
+            id: 'reviewer',
+            name: 'Reviewer',
+            available: true,
+            models: [
+                { id: '', name: 'Default (gemini-flash-latest)', provider: 'Gemini' },
+                { id: 'gemini-2.5-pro', name: 'gemini-2.5-pro', provider: 'Gemini' },
+                {
+                    id: 'openrouter:anthropic/claude-sonnet-4.5',
+                    name: 'anthropic/claude-sonnet-4.5',
+                    provider: 'OpenRouter',
+                },
+                {
+                    id: 'anthropic/typo',
+                    name: 'anthropic/typo',
+                    provider: 'Gemini',
+                    unavailable: "it isn't a Gemini model ID",
+                },
+            ],
             default_model: '',
             builtin: true,
         };
@@ -1412,7 +1437,7 @@ const handlers: Record<string, (args: any) => unknown> = {
             ...from,
             id: `chat-${state.nextChatId++}`,
             backend: agent.id,
-            model: args.Model || (agent.id === from.backend ? from.model : agent.default_model),
+            model: args.Model || (args.Agent ? agent.default_model : from.model),
             title: `Fork: ${from.title}`.slice(0, 80),
             head_sha: '',
             cost_usd: 0,

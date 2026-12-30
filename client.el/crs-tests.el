@@ -105,7 +105,8 @@
                 crs--chat-replace-transcript crs--chat-shift-undo crs--chat-fetch
                 crs--chat-on-notification crs--chat-on-subscribed crs--chat-display
                 crs--chat-header-line crs--chat-agent-backend crs--chat-next-backend
-                crs--chat-pick-model crs--chat-model-for crs--chat-read-agent))
+                crs--chat-pick-model crs--chat-model-for crs--chat-read-agent
+                crs--chat-read-model))
     (should (fboundp fn))))
 
 (ert-deftest crs-test-buffer-local-state-declared ()
@@ -4115,6 +4116,67 @@ the transcript, so the transcript's `read-only' must not rely on it."
       (should (string-match-p "\"Model\":\"opus\"" (json-encode (cdar calls)))))
     (with-current-buffer (crs--chat-create "acme" "widgets" 7)
       (should (equal crs--chat-model "opus")))))
+
+(ert-deftest crs-test-chat-select-model-of-either-provider ()
+  "The built-in agent's models say which provider they are on, and can carry a session over."
+  (crs-test--with-chat
+      `(("RPCHandler.ListChatBackends"
+         . ((backends
+             . [((id . "builtin") (name . "Built-in agent") (available . t) (builtin . t)
+                 (models . [((id . "") (name . "Default (gemini-flash-latest)") (provider . "Gemini"))
+                            ((id . "openrouter:vendor/m") (name . "vendor/m") (provider . "OpenRouter"))
+                            ((id . "vendor/typo") (name . "vendor/typo") (provider . "Gemini")
+                             (unavailable . "it isn't a Gemini model ID"))])
+                 (default_model . ""))])
+            (agent . "builtin")))
+        ("RPCHandler.ListChats" . ((chats . [])))
+        ("RPCHandler.StartChat" . ((okay . t) (chat . ,(crs-test--chat 'backend "builtin"
+                                                                       'model "openrouter:vendor/m"))))
+        ("RPCHandler.ForkChat" . ((okay . t) (chat . ,(crs-test--chat 'id "chat-2" 'backend "builtin"
+                                                                      'model "" 'forked_from "chat-1")))))
+    ;; A remembered model that can't run any more gives way to the default.
+    (let ((crs--chat-last-models '(("builtin" . "vendor/typo")))
+          (pick nil))
+      (with-current-buffer (crs-chat "acme" "widgets" 42)
+        (should (equal crs--chat-model ""))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt collection &rest args)
+                     (should (equal prompt "Built-in agent model: "))
+                     (should (equal (mapcar #'car collection)
+                                    '("Default (gemini-flash-latest) · Gemini" "vendor/m · OpenRouter"
+                                      "vendor/typo · Gemini (unavailable)")))
+                     (or pick (nth 4 args))))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Nothing to fork"))))
+          (setq pick "vendor/typo · Gemini (unavailable)")
+          (should-error (crs-chat-select-model) :type 'user-error)
+          (should (equal crs--chat-model ""))
+          (setq pick "vendor/m · OpenRouter")
+          (crs-chat-select-model)
+          (should (equal crs--chat-model "openrouter:vendor/m"))
+          (goto-char (point-max))
+          (insert "Hi")
+          (crs-chat-send)
+          (should (string-match-p "\"Model\":\"openrouter:vendor/m\""
+                                  (json-encode (cdr (assoc "RPCHandler.StartChat" calls)))))
+          (should (string-match-p "Built-in agent · vendor/m" (crs--chat-header-line)))
+          ;; The session's own model again, the default choice: nothing to fork.
+          (setq pick nil)
+          (crs-chat-select-model)
+          (should-not (assoc "RPCHandler.ForkChat" calls))
+          ;; Another: the session is forked to it, when wanted.
+          (setq pick "Default (gemini-flash-latest) · Gemini")
+          (let (asked)
+            (cl-letf (((symbol-function 'y-or-n-p)
+                       (lambda (prompt) (setq asked prompt) nil)))
+              (crs-chat-select-model))
+            (should (string-match-p "Fork this session to Default (gemini-flash-latest)" asked)))
+          (should-not (assoc "RPCHandler.ForkChat" calls))
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+            (crs-chat-select-model))
+          (should (equal (json-encode (cdr (assoc "RPCHandler.ForkChat" calls)))
+                         "[{\"ChatID\":\"chat-1\",\"Agent\":\"builtin\",\"Model\":\"\"}]"))
+          (should (equal crs--chat-id "chat-2"))
+          (should (equal crs--chat-last-models '(("builtin" . "")))))))))
 
 (ert-deftest crs-test-chat-new-server-reads-again ()
   "A new server's subscription re-reads the agents and each open chat."

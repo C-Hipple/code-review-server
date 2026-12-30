@@ -59,6 +59,20 @@ func diffBreakdown(diff string) *DiffBreakdown {
 	return b
 }
 
+// setSize fills in the PR's size from its unified diff, which is how the forge
+// counts it. The metadata alone can't be relied on for it: a cycle caches a PR
+// from a listing, which carries no size (workflows.buildAndCacheMetadata). A
+// diff that names no files leaves what the metadata has.
+func (md *PRMetadata) setSize(diff string) {
+	b := diffBreakdown(diff)
+	if b == nil {
+		return
+	}
+	md.ChangedFiles = b.Code.Files + b.Tests.Files
+	md.Additions = b.Code.Additions + b.Tests.Additions
+	md.Deletions = b.Code.Deletions + b.Tests.Deletions
+}
+
 // headerFileName is the head-side path in what follows "diff --git ":
 // `a/old b/new`, either side quoted when git escapes it.
 func headerFileName(header string) string {

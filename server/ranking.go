@@ -233,6 +233,9 @@ func rankingCandidates(db *database.DB, view sectionView) []ranking.Candidate {
 				}
 				c.Draft = c.Draft || md.Draft
 				c.Labels = md.Labels
+				if diff, _, err := db.GetPullRequest(it.Number, it.Repo); err == nil {
+					md.setSize(diff)
+				}
 				c.Additions, c.Deletions, c.ChangedFiles = md.Additions, md.Deletions, md.ChangedFiles
 				c.CIStatus = md.CIStatus
 				c.ApprovedBy = md.ApprovedBy

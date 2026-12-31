@@ -129,13 +129,13 @@ func (r Result) unseen() []string {
 		}
 	}
 	if r.find.cutShort {
-		unseen = append(unseen, "The review was cut short: it ran out of turns, or of time, before it was done looking.")
+		unseen = append(unseen, "The review ran out of time before it was done looking.")
 	}
 	switch {
 	case r.secondErr != nil:
 		unseen = append(unseen, fmt.Sprintf("Nobody checked that nothing was missed: the second look failed (%s).", oneLine(r.secondErr.Error(), 200)))
 	case r.second.cutShort:
-		unseen = append(unseen, "The second look, for what the first may have missed, was cut short.")
+		unseen = append(unseen, "The second look, for what the first may have missed, ran out of time.")
 	case r.second.turns > 0 && r.reviewer.NeedsCheckout && !r.second.readCode:
 		unseen = append(unseen, "The second look, for what the first may have missed, read none of the code around the change.")
 	}

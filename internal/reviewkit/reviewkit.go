@@ -17,11 +17,12 @@
 // Validation catches false alarms, and those only cost a look. What a rating
 // has to fear is the problem nobody found, since finding nothing is also what a
 // review that did nothing does. So a pass is earned. The review has to have
-// read all of the diff, and code beyond it, and to have finished; the engine
-// itself picks out the files a person should see (Area.Match); and for a review
-// whose misses are costly, a second agent is told that nothing the first found
-// holds the PR up, and goes looking for what it missed (Reviewer.SecondLook).
-// Short of any of that, a PR without findings is rated "concerns".
+// read all of the diff, and code beyond it, and not to have run out of time; the
+// engine itself picks out the files a person should see (Area.Match); and for a
+// review whose misses are costly, a second agent is told that nothing the first
+// found holds the PR up, and goes looking for what it missed
+// (Reviewer.SecondLook). Short of any of that, a PR without findings is rated
+// "concerns".
 package reviewkit
 
 import (
@@ -267,8 +268,9 @@ type phaseStats struct {
 	turns, toolCalls int
 	// readCode says it read code in the checkout, or searched it.
 	readCode bool
-	// cutShort says its answer was asked of it, having run out of turns or of
-	// time: it was still looking.
+	// cutShort says time ran out on it with turns left to look in. Using up its
+	// turns is something else: it knows from the start how many there are, and
+	// that the last is for its answer, so most reviews end on that one.
 	cutShort bool
 }
 
@@ -388,6 +390,7 @@ func (rv *review) run(ctx context.Context, model pluginkit.ChatModel, p Phase, d
 		}}
 	res, err := agent.Run(ctx, task)
 	stats.turns, stats.toolCalls = res.Turns, len(res.Calls)
+	stats.cutShort = stats.cutShort && res.Turns < turns
 	return err
 }
 

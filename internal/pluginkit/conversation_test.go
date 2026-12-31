@@ -328,7 +328,7 @@ func TestTransient(t *testing.T) {
 		{"overloaded", []*Model{gemini, or}, 503, `{"error": {"message": "The model is overloaded"}}`, true},
 		{"bad key", []*Model{gemini, or}, 401, `{"error": {"message": "invalid key"}}`, false},
 		{"too long", []*Model{gemini, or}, 400, `{"error": {"message": "too many tokens"}}`, false},
-		{"cut off", []*Model{gemini}, 200, `{"candidates": [{"content"`, true},
+		{"cut off", []*Model{gemini, or}, 200, `{"candidates": [{"content"`, true},
 		{"malformed tool call", []*Model{gemini}, 200, `{"candidates": [{"content": {}, "finishReason": "MALFORMED_FUNCTION_CALL"}]}`, true},
 		{"no candidate", []*Model{gemini}, 200, `{}`, true},
 		{"blocked", []*Model{gemini}, 200, `{"promptFeedback": {"blockReason": "SAFETY"}}`, false},

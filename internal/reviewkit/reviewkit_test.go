@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -500,15 +501,43 @@ func TestAReviewThatNeedsTheCheckout(t *testing.T) {
 	wantRating(t, mustRun(t, r, in, scripted.Says(submit(), readMain, submit())), "pass")
 }
 
-// TestAReviewCutShortIsNoPass: a model made to answer on its last turn was
-// still looking.
-func TestAReviewCutShortIsNoPass(t *testing.T) {
+// TestAReviewOutOfTimeIsNoPass: one that the clock stopped was still looking,
+// and one that used up the turns it was given wasn't: it knew how many it had.
+func TestAReviewOutOfTimeIsNoPass(t *testing.T) {
+	thinking := func(turns int, answer pluginkit.ChatTurn) *scripted.Conversation {
+		return scripted.Says(append(slices.Repeat([]pluginkit.ChatTurn{scripted.Text("Hm.")}, turns-1), answer)...)
+	}
+	run := func(t *testing.T, r Reviewer, conversations ...*scripted.Conversation) (response pluginkit.Response) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+			defer cancel()
+			result, err := r.Run(ctx, scripted.New(conversations...), Input{Diff: sampleDiff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response = result.Response("Gemini")
+		})
+		return response
+	}
+
+	// The first phase has six of the ten minutes, the last of them for its answer:
+	// the sixth turn isn't done when that one begins.
+	slow := func() *scripted.Conversation {
+		c := thinking(6, submit())
+		c.Takes = 55 * time.Second
+		return c
+	}
 	r := reviewer()
-	r.Find.MaxTurns = 2
-	response := mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(scripted.Text("Let me think."), submit()))
-	wantRating(t, response, "concerns", "No widget problems found. The review was cut short: it ran out of turns, or of time")
-	wantBody(t, response, "### Not looked at (1)\n\n- The review was cut short")
-	wantRating(t, mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(submit())), "pass")
+	response := run(t, r, slow())
+	wantRating(t, response, "concerns", "No widget problems found. The review ran out of time before it was done looking.")
+	wantBody(t, response, "### Not looked at (1)\n\n- The review ran out of time", "review 6 turns")
+
+	r.SecondLook = true
+	response = run(t, r, scripted.Says(submit()), slow())
+	wantRating(t, response, "concerns", "The second look, for what the first may have missed, ran out of time.")
+
+	response = run(t, r, thinking(defaultFindTurns, submit()), thinking(defaultSecondLookTurns, submit()))
+	wantRating(t, response, "pass", "No widget problems found. A second look was taken")
 }
 
 // TestAreasAreAlsoPickedOutByFile: a model that says nothing of a change to a
@@ -588,7 +617,6 @@ func TestSecondLook(t *testing.T) {
 		"one for a person":    {[]*scripted.Conversation{scripted.Says(submit()), scripted.Says(flagged)}, "concerns", "**authorization** (`api/invoices.go`): It drops a check."},
 		"it failed":           {[]*scripted.Conversation{scripted.Says(submit())}, "concerns", "Nobody checked that nothing was missed: the second look failed (turn 1: the API is down)."},
 		"not a pass anyway":   {[]*scripted.Conversation{scripted.Says(flagged), scripted.Says(submit(leak))}, "concerns", "It drops a check."},
-		"it was cut short":    {[]*scripted.Conversation{scripted.Says(submit()), scripted.Says(append(slices.Repeat([]pluginkit.ChatTurn{scripted.Text("Hm.")}, defaultSecondLookTurns-1), submit())...)}, "concerns", "The second look, for what the first may have missed, was cut short."},
 		"a dismissed finding": {[]*scripted.Conversation{scripted.Says(submit(leak)), scripted.Says(verdicts(reject(1, "it is redacted"))), scripted.Says(submit())}, "pass", "No widget problems found. 1 finding dismissed on validation, the first at `api/invoices.go:12`: it is redacted. A second look was taken for what the first may have missed. Mostly fine."},
 		"a confirmed finding": {[]*scripted.Conversation{scripted.Says(submit(leak)), scripted.Says(verdicts(confirm(1, "warning", "")))}, "concerns", "1 warning, at `api/invoices.go:12`: It leaks."},
 	} {

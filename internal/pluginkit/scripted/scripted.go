@@ -7,6 +7,7 @@ import (
 	"crs/internal/pluginkit"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // Model hands out its conversations in order, one for each run of an agent. A
@@ -38,6 +39,9 @@ type Conversation struct {
 	Turns []pluginkit.ChatTurn
 	// Fails are what the first requests fail with, before the first turn.
 	Fails []error
+	// Takes is how long the model takes over a turn; in a synctest bubble that
+	// costs a test nothing.
+	Takes time.Duration
 
 	System   string
 	Tools    []pluginkit.ChatTool
@@ -62,6 +66,12 @@ func (c *Conversation) AddToolResults(results []pluginkit.ToolResult) {
 
 func (c *Conversation) Next(ctx context.Context, require string) (pluginkit.ChatTurn, error) {
 	c.Requires = append(c.Requires, require)
+	if c.Takes > 0 {
+		select {
+		case <-time.After(c.Takes):
+		case <-ctx.Done():
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return pluginkit.ChatTurn{}, err
 	}

@@ -366,7 +366,8 @@ func (c *Client) send(ctx context.Context, body chatRequest) (replyMessage, json
 
 	var parsed chatResponse
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return reply, nil, "", fmt.Errorf("%w: %v", ErrDecode, err)
+		// Both, since a connection lost midway through the body ends up here too.
+		return reply, nil, "", fmt.Errorf("%w: %w", ErrDecode, err)
 	}
 	if parsed.Error != nil {
 		return reply, nil, "", &APIError{StatusCode: parsed.Error.status(resp.StatusCode), Message: parsed.Error.String()}

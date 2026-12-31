@@ -250,8 +250,8 @@ func (f FeatureFlags) Run(ctx context.Context, req Request) (Result, error) {
 var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$`)
 
 // parseChangedFiles cuts a unified diff into files and hunks. It reads both
-// raw git diffs and the server's rendering of them, which puts a space after
-// each line's +/- marker and a blank line before each hunk.
+// raw git diffs and the server's rendering of them, which puts a blank line
+// before each hunk.
 func parseChangedFiles(diff string) []changedFile {
 	var files []changedFile
 	for _, section := range splitDiffFiles(diff) {

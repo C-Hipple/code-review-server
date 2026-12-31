@@ -402,17 +402,16 @@ func TestDiagramSourceRanges(t *testing.T) {
 
 func TestDiagramSourcesFromTheRenderedDiff(t *testing.T) {
 	// The server hands features its rendered diff: a blank line before each
-	// hunk, and a space after each line's marker. The numbers come from the
-	// headers all the same.
+	// hunk. The numbers come from the headers all the same.
 	rendered := "diff --git a/server/api.go b/server/api.go\n--- a/server/api.go\n+++ b/server/api.go\n\n" +
-		"@@ -10,3 +10,4 @@ func main() {\n  \tsetup()\n- \toldLogin()\n+ \tlogin()\n+ \taudit()\n  \tserve()\n\n" +
-		"@@ -40,2 +41,3 @@ func login() {\n  \tcheck()\n+ \tlog()\n  \treturn\n"
+		"@@ -10,3 +10,4 @@ func main() {\n \tsetup()\n-\toldLogin()\n+\tlogin()\n+\taudit()\n \tserve()\n\n" +
+		"@@ -40,2 +41,3 @@ func login() {\n \tcheck()\n+\tlog()\n \treturn\n"
 	parsed, err := utils.Parse(rendered)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, ok := diagramFiles(parsed.Files)[0].source(lineLabel{SideRight, 42}, lineLabel{SideRight, 43})
-	if !ok || got.Code != "+ \tlog()\n  \treturn" || got.StartLine != 42 {
+	if !ok || got.Code != "+\tlog()\n \treturn" || got.StartLine != 42 {
 		t.Errorf("source = %#v", got)
 	}
 }

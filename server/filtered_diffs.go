@@ -40,8 +40,9 @@ const (
 	maxConcurrentFilteredDiffs = 4
 	// filteredDiffVersion is how stored diffs are computed; a row stored
 	// with another is computed again. 1 leaves out what merging the base
-	// branch in brought.
-	filteredDiffVersion = 1
+	// branch in brought; 2 renders standard unified diff lines without an
+	// extra space after the +/-/space prefix.
+	filteredDiffVersion = 2
 )
 
 // rangeDiffSource is the seam the filtered diffs fetch through; tests swap

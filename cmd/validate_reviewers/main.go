@@ -9,6 +9,9 @@
 // at, in a checkout that knows nothing of what came after. Nothing is written
 // to GitHub, to the clone or to the server's database.
 //
+// With --prs planted it runs them on problems put into the code on purpose
+// (planted/), and says which they find.
+//
 // Every answer is kept under --out, so a second run asks only for what failed
 // or changed. --dry-run shows what would run, and needs no API key.
 //
@@ -26,6 +29,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -49,6 +53,8 @@ type options struct {
 	out           string
 	jobs          int
 	dryRun, fresh bool
+	// planted holds the problems to plant, the built-in ones when nil.
+	planted fs.FS
 }
 
 func main() {
@@ -59,7 +65,8 @@ func main() {
 	answers := backend{decider: ai.NewDecider, generator: ai.NewProvider}
 	flag.StringVar(&opts.clone, "clone", ".", "a clone of the repository, which is only read")
 	flag.StringVar(&opts.repo, "repo", "", "the repository, as owner/name (default: the clone's origin)")
-	flag.StringVar(&opts.prs, "prs", "", "the pull requests: numbers separated by commas, \"labeled\" or \"recent\" (default: the labeled ones, if there are labels)")
+	flag.StringVar(&opts.prs, "prs", "", "the pull requests: numbers separated by commas, \"labeled\" or \"recent\" (default: the labeled ones, if there are labels); "+
+		"or \"planted\", for problems put into the code on purpose, or the names of some of those")
 	flag.IntVar(&opts.count, "count", 12, "how many labeled or recent pull requests; 0 for every labeled one")
 	flag.StringVar(&opts.labels, "labels", "", "a JSON file saying what the reviews found (default: the built-in one, for this repository)")
 	flag.StringVar(&opts.plugins, "plugins", "security_check,correctness_review,architecture_review", "the plugins: names under cmd/, or paths of programs")
@@ -69,7 +76,7 @@ func main() {
 	flag.StringVar(&opts.out, "out", "", "where the answers and the report go (default: ~/.crs/validation/<owner>-<name>)")
 	flag.IntVar(&opts.jobs, "jobs", 2, "how many pull requests to work on at once")
 	flag.BoolVar(&opts.dryRun, "dry-run", false, "show what would run, and stop")
-	flag.BoolVar(&opts.fresh, "fresh", false, "forget the answers kept from earlier runs, and ask again")
+	flag.BoolVar(&opts.fresh, "fresh", false, "forget the answers kept about these pull requests, and ask again")
 	flag.Parse()
 
 	client := github.NewClient(&http.Client{Timeout: 30 * time.Second})
@@ -94,6 +101,17 @@ func validate(ctx context.Context, opts options, client *github.Client, answers 
 	if err != nil {
 		return err
 	}
+	if opts.planted == nil {
+		opts.planted = builtinPlanted
+	}
+	planted, err := loadPlanted(opts.planted, "planted")
+	if err != nil {
+		return err
+	}
+	problems, err := planted.chosen(opts.prs, repo.String())
+	if err != nil {
+		return err
+	}
 	if opts.out == "" {
 		home, err := config.GetCRSHome()
 		if err != nil {
@@ -103,13 +121,6 @@ func validate(ctx context.Context, opts options, client *github.Client, answers 
 	}
 	if opts.out, err = filepath.Abs(opts.out); err != nil {
 		return err
-	}
-	if opts.fresh {
-		for _, dir := range []string{"prs", "results"} {
-			if err := os.RemoveAll(filepath.Join(opts.out, dir)); err != nil {
-				return err
-			}
-		}
 	}
 	if err := os.MkdirAll(opts.out, 0o755); err != nil {
 		return err
@@ -127,16 +138,27 @@ func validate(ctx context.Context, opts options, client *github.Client, answers 
 		return err
 	}
 
-	numbers, err := choose(ctx, opts, labels, repo)
-	if err != nil {
-		return err
+	var numbers []int
+	if len(problems) > 0 {
+		fmt.Fprintf(stderr, "Planting %s in %s\n", count(len(problems), "problem"), repo)
+	} else {
+		if numbers, err = choose(ctx, opts, labels, repo); err != nil {
+			return err
+		}
+		fmt.Fprintf(stderr, "Reading %s of %s\n", count(len(numbers), "pull request"), repo)
 	}
-	fmt.Fprintf(stderr, "Reading %s of %s\n", count(len(numbers), "pull request"), repo)
 	if err := repo.copyTo(ctx, filepath.Join(opts.out, "repo.git")); err != nil {
 		return err
 	}
 	r.repo = repo
 	var judgments []judgment
+	for i := range problems {
+		pr, err := repo.plant(ctx, planted, problems[i])
+		if err != nil {
+			return fmt.Errorf("planting %s: %w", problems[i].Name, err)
+		}
+		judgments = append(judgments, judgment{pr: pr, problem: &problems[i]})
+	}
 	for _, number := range numbers {
 		j := judgment{label: labels.pr(number)}
 		head := ""
@@ -144,11 +166,23 @@ func validate(ctx context.Context, opts options, client *github.Client, answers 
 			head = j.label.Head
 		}
 		file := filepath.Join(opts.out, "prs", fmt.Sprintf("%d-%s.json", number, cmp.Or(head, "first-review")))
+		if opts.fresh {
+			if err := os.RemoveAll(file); err != nil {
+				return err
+			}
+		}
 		j.pr, err = remember(file, func() (pullRequest, error) { return repo.pullRequest(ctx, number, head) })
 		if err != nil {
 			return fmt.Errorf("reading #%d: %w", number, err)
 		}
 		judgments = append(judgments, j)
+	}
+	if opts.fresh {
+		for _, j := range judgments {
+			if err := os.RemoveAll(filepath.Join(r.results, j.pr.id())); err != nil {
+				return err
+			}
+		}
 	}
 
 	missing := r.missing(judgments)
@@ -164,8 +198,16 @@ func validate(ctx context.Context, opts options, client *github.Client, answers 
 	}
 	r.judgeAll(ctx, judgments, opts.jobs, stderr)
 
-	report := newReport(r, labels, judgments)
+	var report interface {
+		summary() string
+		full(dir string) string
+		failures() []string
+	} = newReport(r, labels, judgments)
 	path := filepath.Join(opts.out, "report.md")
+	if len(problems) > 0 {
+		report = newPlantedReport(r, planted, judgments)
+		path = filepath.Join(opts.out, "planted.md")
+	}
 	if err := writeFile(path, report.full(opts.out)); err != nil {
 		return err
 	}
@@ -205,7 +247,7 @@ func choose(ctx context.Context, opts options, labels labelFile, repo repository
 		for _, s := range splitList(which) {
 			n, err := strconv.Atoi(strings.TrimPrefix(s, "#"))
 			if err != nil || n < 1 {
-				return nil, fmt.Errorf("--prs: %q is not a pull request's number, \"labeled\" or \"recent\"", s)
+				return nil, fmt.Errorf("--prs: %q is not a pull request's number, \"labeled\", \"recent\" or \"planted\"", s)
 			}
 			if !slices.Contains(numbers, n) {
 				numbers = append(numbers, n)
@@ -229,16 +271,19 @@ func (r runner) missing(judgments []judgment) int {
 }
 
 func printPlan(w io.Writer, r runner, judgments []judgment, missing int) {
-	bytes := 0
+	bytes, width := 0, 6
 	for _, j := range judgments {
-		fmt.Fprintf(w, "#%-5d %s  %3d files  %+6d %+6d  %4d KB  %s\n",
-			j.pr.Number, j.pr.Head[:min(len(j.pr.Head), 8)], j.pr.Files, j.pr.Additions, -j.pr.Deletions, len(j.pr.Diff)/1000, j.pr.Title)
+		width = max(width, len(j.pr.String()))
+	}
+	for _, j := range judgments {
+		fmt.Fprintf(w, "%-*s %s  %3d files  %+6d %+6d  %4d KB  %s\n", width, j.pr,
+			j.pr.Head[:min(len(j.pr.Head), 8)], j.pr.Files, j.pr.Additions, -j.pr.Deletions, len(j.pr.Diff)/1000, j.pr.Title)
 		bytes += len(j.pr.Diff)
 	}
 	fmt.Fprintf(w, "\n%s to make with %s, %d kept from before, and a verdict for each pull request.\n",
 		count(missing, "plugin run"), r.backend, len(judgments)*len(r.plugins)-missing)
-	fmt.Fprintf(w, "The diffs come to %d KB. A review is a conversation of up to 32 turns and each turn sends all of it "+
-		"again, so expect to send many times that.\n", bytes/1000)
+	fmt.Fprintf(w, "The diffs come to %d KB. A review is a conversation of several dozen turns and each sends its diff again, "+
+		"so expect to send many times that.\n", bytes/1000)
 }
 
 // judgeAll has the plugins and then the decision look at every pull request,
@@ -255,7 +300,7 @@ func (r runner) judgeAll(ctx context.Context, judgments []judgment, jobs int, pr
 			r.judge(ctx, j, func(format string, args ...any) {
 				printing.Lock()
 				defer printing.Unlock()
-				fmt.Fprintf(progress, "#%d "+format+"\n", append([]any{j.pr.Number}, args...)...)
+				fmt.Fprintf(progress, "%s "+format+"\n", append([]any{j.pr}, args...)...)
 			})
 		})
 	}

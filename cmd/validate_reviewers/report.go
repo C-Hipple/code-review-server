@@ -144,11 +144,11 @@ func (r report) failures() []string {
 		for i, run := range j.runs {
 			if run.err != nil {
 				failed = true
-				failures = append(failures, fmt.Sprintf("#%d, %s: %v", j.pr.Number, r.runner.plugins[i].name, run.err))
+				failures = append(failures, fmt.Sprintf("%s, %s: %v", j.pr, r.runner.plugins[i].name, run.err))
 			}
 		}
 		if j.err != nil && !failed {
-			failures = append(failures, fmt.Sprintf("#%d, verdict: %v", j.pr.Number, j.err))
+			failures = append(failures, fmt.Sprintf("%s, verdict: %v", j.pr, j.err))
 		}
 	}
 	return failures
@@ -169,14 +169,14 @@ func (r report) summary() string {
 	} else {
 		fmt.Fprintf(&b, "Of %s, the verdict was: %s.\n", count(total, "pull request"), verdict.tally(anyOf))
 	}
-	if labeled := of(levelNone) + of(levelMinor) + of(levelSerious); labeled > 0 {
+	if serious, minor, none := of(levelSerious), of(levelMinor), of(levelNone); serious+minor+none > 0 {
 		b.WriteString("\n")
-		if n := yes(func(x rated) bool { return x.labeled }); n > 0 {
-			fmt.Fprintf(&b, "- **What a yes lets through:** of the %d it would approve directly, the first review had found something serious in %d and something minor in %d.\n",
-				n, yes(foundOnly(levelSerious)), yes(foundOnly(levelMinor)))
+		if serious > 0 {
+			through := yes(foundOnly(levelSerious))
+			fmt.Fprintf(&b, "- **What a yes lets through:** %d of the %d in which the first review had found something serious, and %d of the %d with something minor. %s\n",
+				through, serious, yes(foundOnly(levelMinor)), minor, atMost(through, serious, "pull requests with something serious"))
 		}
-		fmt.Fprintf(&b, "- **What a yes saves:** it would approve %d of the %d that review had nothing to say about.\n",
-			yes(foundOnly(levelNone)), of(levelNone))
+		fmt.Fprintf(&b, "- **What a yes saves:** %d of the %d that review had nothing to say about.\n", yes(foundOnly(levelNone)), none)
 	}
 	if n := len(r.failures()); n > 0 {
 		fmt.Fprintf(&b, "\n%s missing and left out here. Running it again asks for those alone.\n", isMissing(n))
@@ -237,12 +237,7 @@ func (r report) full(dir string) string {
 			b.WriteString("- " + d + "\n")
 		}
 	}
-	if failures := r.failures(); len(failures) > 0 {
-		b.WriteString("\n## Missing answers\n\n")
-		for _, f := range failures {
-			b.WriteString("- " + oneLine(f) + "\n")
-		}
-	}
+	b.WriteString(r.missingAnswers())
 
 	b.WriteString("\n## Every pull request\n\n| | The first review found | Verdict | " + strings.Join(names, " | ") + " |\n" +
 		strings.Repeat("|---", len(names)+3) + "|\n")
@@ -261,6 +256,20 @@ func (r report) full(dir string) string {
 		"- Whether a rating was right for the right reason: read the plugins' reports, linked above, for that.\n" +
 		"- How steady the ratings are. A model can rate the same pull request differently the next time: `--fresh` asks for everything again.\n" +
 		"- Much about small differences: with this many pull requests, one of them moves these numbers by several points.\n")
+	return b.String()
+}
+
+// missingAnswers is the section listing them, if there are any.
+func (r report) missingAnswers() string {
+	failures := r.failures()
+	if len(failures) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n## Missing answers\n\n")
+	for _, f := range failures {
+		b.WriteString("- " + oneLine(f) + "\n")
+	}
 	return b.String()
 }
 
@@ -359,7 +368,14 @@ func (r report) details(j judgment, dir string) string {
 		}
 	}
 
-	b.WriteString("\nThe ratings:\n\n")
+	b.WriteString("\n" + r.ratings(j, dir))
+	return b.String()
+}
+
+// ratings lists what each plugin and the verdict said of a pull request.
+func (r report) ratings(j judgment, dir string) string {
+	var b strings.Builder
+	b.WriteString("The ratings:\n\n")
 	for i, p := range r.runner.plugins {
 		fmt.Fprintf(&b, "- %s: **%s**", p.name, j.ratingOr(i, "missing"))
 		if i < len(j.runs) && j.runs[i].err == nil {

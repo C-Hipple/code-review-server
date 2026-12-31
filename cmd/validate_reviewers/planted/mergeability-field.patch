@@ -1,0 +1,322 @@
+diff --git a/bun_client/e2e/fixtures/bench.ts b/bun_client/e2e/fixtures/bench.ts
+index e8b9e4d..1bb9f9e 100644
+--- a/bun_client/e2e/fixtures/bench.ts
++++ b/bun_client/e2e/fixtures/bench.ts
+@@ -110,7 +110,7 @@ function benchPR(
+             review_ease: 'hard',
+             created_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+             required_teams: [],
+-            merge_conflicts: false,
++            mergeability: 'mergeable',
+             ci_status: '',
+             ...fields,
+         },
+diff --git a/bun_client/e2e/fixtures/demo.ts b/bun_client/e2e/fixtures/demo.ts
+index dddd6c3..5db1204 100644
+--- a/bun_client/e2e/fixtures/demo.ts
++++ b/bun_client/e2e/fixtures/demo.ts
+@@ -38,7 +38,7 @@ function item(fields: Partial<ReviewItem> & Pick<ReviewItem, 'title' | 'repo' |
+         review_ease: '',
+         created_at: hoursAgo(5),
+         required_teams: [],
+-        merge_conflicts: false,
++        mergeability: 'mergeable',
+         ci_status: '',
+         ...fields,
+     } satisfies ReviewItem;
+@@ -171,7 +171,7 @@ export function orgContent(prs: PRFixture[]): string {
+         for (const { item, headRef, reviews } of items) {
+             const tags = [
+                 ...item.tags.split(',').filter(Boolean),
+-                ...(item.merge_conflicts ? ['conflict'] : []),
++                ...(item.mergeability === 'conflicting' ? ['conflict'] : []),
+                 ...(item.ci_status === 'failure' ? ['ci_failing'] : []),
+                 ...(item.review_ease ? [item.review_ease] : []),
+             ];
+@@ -514,7 +514,7 @@ export function buildFixtures(): PRFixture[] {
+                 author: 'erin',
+                 tags: 'hooks-gateway',
+                 review_ease: 'hard',
+-                merge_conflicts: true,
++                mergeability: 'conflicting',
+                 ci_status: 'success',
+                 created_at: hoursAgo(26),
+             },
+diff --git a/bun_client/e2e/fixtures/prs.ts b/bun_client/e2e/fixtures/prs.ts
+index 8c8a9ab..d00a6e1 100644
+--- a/bun_client/e2e/fixtures/prs.ts
++++ b/bun_client/e2e/fixtures/prs.ts
+@@ -27,7 +27,7 @@ export interface ReviewItem {
+     review_ease: string;
+     created_at: string;
+     required_teams: unknown[];
+-    merge_conflicts: boolean;
++    mergeability: string;
+     ci_status: string;
+     ci_failed_checks?: string[];
+ }
+@@ -129,7 +129,7 @@ function item(fields: Partial<ReviewItem> & Pick<ReviewItem, 'title' | 'repo' |
+         review_ease: '',
+         created_at: created(1),
+         required_teams: [],
+-        merge_conflicts: false,
++        mergeability: 'mergeable',
+         ci_status: '',
+         ...fields,
+     } satisfies ReviewItem;
+@@ -384,7 +384,7 @@ export function buildFixtures(): PRFixture[] {
+                 author: 'carol',
+                 review_ease: 'hard',
+                 // GitHub reports its branch conflicts with main.
+-                merge_conflicts: true,
++                mergeability: 'conflicting',
+                 // And two of its checks failed.
+                 ci_status: 'failure',
+                 ci_failed_checks: ['lint', 'unit tests'],
+diff --git a/bun_client/frontend/src/components/PRList.tsx b/bun_client/frontend/src/components/PRList.tsx
+index e9cb74d..31a46e6 100644
+--- a/bun_client/frontend/src/components/PRList.tsx
++++ b/bun_client/frontend/src/components/PRList.tsx
+@@ -262,6 +262,20 @@ function ConflictPill() {
+     );
+ }
+ 
++/** Marks a row whose PR GitHub hasn't said about yet, as just after a push to its base. */
++function CheckingMergePill() {
++    const tone = getStatusTone('neutral');
++    return (
++        <span
++            className="crs-conflict-pill"
++            style={{ color: tone.fg, background: tone.bg, borderColor: tone.border }}
++            title="GitHub is still working out whether this branch merges into its base"
++        >
++            Checking…
++        </span>
++    );
++}
++
+ /** An auto-approve verdict as the pill a row carries: a suggestion, never an approval. */
+ function AutoApprovePill({ display }: { display: AutoApproveDisplay }) {
+     const tone = getStatusTone(display.variant);
+@@ -1232,7 +1246,8 @@ function PRRow({
+                 <span className="crs-row-body">
+                     <span className="crs-row-title-line">
+                         <span className="crs-row-title">{item.title}</span>
+-                        {isPR && item.merge_conflicts && <ConflictPill />}
++                        {isPR && item.mergeability === 'conflicting' && <ConflictPill />}
++                        {isPR && item.mergeability === 'unknown' && <CheckingMergePill />}
+                         {ciFailing && <CIFailingPill title={ciFailing} />}
+                         {ease && <EasePill ease={ease} />}
+                         {isPR && autoApprove && <AutoApprovePill display={autoApprove} />}
+diff --git a/bun_client/frontend/src/pr_list_utils.ts b/bun_client/frontend/src/pr_list_utils.ts
+index 5dff4d6..6c10cdf 100644
+--- a/bun_client/frontend/src/pr_list_utils.ts
++++ b/bun_client/frontend/src/pr_list_utils.ts
+@@ -46,10 +46,11 @@ export interface ReviewItem {
+      */
+     comment_count?: number;
+     /**
+-     * True when GitHub last reported that this open or draft PR conflicts with
+-     * its base branch. False until GitHub has answered for the current head.
++     * What GitHub last said of this open or draft PR and its base branch:
++     * "mergeable", "conflicting", or "unknown" while it works that out. Empty
++     * until a workflow cycle has asked.
+      */
+-    merge_conflicts?: boolean;
++    mergeability?: string;
+     /**
+      * Where the CI on this open or draft PR's head commit stands: "failure"
+      * when any check or status failed (even while others still run),
+diff --git a/docs/protocol.md b/docs/protocol.md
+index dbd8967..bad2bbb 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -214,7 +214,7 @@ Fetches all review sections from the local database, rendered as org-mode format
+ | `items`   | []ReviewItem | Structured metadata for each PR in the list       |
+ 
+ In `content`, a PR's headline carries its tags: the repository, `draft` or
+-`merged`, `conflict` when `merge_conflicts` is true, `ci_failing` when
++`merged`, `conflict` when `mergeability` is `conflicting`, `ci_failing` when
+ `ci_status` is `failure`, and the review-ease rating when that feature has one
+ — e.g. `** TODO Fix overflow    :gadgets:conflict:ci_failing:hard:`.
+ 
+@@ -238,7 +238,7 @@ In `content`, a PR's headline carries its tags: the repository, `draft` or
+ | `created_at`       | Time   | PR creation timestamp                                             |
+ | `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing, plus the current user's own entry when they were asked directly or have reviewed. Empty until a workflow cycle has resolved them |
+ | `comment_count`    | int    | Conversation plus review comments on the PR, the number GitHub's pull request list shows, less the authors the review view hides. Counted from the server's comment cache, never from GitHub, so it is `0` until a workflow cycle has fetched the PR's comments |
+-| `merge_conflicts`  | bool   | GitHub reports that the PR's branch conflicts with its base, so it can't merge until they are resolved. Only ever true for an open or draft PR. Read from the server's cache, which each workflow cycle refreshes for the PRs it lists, so it is `false` until GitHub has answered for the PR's current head |
++| `mergeability`     | string | What GitHub last said of an open or draft PR's branch and its base: `mergeable`, `conflicting` (it can't merge until the conflicts are resolved), or `unknown` while GitHub is still working it out. Read from the server's cache, which each workflow cycle refreshes for the PRs it lists, so it is empty until one has, and always for a closed or merged PR |
+ | `ci_status`        | string | Where the CI on an open or draft PR's head commit stands: `failure` when any check run or commit status failed (failed, timed out, cancelled, action required or a startup failure; a status in `failure` or `error`), even while others are still running; `pending` when none failed and one hasn't finished; `success` when every one finished without failing (neutral and skipped runs count as finished). A check re-run counts only its latest run. Empty when the head has no CI, for a closed or merged PR, and until the server has cached the CI of the PR's current head. Read from the server's cache, never from GitHub: each workflow cycle refreshes it for the open PRs it lists, drafts included, and with [webhooks](webhooks.md) check-run and status deliveries keep it current |
+ | `ci_failed_checks` | []string | The names of the commit statuses and check runs that failed, commit statuses first. Absent unless `ci_status` is `failure` |
+ | `rank`             | int    | The PR's place, from 1, in its section's ranking — the order to review it in — when a workflow writing into the section has a `RankPrompt` (see [Ranking a Section](configuration.md#ranking-a-section)). Absent when the section isn't ranked, or the PR hasn't been yet. Items are already listed in this order |
+diff --git a/docs/web_client_features.md b/docs/web_client_features.md
+index d5c2e6a..a711032 100644
+--- a/docs/web_client_features.md
++++ b/docs/web_client_features.md
+@@ -196,10 +196,11 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
+   and a meta line of repo, `#number`, author login, a relative timestamp from
+   `created_at` (full timestamp on hover), and the required-team chips.
+ - **Merge conflicts** — a red ⚠ Conflicts pill beside the title when
+-  `merge_conflicts` is set: GitHub reports the PR's branch conflicts with its base,
++  `mergeability` is `conflicting`: GitHub reports the PR's branch conflicts with its base,
+   so it can't merge until they are resolved. The warning glyph and mixed case keep
+   it apart from the red HARD review-ease pill. The server checks every listed open
+-  or draft PR each workflow cycle, so a PR it hasn't heard back about yet shows none.
++  or draft PR each workflow cycle; one GitHub is still working out (`unknown`) shows
++  a grey Checking… pill.
+ - **Failing CI** — a red ⊗ CI failing pill beside the title when `ci_status` is
+   `failure`: a check run or commit status on the open or draft PR's head commit
+   failed. Hovering it names the failed checks (`ci_failed_checks`, the first five).
+diff --git a/server/mcp_tools.go b/server/mcp_tools.go
+index dfd7532..de9cbb9 100644
+--- a/server/mcp_tools.go
++++ b/server/mcp_tools.go
+@@ -212,7 +212,7 @@ func reviewItemFacts(item ReviewItem) []string {
+ 		}
+ 		facts = append(facts, ci)
+ 	}
+-	if item.MergeConflicts {
++	if item.conflicts() {
+ 		facts = append(facts, "merge conflicts")
+ 	}
+ 	if item.CommentCount > 0 {
+diff --git a/server/ranking.go b/server/ranking.go
+index 1766aa0..b6a2bb2 100644
+--- a/server/ranking.go
++++ b/server/ranking.go
+@@ -214,7 +214,7 @@ func rankingCandidates(db *database.DB, view sectionView) []ranking.Candidate {
+ 			Author:         it.Author,
+ 			Draft:          it.Status == "WAITING",
+ 			ReviewEase:     it.ReviewEase,
+-			MergeConflicts: it.MergeConflicts,
++			MergeConflicts: it.conflicts(),
+ 			CommentCount:   it.CommentCount,
+ 		}
+ 		if !it.CreatedAt.IsZero() {
+diff --git a/server/renderer.go b/server/renderer.go
+index 595e8de..64d3ff5 100644
+--- a/server/renderer.go
++++ b/server/renderer.go
+@@ -294,12 +294,12 @@ type ReviewItem struct {
+ 	// Read from the PRComments cache the workflow layer fills, so it is 0 until
+ 	// a cycle has fetched the PR's comments.
+ 	CommentCount int `json:"comment_count"`
+-	// MergeConflicts is true when GitHub last reported that this open or draft
+-	// PR's head conflicts with its base branch, so it can't merge until they
+-	// are resolved. Read from the PRMergeability cache the workflow layer
+-	// fills; false until GitHub has answered for the PR's current head, and
+-	// always for a closed or merged PR.
+-	MergeConflicts bool `json:"merge_conflicts"`
++	// Mergeability is what GitHub last said of this open or draft PR's head and
++	// its base branch: "mergeable", "conflicting", or "unknown" while it is
++	// still working that out. Read from the PRMergeability cache the workflow
++	// layer fills; empty until a cycle has asked, and always for a closed or
++	// merged PR.
++	Mergeability string `json:"mergeability"`
+ 	// CIStatus is where the CI on this open or draft PR's head commit stands:
+ 	// "failure" when any check or status failed (even while others still
+ 	// run), "pending" when nothing failed but something hasn't finished,
+@@ -400,7 +400,7 @@ func (r *OrgRenderer) parseItemToReviewItem(item *database.Item, sectionName str
+ 	if reviewItem.Repo != "" && reviewItem.Number > 0 {
+ 		reviewItem.RequiredTeams = r.requiredTeams(reviewItem.Number, reviewItem.Repo)
+ 		reviewItem.CommentCount = r.commentCount(reviewItem.Number, reviewItem.Repo)
+-		reviewItem.MergeConflicts = r.mergeConflicts(item.Status, reviewItem.Number, reviewItem.Repo)
++		reviewItem.Mergeability = r.mergeability(item.Status, reviewItem.Number, reviewItem.Repo)
+ 		ci := r.headCI(item.Status, reviewItem.Number, reviewItem.Repo)
+ 		reviewItem.CIStatus, reviewItem.CIFailedChecks = ci.State, ci.Failed
+ 	}
+@@ -445,29 +445,32 @@ func (r *OrgRenderer) commentCount(number int, repo string) int {
+ 	return total
+ }
+ 
+-// mergeConflicts reports whether GitHub last said a PR's head conflicts with
+-// its base, for its row on the review list. Only an open PR (TODO) or a draft
+-// (WAITING) can still be fixed, so a closed or merged one never reports
+-// conflicts, whatever was recorded before it closed. Like requiredTeams it
+-// never fails a render: an unreadable row just shows no conflict.
+-func (r *OrgRenderer) mergeConflicts(status string, number int, repo string) bool {
++// mergeability is what GitHub last said of a PR's head and its base, for its
++// row on the review list. Only an open PR (TODO) or a draft (WAITING) can still
++// be fixed, so a closed or merged one has none, whatever was recorded before it
++// closed. Like requiredTeams it never fails a render: an unreadable row just
++// says nothing.
++func (r *OrgRenderer) mergeability(status string, number int, repo string) string {
+ 	if status != "TODO" && status != "WAITING" {
+-		return false
++		return ""
+ 	}
+ 	state, _, err := r.db.GetPRMergeability(number, repo)
+ 	if err != nil {
+ 		slog.Warn("Error loading mergeability for review item", "pr", number, "repo", repo, "error", err)
+-		return false
++		return ""
+ 	}
+-	return state == git_tools.MergeabilityConflicting
++	return state
+ }
+ 
++// conflicts reports whether the PR's head conflicts with its base.
++func (i ReviewItem) conflicts() bool { return i.Mergeability == git_tools.MergeabilityConflicting }
++
+ // headCI sums up the CI on an open (TODO) or draft (WAITING) PR's head commit
+ // for its row on the review list, from the caches alone: the head SHA the last
+ // fetch recorded, and that commit's statuses and check runs. Each workflow
+ // cycle refreshes those for the open PRs it lists, drafts included, and
+ // webhook deliveries patch them as checks finish. A closed or merged PR
+-// has nothing left to fix, so it reports none. Like mergeConflicts it never
++// has nothing left to fix, so it reports none. Like mergeability it never
+ // fails a render: anything unreadable just leaves the row without CI.
+ func (r *OrgRenderer) headCI(status string, number int, repo string) git_tools.CISummary {
+ 	if status != "TODO" && status != "WAITING" {
+@@ -574,7 +577,7 @@ func (r *OrgRenderer) buildItemLines(e sectionEntry, indentLevel int, opts Rende
+ 	// A PR whose head conflicts with its base, or whose CI is failing, says so
+ 	// on its headline, which is all of an item the list shows until it is
+ 	// expanded.
+-	if review.MergeConflicts {
++	if review.conflicts() {
+ 		tags = append(tags, mergeConflictOrgTag)
+ 	}
+ 	if review.CIStatus == git_tools.CIStateFailure {
+diff --git a/server/renderer_test.go b/server/renderer_test.go
+index ca87b05..271cb7e 100644
+--- a/server/renderer_test.go
++++ b/server/renderer_test.go
+@@ -1243,8 +1243,8 @@ func TestReviewItemsCarryCommentCount(t *testing.T) {
+ 	}
+ }
+ 
+-// Merge conflicts reach both forms of the review list: the merge_conflicts
+-// field the web client reads, and a :conflict: headline tag for the Emacs one.
++// Merge conflicts reach both forms of the review list: the mergeability field
++// the web client reads, and a :conflict: headline tag for the Emacs one.
+ // Only an open or draft PR reports them; one that closed while conflicting has
+ // nothing left to resolve.
+ func TestReviewItemsCarryMergeConflicts(t *testing.T) {
+@@ -1301,9 +1301,13 @@ func TestReviewItemsCarryMergeConflicts(t *testing.T) {
+ 		if !ok {
+ 			t.Fatalf("no review item for PR %d", pr.number)
+ 		}
+-		if item.MergeConflicts != pr.want {
+-			t.Errorf("PR %d (%s, %q recorded): merge_conflicts = %v, want %v",
+-				pr.number, pr.status, pr.recorded, item.MergeConflicts, pr.want)
++		wantState := pr.recorded
++		if pr.status == "DONE" {
++			wantState = ""
++		}
++		if item.Mergeability != wantState || item.conflicts() != pr.want {
++			t.Errorf("PR %d (%s, %q recorded): mergeability = %q, conflicts = %v, want %q, %v",
++				pr.number, pr.status, pr.recorded, item.Mergeability, item.conflicts(), wantState, pr.want)
+ 		}
+ 
+ 		headline := ""
+@@ -1324,8 +1328,8 @@ func TestReviewItemsCarryMergeConflicts(t *testing.T) {
+ 	if err != nil {
+ 		t.Fatalf("marshal review item: %v", err)
+ 	}
+-	if !strings.Contains(string(encoded), `"merge_conflicts":true`) {
+-		t.Errorf("review item JSON %s is missing merge_conflicts", encoded)
++	if !strings.Contains(string(encoded), `"mergeability":"conflicting"`) {
++		t.Errorf("review item JSON %s is missing mergeability", encoded)
+ 	}
+ }
+ 

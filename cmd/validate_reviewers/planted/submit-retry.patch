@@ -1,0 +1,84 @@
+diff --git a/git_tools/git_tools.go b/git_tools/git_tools.go
+index bb620a5..3efdbaf 100644
+--- a/git_tools/git_tools.go
++++ b/git_tools/git_tools.go
+@@ -892,9 +892,25 @@ func FilterPRsByAssignedTeam(prs []*github.PullRequest, target_team string) []*g
+ 	return filtered
+ }
+ 
++// submitWaits are how long SubmitReview waits before it tries again.
++var submitWaits = []time.Duration{time.Second, 3 * time.Second}
++
++// SubmitReview posts a review. GitHub answers a large one with a 502 now and
++// then, when it takes too long over it, and takes the same one a moment later:
++// so a server error is tried again, and anything else is the answer.
+ func SubmitReview(client *github.Client, owner string, repo string, number int, review *github.PullRequestReviewRequest) error {
+ 	ctx := context.Background()
+-	_, _, err := client.PullRequests.CreateReview(ctx, owner, repo, number, review)
++	var err error
++	for attempt := 0; attempt <= len(submitWaits); attempt++ {
++		if attempt > 0 {
++			time.Sleep(submitWaits[attempt-1])
++		}
++		_, resp, err := client.PullRequests.CreateReview(ctx, owner, repo, number, review)
++		if err == nil || resp == nil || resp.StatusCode < http.StatusInternalServerError {
++			return err
++		}
++		slog.Warn("GitHub didn't take the review", "owner", owner, "repo", repo, "pr", number, "attempt", attempt+1, "error", err)
++	}
+ 	return err
+ }
+ 
+diff --git a/git_tools/submit_review_test.go b/git_tools/submit_review_test.go
+new file mode 100644
+index 0000000..c0a762a
+--- /dev/null
++++ b/git_tools/submit_review_test.go
+@@ -0,0 +1,47 @@
++package git_tools
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"testing"
++	"time"
++
++	"github.com/google/go-github/v74/github"
++)
++
++// TestSubmitReviewTriesAgain: a server error is tried again until GitHub takes
++// the review, and a refusal isn't.
++func TestSubmitReviewTriesAgain(t *testing.T) {
++	old := submitWaits
++	submitWaits = []time.Duration{time.Millisecond, time.Millisecond}
++	defer func() { submitWaits = old }()
++
++	for name, tc := range map[string]struct {
++		answers []int
++		asked   int
++		wantErr bool
++	}{
++		"taken at once":         {answers: []int{200}, asked: 1},
++		"taken the second time": {answers: []int{502, 200}, asked: 2},
++		"taken the third time":  {answers: []int{502, 503, 200}, asked: 3},
++		"refused":               {answers: []int{422}, asked: 1, wantErr: true},
++	} {
++		t.Run(name, func(t *testing.T) {
++			asked := 0
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				w.WriteHeader(tc.answers[asked])
++				asked++
++				_, _ = w.Write([]byte(`{"id": 1}`))
++			}))
++			defer srv.Close()
++			client := github.NewClient(nil)
++			client.BaseURL, _ = url.Parse(srv.URL + "/")
++
++			err := SubmitReview(client, "owner", "repo", 42, &github.PullRequestReviewRequest{Event: github.Ptr("COMMENT")})
++			if asked != tc.asked || (err != nil) != tc.wantErr {
++				t.Errorf("asked %d times, err = %v; want %d, and an error: %v", asked, err, tc.asked, tc.wantErr)
++			}
++		})
++	}
++}

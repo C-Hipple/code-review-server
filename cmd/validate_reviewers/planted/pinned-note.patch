@@ -1,0 +1,157 @@
+diff --git a/database/database.go b/database/database.go
+index 786bbcb..11fd05c 100644
+--- a/database/database.go
++++ b/database/database.go
+@@ -407,6 +407,7 @@ func (db *DB) initSchema() error {
+ 		repo TEXT NOT NULL COLLATE NOCASE,
+ 		pr_number INTEGER NOT NULL,
+ 		pinned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
++		note TEXT NOT NULL DEFAULT '',
+ 		UNIQUE(owner, repo, pr_number)
+ 	);
+ 
+diff --git a/database/pinned_prs.go b/database/pinned_prs.go
+index 721582f..8cf73f0 100644
+--- a/database/pinned_prs.go
++++ b/database/pinned_prs.go
+@@ -13,6 +13,8 @@ type PinnedPR struct {
+ 	Repo     string
+ 	Number   int
+ 	PinnedAt time.Time
++	// Note is why the reviewer pinned it, in their own words; often empty.
++	Note string
+ }
+ 
+ // PinPR records a PR as pinned. Pinning an already-pinned PR is a no-op and
+@@ -28,6 +30,15 @@ func (db *DB) PinPR(owner, repo string, prNumber int) error {
+ 	return err
+ }
+ 
++// SetPinNote says why a pinned PR is pinned, in place of what it said before.
++func (db *DB) SetPinNote(owner, repo string, prNumber int, note string) error {
++	_, err := db.conn.Exec(
++		`UPDATE PinnedPRs SET note = ? WHERE owner = ? AND repo = ? AND pr_number = ?`,
++		note, owner, repo, prNumber,
++	)
++	return err
++}
++
+ // UnpinPR removes a PR from the pinned set. Unpinning a PR that is not pinned
+ // is a no-op.
+ func (db *DB) UnpinPR(owner, repo string, prNumber int) error {
+@@ -57,7 +68,7 @@ func (db *DB) IsPRPinned(owner, repo string, prNumber int) (bool, error) {
+ // GetPinnedPRs returns every pinned PR, most recently pinned first.
+ func (db *DB) GetPinnedPRs() ([]PinnedPR, error) {
+ 	rows, err := db.conn.Query(
+-		`SELECT owner, repo, pr_number, pinned_at
++		`SELECT owner, repo, pr_number, pinned_at, note
+ 		 FROM PinnedPRs
+ 		 ORDER BY pinned_at DESC, rowid DESC`,
+ 	)
+@@ -70,7 +81,7 @@ func (db *DB) GetPinnedPRs() ([]PinnedPR, error) {
+ 	for rows.Next() {
+ 		var p PinnedPR
+ 		var pinnedAt sql.NullString
+-		if err := rows.Scan(&p.Owner, &p.Repo, &p.Number, &pinnedAt); err != nil {
++		if err := rows.Scan(&p.Owner, &p.Repo, &p.Number, &pinnedAt, &p.Note); err != nil {
+ 			return nil, err
+ 		}
+ 		p.PinnedAt = parseSQLiteTime(pinnedAt.String)
+diff --git a/database/pinned_prs_test.go b/database/pinned_prs_test.go
+index 6586967..6bbcacc 100644
+--- a/database/pinned_prs_test.go
++++ b/database/pinned_prs_test.go
+@@ -44,6 +44,18 @@ func TestPinnedPRsRoundTrip(t *testing.T) {
+ 		t.Error("PinnedAt not populated")
+ 	}
+ 
++	// A note, which pinning it again leaves alone.
++	if err := db.SetPinNote("ACME", "widgets", 7, "waiting for the release"); err != nil {
++		t.Fatalf("SetPinNote(7): %v", err)
++	}
++	if err := db.PinPR("acme", "widgets", 7); err != nil {
++		t.Fatalf("PinPR(7) again: %v", err)
++	}
++	all, err = db.GetPinnedPRs()
++	if err != nil || len(all) != 2 || all[0].Note != "waiting for the release" || all[1].Note != "" {
++		t.Errorf("GetPinnedPRs = %+v, %v; want a note on #7 alone", all, err)
++	}
++
+ 	// Unpin with different casing.
+ 	if err := db.UnpinPR("c-hipple", "code-review-server", 42); err != nil {
+ 		t.Fatalf("UnpinPR(42): %v", err)
+diff --git a/docs/protocol.md b/docs/protocol.md
+index dbd8967..5d82a7b 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -244,6 +244,7 @@ In `content`, a PR's headline carries its tags: the repository, `draft` or
+ | `rank`             | int    | The PR's place, from 1, in its section's ranking — the order to review it in — when a workflow writing into the section has a `RankPrompt` (see [Ranking a Section](configuration.md#ranking-a-section)). Absent when the section isn't ranked, or the PR hasn't been yet. Items are already listed in this order |
+ | `rank_score`       | float  | The expected review-priority level behind `rank`, from `0` (can wait) to `4` (review first). Absent with `rank` |
+ | `pinned`           | bool   | `true` when the PR is pinned in the database (`PinPR`). Pinned PRs always appear in a synthetic `pinned` section prepended above the first configured section, whether or not any workflow lists them |
++| `pin_note`         | string | Why the PR is pinned, as `PinPR` was told; only on its row in the `pinned` section, and absent without a note |
+ 
+ #### TeamReviewStatus Object
+ 
+@@ -655,6 +656,7 @@ Marks a pull request as pinned in the server's database so it always appears in
+ | `Owner`  | string | Yes      | Repository owner    |
+ | `Repo`   | string | Yes      | Repository name     |
+ | `Number` | int    | Yes      | Pull request number |
++| `Note`   | string | No       | Why it is pinned, which the `pinned` section shows. Left out for a PR already pinned, its note stays |
+ 
+ **Reply** (`PinPRReply`):
+ | Field    | Type | Description                                |
+diff --git a/server/pinned.go b/server/pinned.go
+index 878e022..edca76b 100644
+--- a/server/pinned.go
++++ b/server/pinned.go
+@@ -35,6 +35,9 @@ type PinPRArgs struct {
+ 	Owner  string `json:"Owner"`
+ 	Repo   string `json:"Repo"`
+ 	Number int    `json:"Number"`
++	// Note is why it is pinned, for the list to show. Empty leaves the note of
++	// a PR that is pinned already as it is.
++	Note string `json:"Note"`
+ }
+ 
+ type PinPRReply struct {
+@@ -59,6 +62,12 @@ func (h *RPCHandler) PinPR(args *PinPRArgs, reply *PinPRReply) error {
+ 		slog.Error("Error pinning PR", "owner", owner, "repo", repo, "pr", args.Number, "error", err)
+ 		return err
+ 	}
++	if note := strings.TrimSpace(args.Note); note != "" {
++		if err := db.SetPinNote(owner, repo, args.Number, note); err != nil {
++			slog.Error("Error saving why a PR is pinned", "owner", owner, "repo", repo, "pr", args.Number, "error", err)
++			return err
++		}
++	}
+ 	NoteReviewListMayHaveChanged()
+ 	reply.Okay = true
+ 	reply.Pinned = true
+@@ -189,5 +198,6 @@ func (r *OrgRenderer) buildPinnedSectionEntry(p database.PinnedPR, priority int)
+ 
+ 	review := r.parseItemToReviewItem(item, PinnedSectionName, priority)
+ 	review.Pinned = true
++	review.PinNote = p.Note
+ 	return sectionEntry{item: item, review: review}
+ }
+diff --git a/server/renderer.go b/server/renderer.go
+index 595e8de..3192510 100644
+--- a/server/renderer.go
++++ b/server/renderer.go
+@@ -147,6 +147,7 @@ func (r *OrgRenderer) collectSections() ([]sectionView, error) {
+ 				review.Section = PinnedSectionName
+ 				review.Priority = pinnedPriority
+ 				review.Pinned = true
++				review.PinNote = p.Note
+ 				review.Rank = 0
+ 				review.RankScore = nil
+ 				pinnedEntries = append(pinnedEntries, sectionEntry{
+@@ -322,6 +323,8 @@ type ReviewItem struct {
+ 	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
+ 	// Pinned is true when the PR is pinned in the PinnedPRs table.
+ 	Pinned bool `json:"pinned,omitempty"`
++	// PinNote is why it is, in the reviewer's words; only in the pinned section.
++	PinNote string `json:"pin_note,omitempty"`
+ }
+ 
+ // GetAllReviewItems returns structured review items from all sections

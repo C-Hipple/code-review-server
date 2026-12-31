@@ -1,0 +1,78 @@
+diff --git a/config/config.go b/config/config.go
+index dcdcb59..99bee64 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -868,14 +868,18 @@ func (s MCPSettings) ListenAddress() string {
+ }
+ 
+ // CheckMCPAddress says what is wrong with an address to serve MCP on, if
+-// anything: it has to be host:port, on this machine only.
++// anything: it has to be host:port, on this machine or a private network.
+ func CheckMCPAddress(addr string) error {
+ 	host, _, err := net.SplitHostPort(addr)
+ 	if err != nil {
+ 		return fmt.Errorf("%q is not host:port (e.g. %q)", addr, DefaultMCPAddress)
+ 	}
+-	if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+-		return fmt.Errorf("%q is not a loopback address: anyone who reaches it can read your reviews and run plugins, so it is only served on this machine (e.g. %q)", addr, DefaultMCPAddress)
++	if strings.EqualFold(host, "localhost") {
++		return nil
++	}
++	ip := net.ParseIP(host)
++	if ip == nil || !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() {
++		return fmt.Errorf("%q is not a loopback or private address (e.g. %q, or \"0.0.0.0:8791\" for every interface)", addr, DefaultMCPAddress)
+ 	}
+ 	return nil
+ }
+diff --git a/config/mcp_test.go b/config/mcp_test.go
+index 9205ed0..d194463 100644
+--- a/config/mcp_test.go
++++ b/config/mcp_test.go
+@@ -29,10 +29,11 @@ func TestMCPIsServedOnLoopbackAddressesOnly(t *testing.T) {
+ 		"localhost:9001":    "",
+ 		"[::1]:9001":        "",
+ 		"127.0.0.2:9001":    "",
+-		":9001":             "not a loopback address",
+-		"0.0.0.0:9001":      "not a loopback address",
+-		"192.168.1.20:9001": "not a loopback address",
+-		"crs.example:9001":  "not a loopback address",
++		":9001":             "not a loopback or private address",
++		"0.0.0.0:9001":      "",
++		"192.168.1.20:9001": "",
++		"203.0.113.7:9001":  "not a loopback or private address",
++		"crs.example:9001":  "not a loopback or private address",
+ 		"9001":              "not host:port",
+ 	} {
+ 		cfg := Config{MCP: MCPSettings{Address: addr}}
+diff --git a/docs/mcp.md b/docs/mcp.md
+index d9109aa..bddc4ef 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -74,9 +74,9 @@ For agents that run shell commands but not MCP, the [`crs-local-comments` skill]
+ 
+ ## Security
+ 
+-Nobody signs in: whoever can reach the address can do everything above, running your plugins included. So the server only listens on a loopback address (`127.0.0.1`, `::1`, `localhost`), and refuses any other `Address`. Requests a browser sends for another site's page are refused too, as are ones that name another host, so a web page you have open can't use it. Other users of the same machine can.
++Nobody signs in: whoever can reach the address can do everything above, running your plugins included. So the server only listens on a loopback address (`127.0.0.1`, `::1`, `localhost`) unless `Address` says otherwise, and refuses one that isn't on a private network. Requests a browser sends for another site's page are refused too, as are ones that name another host, so a web page you have open can't use it. Other users of the same machine can.
+ 
+-In Docker the loopback address is the container's own, so the host can't reach it.
++In Docker the loopback address is the container's own, so the host can't reach it. Set `Address = "0.0.0.0:8791"` there and publish the port (`-p 8791:8791`).
+ 
+ ## Troubleshooting
+ 
+diff --git a/server/mcp_test.go b/server/mcp_test.go
+index 3c3d89e..8ce07fd 100644
+--- a/server/mcp_test.go
++++ b/server/mcp_test.go
+@@ -458,9 +458,9 @@ func TestMCPListensAsTheConfigSays(t *testing.T) {
+ 	if serves(second) {
+ 		t.Error("it listens though it was switched off")
+ 	}
+-	one.sync(on("0.0.0.0:0"))
++	one.sync(on("203.0.113.7:0"))
+ 	if one.server != nil {
+-		t.Error("it listens beyond this machine")
++		t.Error("it listens on a public address")
+ 	}
+ }
+ 

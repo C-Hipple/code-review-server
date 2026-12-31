@@ -1,0 +1,39 @@
+diff --git a/bun_client/frontend/src/components/PluginBodyView.tsx b/bun_client/frontend/src/components/PluginBodyView.tsx
+index 454c98c..9aabf50 100644
+--- a/bun_client/frontend/src/components/PluginBodyView.tsx
++++ b/bun_client/frontend/src/components/PluginBodyView.tsx
+@@ -63,11 +63,9 @@ const MARKDOWN_COMPONENTS: Components = { a: MarkdownLink };
+ /**
+  * Renders a plugin's HTML body inside a sandboxed frame.
+  *
+- * Plugin bodies are frequently LLM-generated text derived from a PR's diff and
+- * description, so they are not trusted markup. The frame withholds
+- * `allow-scripts`, which blocks script execution and inline event handlers; it
+- * keeps `allow-same-origin` only so the parent can measure the content to size
+- * the frame (harmless with scripting off, since nothing inside can run).
++ * The frame allows scripts, so a report can draw its charts, and keeps
++ * `allow-same-origin` so the parent can measure the content to size the frame.
++ * Popups, forms and navigating the page stay off.
+  */
+ function HtmlFrame({ html }: { html: string }) {
+     const frameRef = useRef<HTMLIFrameElement>(null);
+@@ -107,8 +105,8 @@ function HtmlFrame({ html }: { html: string }) {
+         setHeight(next);
+     }, []);
+ 
+-    // The frame's content can't resize itself (no scripting), but it does reflow
+-    // when the panel around it changes width.
++    // The content reflows when the panel around it changes width, and a chart
++    // drawn once the frame has loaded makes it taller.
+     useEffect(() => {
+         const frame = frameRef.current;
+         if (!frame || typeof ResizeObserver === 'undefined') return;
+@@ -121,7 +119,7 @@ function HtmlFrame({ html }: { html: string }) {
+         <iframe
+             ref={frameRef}
+             title="Plugin HTML output"
+-            sandbox="allow-same-origin"
++            sandbox="allow-same-origin allow-scripts"
+             srcDoc={srcDoc}
+             onLoad={measure}
+             style={{

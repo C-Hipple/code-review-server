@@ -1,0 +1,130 @@
+diff --git a/bun_client/frontend/src/components/PRList.tsx b/bun_client/frontend/src/components/PRList.tsx
+index e9cb74d..9ab2287 100644
+--- a/bun_client/frontend/src/components/PRList.tsx
++++ b/bun_client/frontend/src/components/PRList.tsx
+@@ -262,6 +262,20 @@ function ConflictPill() {
+     );
+ }
+ 
++/** Marks a row whose PR was last brought up to date before its base branch moved on. */
++function BehindPill() {
++    const tone = getStatusTone('neutral');
++    return (
++        <span
++            className="crs-conflict-pill"
++            style={{ color: tone.fg, background: tone.bg, borderColor: tone.border }}
++            title="The base branch has commits this one doesn't: its checks ran without them"
++        >
++            Behind
++        </span>
++    );
++}
++
+ /** An auto-approve verdict as the pill a row carries: a suggestion, never an approval. */
+ function AutoApprovePill({ display }: { display: AutoApproveDisplay }) {
+     const tone = getStatusTone(display.variant);
+@@ -1233,6 +1247,7 @@ function PRRow({
+                     <span className="crs-row-title-line">
+                         <span className="crs-row-title">{item.title}</span>
+                         {isPR && item.merge_conflicts && <ConflictPill />}
++                        {isPR && item.behind && !item.merge_conflicts && <BehindPill />}
+                         {ciFailing && <CIFailingPill title={ciFailing} />}
+                         {ease && <EasePill ease={ease} />}
+                         {isPR && autoApprove && <AutoApprovePill display={autoApprove} />}
+diff --git a/bun_client/frontend/src/pr_list_utils.ts b/bun_client/frontend/src/pr_list_utils.ts
+index 5dff4d6..eab5ea5 100644
+--- a/bun_client/frontend/src/pr_list_utils.ts
++++ b/bun_client/frontend/src/pr_list_utils.ts
+@@ -50,6 +50,8 @@ export interface ReviewItem {
+      * its base branch. False until GitHub has answered for the current head.
+      */
+     merge_conflicts?: boolean;
++    /** True when the base branch has commits this open or draft PR's head doesn't. */
++    behind?: boolean;
+     /**
+      * Where the CI on this open or draft PR's head commit stands: "failure"
+      * when any check or status failed (even while others still run),
+diff --git a/docs/protocol.md b/docs/protocol.md
+index dbd8967..cd70e4f 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -239,6 +239,7 @@ In `content`, a PR's headline carries its tags: the repository, `draft` or
+ | `required_teams`   | []TeamReviewStatus | Teams asked to review the PR, with each one's standing, plus the current user's own entry when they were asked directly or have reviewed. Empty until a workflow cycle has resolved them |
+ | `comment_count`    | int    | Conversation plus review comments on the PR, the number GitHub's pull request list shows, less the authors the review view hides. Counted from the server's comment cache, never from GitHub, so it is `0` until a workflow cycle has fetched the PR's comments |
+ | `merge_conflicts`  | bool   | GitHub reports that the PR's branch conflicts with its base, so it can't merge until they are resolved. Only ever true for an open or draft PR. Read from the server's cache, which each workflow cycle refreshes for the PRs it lists, so it is `false` until GitHub has answered for the PR's current head |
++| `behind`           | bool   | The base branch has commits an open or draft PR's head doesn't, so its checks ran without them |
+ | `ci_status`        | string | Where the CI on an open or draft PR's head commit stands: `failure` when any check run or commit status failed (failed, timed out, cancelled, action required or a startup failure; a status in `failure` or `error`), even while others are still running; `pending` when none failed and one hasn't finished; `success` when every one finished without failing (neutral and skipped runs count as finished). A check re-run counts only its latest run. Empty when the head has no CI, for a closed or merged PR, and until the server has cached the CI of the PR's current head. Read from the server's cache, never from GitHub: each workflow cycle refreshes it for the open PRs it lists, drafts included, and with [webhooks](webhooks.md) check-run and status deliveries keep it current |
+ | `ci_failed_checks` | []string | The names of the commit statuses and check runs that failed, commit statuses first. Absent unless `ci_status` is `failure` |
+ | `rank`             | int    | The PR's place, from 1, in its section's ranking — the order to review it in — when a workflow writing into the section has a `RankPrompt` (see [Ranking a Section](configuration.md#ranking-a-section)). Absent when the section isn't ranked, or the PR hasn't been yet. Items are already listed in this order |
+diff --git a/docs/web_client_features.md b/docs/web_client_features.md
+index d5c2e6a..c6b0484 100644
+--- a/docs/web_client_features.md
++++ b/docs/web_client_features.md
+@@ -200,6 +200,8 @@ Laid out as a fixed sidebar of filters beside a dense, full-width list of rows.
+   so it can't merge until they are resolved. The warning glyph and mixed case keep
+   it apart from the red HARD review-ease pill. The server checks every listed open
+   or draft PR each workflow cycle, so a PR it hasn't heard back about yet shows none.
++- **Behind** — a grey Behind pill when `behind` is set: the base branch has moved on
++  since the PR's head was made. One with conflicts shows only those.
+ - **Failing CI** — a red ⊗ CI failing pill beside the title when `ci_status` is
+   `failure`: a check run or commit status on the open or draft PR's head commit
+   failed. Hovering it names the failed checks (`ci_failed_checks`, the first five).
+diff --git a/server/renderer.go b/server/renderer.go
+index 595e8de..57531cd 100644
+--- a/server/renderer.go
++++ b/server/renderer.go
+@@ -300,6 +300,9 @@ type ReviewItem struct {
+ 	// fills; false until GitHub has answered for the PR's current head, and
+ 	// always for a closed or merged PR.
+ 	MergeConflicts bool `json:"merge_conflicts"`
++	// Behind is true when the base branch has commits this open or draft PR's
++	// head doesn't, so what CI said of it may no longer hold once it is merged.
++	Behind bool `json:"behind"`
+ 	// CIStatus is where the CI on this open or draft PR's head commit stands:
+ 	// "failure" when any check or status failed (even while others still
+ 	// run), "pending" when nothing failed but something hasn't finished,
+@@ -401,6 +404,7 @@ func (r *OrgRenderer) parseItemToReviewItem(item *database.Item, sectionName str
+ 		reviewItem.RequiredTeams = r.requiredTeams(reviewItem.Number, reviewItem.Repo)
+ 		reviewItem.CommentCount = r.commentCount(reviewItem.Number, reviewItem.Repo)
+ 		reviewItem.MergeConflicts = r.mergeConflicts(item.Status, reviewItem.Number, reviewItem.Repo)
++		reviewItem.Behind = r.behindBase(item.Status, reviewItem.Owner, reviewItem.Repo, reviewItem.Number)
+ 		ci := r.headCI(item.Status, reviewItem.Number, reviewItem.Repo)
+ 		reviewItem.CIStatus, reviewItem.CIFailedChecks = ci.State, ci.Failed
+ 	}
+@@ -462,6 +466,36 @@ func (r *OrgRenderer) mergeConflicts(status string, number int, repo string) boo
+ 	return state == git_tools.MergeabilityConflicting
+ }
+ 
++// behindBase reports whether the base branch of an open (TODO) or draft
++// (WAITING) PR has moved on since its head was made, for its row on the review
++// list. Like mergeConflicts it never fails a render: a PR whose branches can't
++// be compared just isn't marked.
++func (r *OrgRenderer) behindBase(status, owner, repo string, number int) bool {
++	if status != "TODO" && status != "WAITING" {
++		return false
++	}
++	raw, err := r.db.GetPRMetadataCache(owner, repo, number)
++	if err != nil || raw == "" {
++		return false
++	}
++	var meta PRMetadata
++	if err := json.Unmarshal([]byte(raw), &meta); err != nil || meta.BaseRef == "" {
++		return false
++	}
++	head, _, err := r.db.GetPullRequestSHAs(number, repo)
++	if err != nil || head == "" {
++		return false
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	compared, err := forge.ForRepo(owner, repo).CompareStatus(ctx, owner, repo, meta.BaseRef, head)
++	if err != nil {
++		slog.Warn("Error comparing a PR with its base for review item", "pr", number, "repo", repo, "error", err)
++		return false
++	}
++	return compared == forge.CompareBehind || compared == forge.CompareDiverged
++}
++
+ // headCI sums up the CI on an open (TODO) or draft (WAITING) PR's head commit
+ // for its row on the review list, from the caches alone: the head SHA the last
+ // fetch recorded, and that commit's statuses and check runs. Each workflow

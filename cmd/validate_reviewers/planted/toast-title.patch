@@ -1,0 +1,91 @@
+diff --git a/bun_client/frontend/src/server_events.ts b/bun_client/frontend/src/server_events.ts
+index 3a6d61b..a823e41 100644
+--- a/bun_client/frontend/src/server_events.ts
++++ b/bun_client/frontend/src/server_events.ts
+@@ -349,14 +349,14 @@ export interface PRUpdate {
+     own: boolean;
+     /** What happened in a few words ("alice approved"); absent when not worth announcing. */
+     summary?: string;
++    /** The PR's title, which comes with a summary. */
++    title?: string;
+ }
+ 
+ export function parsePRUpdate(data: unknown): PRUpdate | null {
+     if (typeof data !== 'object' || data === null) return null;
+-    const { owner, repo, number, event, changes, head_sha, actor, own, summary } = data as Record<
+-        string,
+-        unknown
+-    >;
++    const { owner, repo, number, event, changes, head_sha, actor, own, summary, title } =
++        data as Record<string, unknown>;
+     if (
+         typeof owner !== 'string' ||
+         typeof repo !== 'string' ||
+@@ -375,6 +375,7 @@ export function parsePRUpdate(data: unknown): PRUpdate | null {
+         actor: typeof actor === 'string' ? actor : undefined,
+         own: own === true,
+         summary: typeof summary === 'string' && summary !== '' ? summary : undefined,
++        title: typeof title === 'string' && title !== '' ? title : undefined,
+     };
+ }
+ 
+@@ -396,7 +397,8 @@ export function prUpdateMessage(updates: PRUpdate[], withPR = false): string | n
+     const lines: string[] = [];
+     for (const update of updates) {
+         if (!update.summary || update.own) continue;
+-        const line = withPR ? `${update.repo}#${update.number}: ${update.summary}` : update.summary;
++        const pr = `${update.repo}#${update.number}` + (update.title ? ` ${update.title}` : '');
++        const line = withPR ? `${pr}: ${update.summary}` : update.summary;
+         // A burst can say the same thing twice (a check re-run that passes again).
+         if (lines[lines.length - 1] !== line) lines.push(line);
+     }
+diff --git a/docs/protocol.md b/docs/protocol.md
+index dbd8967..df539f3 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -105,6 +105,7 @@ The notification says what changed, not what it changed to: a client showing the
+ | `actor`    | string   | Who did it, from the delivery's sender; omitted for CI, `sections`, the chat's agent and MCP clients |
+ | `own`      | bool     | `actor` is the configured `GithubUsername`: the user's own change, made in a client or on GitHub |
+ | `summary`  | string   | What happened in a few words, without naming the PR: `alice approved`, `bob commented on server/notify.go`, `alice pushed new commits`, `Checks failed: build, lint`. Omitted for a change not worth announcing — a check starting or another one failing once CI already has, a row rewritten |
++| `title`    | string   | The PR's title, sent along with a `summary` |
+ | `time`     | string   | The server's clock when it was sent (RFC 3339) |
+ 
+ Deliveries come in bursts — a push sets off one per check, then the section change — so expect several of these close together for one PR, and refetch once per burst rather than once per notification.
+diff --git a/server/notify.go b/server/notify.go
+index b6227ed..1f32dde 100644
+--- a/server/notify.go
++++ b/server/notify.go
+@@ -178,6 +178,9 @@ type PRUpdated struct {
+ 	// failed: build"), without naming the PR; empty for a change not worth
+ 	// announcing (a check starting, a row rewritten).
+ 	Summary string `json:"summary,omitempty"`
++	// Title is the PR's title, for a client to say which PR it was. It comes
++	// with a Summary.
++	Title string `json:"title,omitempty"`
+ 	// Time is the server's clock when it was sent (RFC 3339).
+ 	Time string `json:"time"`
+ }
+@@ -190,7 +193,22 @@ func NotifyPRChanged(c workflows.PRChange) {
+ 	if n == nil {
+ 		return
+ 	}
+-	n.Notify(PRUpdatedMethod, prUpdated(c, config.C().GithubUsername, time.Now()))
++	update := prUpdated(c, config.C().GithubUsername, time.Now())
++	if update.Summary != "" {
++		update.Title = prTitle(c.Key)
++	}
++	n.Notify(PRUpdatedMethod, update)
++}
++
++// prTitle is what the PR is called now: a delivery about a comment or a check
++// doesn't say, and the title may have been edited since it was listed.
++func prTitle(key workflows.PRKey) string {
++	prs, err := key.Forge().GetPRs(key.Owner, key.Repo, []int{key.Number})
++	if err != nil || len(prs) == 0 {
++		slog.Warn("Couldn't read the title of a PR that changed", "pr", key.Number, "repo", key.Repo, "error", err)
++		return ""
++	}
++	return prs[0].GetTitle()
+ }
+ 
+ func prUpdated(c workflows.PRChange, me string, now time.Time) PRUpdated {

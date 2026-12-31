@@ -1,0 +1,107 @@
+diff --git a/database/database.go b/database/database.go
+index 786bbcb..3f1276d 100644
+--- a/database/database.go
++++ b/database/database.go
+@@ -1880,6 +1880,15 @@ func (db *DB) DeleteLocalCommentsForPR(owner, repo string, number int) error {
+ 	return err
+ }
+ 
++// DeleteOutdatedLocalCommentsForPR deletes a PR's pending comments that were
++// written on another head than headSHA. One from before heads were recorded
++// counts as outdated.
++func (db *DB) DeleteOutdatedLocalCommentsForPR(owner, repo string, number int, headSHA string) error {
++	_, err := db.conn.Exec("DELETE FROM LocalComment WHERE owner = ? AND repo = ? AND number = ? AND head_sha != ? OR head_sha = ''",
++		owner, repo, number, headSHA)
++	return err
++}
++
+ func (db *DB) UpdateLocalComment(id int64, body string) error {
+ 	_, err := db.conn.Exec("UPDATE LocalComment SET body = ? WHERE id = ?", body, id)
+ 	return err
+diff --git a/database/local_comments_test.go b/database/local_comments_test.go
+index 8ba17bd..72f50e2 100644
+--- a/database/local_comments_test.go
++++ b/database/local_comments_test.go
+@@ -50,6 +50,22 @@ func TestLocalCommentsRecordTheHeadTheyAreWrittenOn(t *testing.T) {
+ 			}
+ 		}
+ 	}
++
++	// Another PR's comment, on a head this one never had, isn't outdated.
++	if err := db.UpsertPullRequest(7, "gadgets", "sha-9", "", "diff"); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := db.InsertLocalComment("acme", "gadgets", 7, "b.go", 1, &body, nil); err != nil {
++		t.Fatal(err)
++	}
++	if err := db.DeleteOutdatedLocalCommentsForPR("acme", "widgets", 42, "sha-2"); err != nil {
++		t.Fatal(err)
++	}
++	left, err := db.GetAllLocalComments()
++	if err != nil || len(left) != 2 || left[0].HeadSHA != "sha-2" || left[1].Repo != "gadgets" {
++		t.Errorf("left after removing the outdated ones: %+v, %v; want the one on sha-2, and the other PR's", left, err)
++	}
++
+ 	if diff, err := db.GetPullRequestDiffAt(42, "widgets", "sha-1"); err != nil || diff != "diff at sha-1" {
+ 		t.Errorf("the diff at an earlier head = %q, %v", diff, err)
+ 	}
+diff --git a/docs/protocol.md b/docs/protocol.md
+index dbd8967..147e849 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -896,14 +896,15 @@ Sets the top-level feedback/review body for a pull request.
+ 
+ ### `RPCHandler.RemovePRComments`
+ 
+-Removes all local (pending) comments for a specific pull request.
++Removes the local (pending) comments for a specific pull request: all of them, or those written on an older version of it.
+ 
+ **Arguments** (`RemovePRCommentsArgs`):
+-| Field    | Type   | Required | Description                          |
+-|----------|--------|----------|--------------------------------------|
+-| `Owner`  | string | Yes      | Repository owner                     |
+-| `Repo`   | string | Yes      | Repository name                      |
+-| `Number` | int    | Yes      | Pull request number                  |
++| Field          | Type   | Required | Description                          |
++|----------------|--------|----------|--------------------------------------|
++| `Owner`        | string | Yes      | Repository owner                     |
++| `Repo`         | string | Yes      | Repository name                      |
++| `Number`       | int    | Yes      | Pull request number                  |
++| `OutdatedOnly` | bool   | No       | Keep the comments written on the PR's current head, and remove the rest |
+ 
+ **Reply** (`RemovePRCommentsReply`): [the PR payload](#the-pr-payload), with no extra fields.
+ 
+diff --git a/server/server.go b/server/server.go
+index 343980f..c2af777 100644
+--- a/server/server.go
++++ b/server/server.go
+@@ -633,6 +633,8 @@ type RemovePRCommentsArgs struct {
+ 	Owner       string `json:"Owner"`
+ 	Number      int    `json:"Number"`
+ 	OmitContent bool   `json:"OmitContent"`
++	// OutdatedOnly keeps the comments written on the PR's current head.
++	OutdatedOnly bool `json:"OutdatedOnly"`
+ }
+ 
+ type RemovePRCommentsReply struct {
+@@ -640,8 +642,18 @@ type RemovePRCommentsReply struct {
+ }
+ 
+ func (h *RPCHandler) RemovePRComments(args *RemovePRCommentsArgs, reply *RemovePRCommentsReply) error {
+-	err := config.C().DB.DeleteLocalCommentsForPR(args.Owner, args.Repo, args.Number)
+-	if err != nil {
++	db := config.C().DB
++	remove := func() error { return db.DeleteLocalCommentsForPR(args.Owner, args.Repo, args.Number) }
++	if args.OutdatedOnly {
++		remove = func() error {
++			head, _, err := db.GetPullRequestSHAs(args.Number, args.Repo)
++			if err != nil {
++				return err
++			}
++			return db.DeleteOutdatedLocalCommentsForPR(args.Owner, args.Repo, args.Number, head)
++		}
++	}
++	if err := remove(); err != nil {
+ 		slog.Error("Error removing local comments", "error", err)
+ 		return err
+ 	}

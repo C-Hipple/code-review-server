@@ -12,8 +12,9 @@ import (
 
 // judgment is what the plugins and the decision made of one pull request.
 type judgment struct {
-	pr    pullRequest
-	label *labeledPR // what its review found; nil when nobody said
+	pr      pullRequest
+	label   *labeledPR      // what its review found; nil when nobody said
+	problem *plantedProblem // what is wrong with it, for a planted one
 	// runs and checks are the plugins' answers, in the runner's order: as they
 	// came, and as the decision reads them.
 	runs    []pluginRun

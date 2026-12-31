@@ -1,0 +1,58 @@
+diff --git a/docs/webhooks.md b/docs/webhooks.md
+index 7d827a8..3475b64 100644
+--- a/docs/webhooks.md
++++ b/docs/webhooks.md
+@@ -254,6 +254,13 @@ The log carries the same, per cycle: `GitHub API calls this cycle mode=...`, `Gi
+ 
+ ## Security
+ 
++To try a payload again while working on the handlers, save it from the webhook's *Recent Deliveries* page and post it from the machine the server runs on; it doesn't have to be signed there:
++
++```sh
++curl -H 'X-GitHub-Event: pull_request' -H 'Content-Type: application/json' \
++  --data @payload.json http://127.0.0.1:8790/github/webhook
++```
++
+ A delivery is acted on only if its `X-Hub-Signature-256` (or the older `X-Hub-Signature`) matches the secret; anything else is answered `401` and logged. Deliveries are capped at GitHub's own limit of 25 MB, acknowledged straight away, and applied one at a time in the order they arrived; if a backlog builds up, the server answers `503` so GitHub records the delivery as failed and it can be redelivered from the webhook's *Recent Deliveries* page.
+ 
+ Deliveries pulled from Pub/Sub carry no signature: the service that published them checked GitHub's, and the topic's IAM policy decides who else may publish. The server applies whatever the subscription hands it, so publishing to the topic should be limited to that service. Even so, a delivery only ever patches the caches of PRs the server already tracks, and anything it needs fetched — a new head — is fetched from GitHub with your own token. When deliveries come in faster than they are applied, the server stops pulling until its queue has room and the rest wait in the subscription, rather than being turned away as a direct delivery is when the queue is full.
+diff --git a/workflows/webhooks.go b/workflows/webhooks.go
+index cd8880b..a523969 100644
+--- a/workflows/webhooks.go
++++ b/workflows/webhooks.go
+@@ -6,6 +6,7 @@ import (
+ 	"crs/git_tools"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"log/slog"
+ 	"net"
+ 	"net/http"
+@@ -216,7 +217,7 @@ func serveWebhook(w http.ResponseWriter, r *http.Request) {
+ 
+ 	deliveryID := github.DeliveryID(r)
+ 	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookPayload)
+-	payload, err := github.ValidatePayload(r, []byte(secret))
++	payload, err := readDelivery(r, []byte(secret))
+ 	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+ 		webhookActivity.rejected.Add(1)
+ 		slog.Warn("Rejected a webhook delivery over the size limit", "delivery", deliveryID, "limit", tooLarge.Limit)
+@@ -255,6 +256,18 @@ func serveWebhook(w http.ResponseWriter, r *http.Request) {
+ 	}
+ }
+ 
++// readDelivery reads a delivery's payload once its signature checks out against
++// the secret. One posted from this machine without a signature is taken as it is:
++// that is someone replaying a payload they saved.
++func readDelivery(r *http.Request, secret []byte) ([]byte, error) {
++	signed := r.Header.Get(github.SHA256SignatureHeader) != "" || r.Header.Get(github.SHA1SignatureHeader) != ""
++	host, _, err := net.SplitHostPort(r.RemoteAddr)
++	if !signed && err == nil && net.ParseIP(host).IsLoopback() {
++		return io.ReadAll(r.Body)
++	}
++	return github.ValidatePayload(r, secret)
++}
++
+ // parseWebhookDelivery parses a delivery for the worker to apply, however it
+ // arrived. It returns false, with no error, for one there is nothing to apply
+ // from — a ping, or an event applyWebhookEvent doesn't act on — and logs a

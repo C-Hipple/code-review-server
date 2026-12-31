@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 // pullRequest is a past pull request as its reviewer first saw it.
 type pullRequest struct {
 	Number int `json:"number"`
+	// Name is what a planted problem's pull request has for a number.
+	Name string `json:"name,omitempty"`
 	// Title and Body, the description, are as they read when Head was the pull
 	// request's last commit (asItRead).
 	Title   string `json:"title"`
@@ -38,6 +41,11 @@ type pullRequest struct {
 	Additions int    `json:"additions"`
 	Deletions int    `json:"deletions"`
 }
+
+func (pr pullRequest) String() string { return cmp.Or(pr.Name, fmt.Sprintf("#%d", pr.Number)) }
+
+// id names the pull request's files.
+func (pr pullRequest) id() string { return cmp.Or(pr.Name, strconv.Itoa(pr.Number)) }
 
 // repository is where the pull requests come from: GitHub for what they say,
 // and git for their code.
@@ -332,8 +340,10 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // plainGit runs git in dir as it comes, so that a diff or a checkout is the
 // same on every machine.
 func plainGit(ctx context.Context, dir string, args ...string) (string, error) {
-	return runGit(ctx, dir, []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_LFS_SKIP_SMUDGE=1"}, args)
+	return runGit(ctx, dir, plainEnv, args)
 }
+
+var plainEnv = []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_LFS_SKIP_SMUDGE=1"}
 
 func runGit(ctx context.Context, dir string, env, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)

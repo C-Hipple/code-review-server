@@ -1,0 +1,158 @@
+diff --git a/docs/protocol.md b/docs/protocol.md
+index dbd8967..70329f8 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -1677,6 +1677,7 @@ Returns the current GitHub API rate limit status, including remaining quota, res
+ | `total_requests`     | int64  | Total number of API requests made since server start          |
+ | `throttled_count`    | int64  | Number of requests that were throttled due to low quota       |
+ | `rate_limited_count` | int64  | Number of times the server hit a 429/403 rate limit response |
++| `calls`              | object | How often each RPC that can reach GitHub was called since server start, by its name |
+ 
+ **Example Response**:
+ ```json
+@@ -1686,7 +1687,8 @@ Returns the current GitHub API rate limit status, including remaining quota, res
+   "reset_at": "2026-02-05 20:15:32 EST",
+   "total_requests": 150,
+   "throttled_count": 0,
+-  "rate_limited_count": 0
++  "rate_limited_count": 0,
++  "calls": {"GetPR": 31, "GetAdjacentPR": 12, "SubmitReview": 4}
+ }
+ ```
+ 
+diff --git a/server/filtered_diffs.go b/server/filtered_diffs.go
+index ca970ce..c9c64e8 100644
+--- a/server/filtered_diffs.go
++++ b/server/filtered_diffs.go
+@@ -506,6 +506,7 @@ type GetFilteredDiffReply struct {
+ // but its positions are its own: the reply's positions map them onto the PR's
+ // diff, which is what comments are positioned in.
+ func (h *RPCHandler) GetFilteredDiff(args *GetFilteredDiffArgs, reply *GetFilteredDiffReply) error {
++	countCall("GetFilteredDiff")
+ 	result, err := GetFilteredDiff(args.Owner, args.Repo, args.Number, args.Filter)
+ 	if err != nil {
+ 		return err
+diff --git a/server/images.go b/server/images.go
+index 592c739..07be003 100644
+--- a/server/images.go
++++ b/server/images.go
+@@ -112,6 +112,7 @@ type GetImageReply struct {
+ // the caller is asking for exactly one image and has nothing to show without
+ // it.
+ func (h *RPCHandler) GetImage(args *GetImageArgs, reply *GetImageReply) error {
++	countCall("GetImage")
+ 	reply.URL = args.URL
+ 	entry, cached, err := images.DefaultStore().Resolve(args.URL)
+ 	if err != nil {
+diff --git a/server/rate_limit_status_test.go b/server/rate_limit_status_test.go
+new file mode 100644
+index 0000000..85bdbe5
+--- /dev/null
++++ b/server/rate_limit_status_test.go
+@@ -0,0 +1,24 @@
++package server
++
++import "testing"
++
++func TestRateLimitStatusCountsTheCalls(t *testing.T) {
++	var before GetRateLimitStatusReply
++	if err := new(RPCHandler).GetRateLimitStatus(&GetRateLimitStatusArgs{}, &before); err != nil {
++		t.Fatal(err)
++	}
++	countCall("GetPR")
++	countCall("GetPR")
++	countCall("SyncPR")
++
++	var after GetRateLimitStatusReply
++	if err := new(RPCHandler).GetRateLimitStatus(&GetRateLimitStatusArgs{}, &after); err != nil {
++		t.Fatal(err)
++	}
++	if got := after.Calls["GetPR"] - before.Calls["GetPR"]; got != 2 {
++		t.Errorf("GetPR was counted %d times, want 2", got)
++	}
++	if got := after.Calls["SyncPR"] - before.Calls["SyncPR"]; got != 1 {
++		t.Errorf("SyncPR was counted %d times, want 1", got)
++	}
++}
+diff --git a/server/server.go b/server/server.go
+index 343980f..eeff1c3 100644
+--- a/server/server.go
++++ b/server/server.go
+@@ -13,6 +13,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"log/slog"
++	"maps"
+ 	"net/rpc"
+ 	"net/rpc/jsonrpc"
+ 	"os"
+@@ -281,6 +282,7 @@ type GetPRReply struct {
+ }
+ 
+ func (h *RPCHandler) GetPR(args *GetPRstructArgs, reply *GetPRReply) error {
++	countCall("GetPR")
+ 	details, content, err := h.fetchPR(args.Owner, args.Repo, args.Number, args.SkipCache, args.OmitContent)
+ 	if err != nil {
+ 		return err
+@@ -436,6 +438,7 @@ type GetAdjacentPRReply struct {
+ }
+ 
+ func (h *RPCHandler) GetAdjacentPR(args *GetAdjacentPRArgs, reply *GetAdjacentPRReply) error {
++	countCall("GetAdjacentPR")
+ 	renderer := NewOrgRenderer(config.C().DB)
+ 	// Adjacency only needs the ordered items; skip rendering the org text.
+ 	rawItems, err := renderer.GetAllReviewItems()
+@@ -705,6 +708,7 @@ func resolveReplyAnchor(c database.LocalComment, pending map[int64]database.Loca
+ }
+ 
+ func (h *RPCHandler) SubmitReview(args *SubmitReviewArgs, reply *SubmitReviewReply) error {
++	countCall("SubmitReview")
+ 	// 1. Fetch Local Comments
+ 	comments, err := config.C().DB.GetLocalCommentsForPR(args.Owner, args.Repo, args.Number)
+ 	if err != nil {
+@@ -954,6 +958,7 @@ type SyncPRReply struct {
+ }
+ 
+ func (h *RPCHandler) SyncPR(args *SyncPRArgs, reply *SyncPRReply) error {
++	countCall("SyncPR")
+ 	// Snapshot the cached state so we can tell the client whether the sync
+ 	// actually pulled in anything new. The fresh fetch below overwrites these
+ 	// cache entries.
+@@ -1600,6 +1605,12 @@ func trimList(values []string) []string {
+ 	return cleaned
+ }
+ 
++// rpcCalls is how often each RPC that can reach GitHub was called since the
++// server started, for GetRateLimitStatus to show beside what they spent.
++var rpcCalls = map[string]int64{}
++
++func countCall(method string) { rpcCalls[method]++ }
++
+ type GetRateLimitStatusArgs struct{}
+ type GetRateLimitStatusReply struct {
+ 	Remaining        int    `json:"remaining"`
+@@ -1608,6 +1619,8 @@ type GetRateLimitStatusReply struct {
+ 	TotalRequests    int64  `json:"total_requests"`
+ 	ThrottledCount   int64  `json:"throttled_count"`
+ 	RateLimitedCount int64  `json:"rate_limited_count"`
++	// Calls is how often each RPC that can reach GitHub was called.
++	Calls map[string]int64 `json:"calls"`
+ }
+ 
+ func (h *RPCHandler) GetRateLimitStatus(args *GetRateLimitStatusArgs, reply *GetRateLimitStatusReply) error {
+@@ -1618,6 +1631,7 @@ func (h *RPCHandler) GetRateLimitStatus(args *GetRateLimitStatusArgs, reply *Get
+ 	reply.TotalRequests = status.TotalRequests
+ 	reply.ThrottledCount = status.ThrottledCount
+ 	reply.RateLimitedCount = status.RateLimitedCount
++	reply.Calls = maps.Clone(rpcCalls)
+ 	return nil
+ }
+ 
+@@ -1850,6 +1864,7 @@ type GetHunkContextReply struct {
+ // GetHunkContext returns extra context lines before or after a hunk boundary,
+ // allowing clients to expand the visible context around a diff without visiting the full file.
+ func (h *RPCHandler) GetHunkContext(args *GetHunkContextArgs, reply *GetHunkContextReply) error {
++	countCall("GetHunkContext")
+ 	if args.Direction != "before" && args.Direction != "after" {
+ 		return fmt.Errorf("Direction must be \"before\" or \"after\", got %q", args.Direction)
+ 	}

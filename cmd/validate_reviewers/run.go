@@ -113,7 +113,7 @@ func (r runner) input(pr pullRequest) server.PluginPR {
 			ChangedFiles: pr.Files, Additions: pr.Additions, Deletions: pr.Deletions,
 			Labels: []string{}, Assignees: []string{}, Reviewers: []string{}, RequestedTeams: []string{},
 			ApprovedBy: []string{}, ChangesRequestedBy: []string{}, CommentedBy: []string{},
-			WorktreePath: filepath.Join(r.checkouts, fmt.Sprint(pr.Number)),
+			WorktreePath: filepath.Join(r.checkouts, pr.id()),
 		},
 	}
 }
@@ -125,7 +125,7 @@ func (r runner) answerFile(p plugin, pr pullRequest) string {
 	in.Metadata.WorktreePath = "" // where it is checked out is all this says
 	metadata, _ := json.Marshal(in.Metadata)
 	key := digest(p.hash, r.backend.provider, r.backend.model, pr.Head, in.Diff, string(metadata))
-	return filepath.Join(r.results, fmt.Sprint(pr.Number), p.name+"-"+key)
+	return filepath.Join(r.results, pr.id(), p.name+"-"+key)
 }
 
 func (r runner) answered(p plugin, pr pullRequest) bool {
@@ -173,7 +173,7 @@ const decisionTimeout = 3 * time.Minute
 func (r runner) decide(ctx context.Context, pr pullRequest, checks []ai.PluginCheck) (ai.AutoApproveReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, decisionTimeout)
 	defer cancel()
-	memory := remembered{backend: r.backend, dir: filepath.Join(r.results, fmt.Sprint(pr.Number))}
+	memory := remembered{backend: r.backend, dir: filepath.Join(r.results, pr.id())}
 	result, err := ai.AutoApprove{}.Run(ctx, ai.Request{
 		Owner: r.repo.owner, Repo: r.repo.name, Number: pr.Number, HeadSHA: pr.Head,
 		Diff:        server.RenderDiff(pr.Diff),

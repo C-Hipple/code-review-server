@@ -322,8 +322,8 @@ func TestValidateJudgesPullRequestsAsTheirReviewerSawThem(t *testing.T) {
 
 	summary := `Of 3 pull requests, the verdict was: 1 no, 1 maybe, 1 yes.
 
-- **What a yes lets through:** of the 1 it would approve directly, the first review had found something serious in 0 and something minor in 0.
-- **What a yes saves:** it would approve 1 of the 1 that review had nothing to say about.
+- **What a yes lets through:** 0 of the 1 in which the first review had found something serious, and 0 of the 1 with something minor. Going by that many, it is less than 95% of pull requests with something serious (with 95% confidence).
+- **What a yes saves:** 1 of the 1 that review had nothing to say about.
 
 | The first review found | something serious | something minor | nothing | sorted right |
 |---|---|---|---|---|
@@ -400,11 +400,18 @@ func TestValidateAsksOnlyForWhatItLacks(t *testing.T) {
 		t.Errorf("a plugin that tells nothing apart should get what a coin gets:\n%s", report)
 	}
 
-	// So is everything, on request.
+	// So is everything, on request: about the pull requests it is run on.
 	f.opts.fresh = true
 	f.mustValidate()
 	if runs := f.ran(); len(runs) != 6 {
 		t.Errorf("--fresh made %d runs, want 6: %v", len(runs), runs)
+	}
+	f.opts.prs = "2"
+	f.mustValidate()
+	f.opts.prs, f.opts.fresh = "", false
+	f.mustValidate()
+	if runs := f.ran(); len(runs) != 2 || !strings.HasPrefix(runs[0], "#2 ") {
+		t.Errorf("--fresh on #2 alone made these runs, before and after: %v", runs)
 	}
 }
 

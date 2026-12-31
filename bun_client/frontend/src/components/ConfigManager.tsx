@@ -986,11 +986,15 @@ function PluginCard({
                         label={
                             plugin.Provider === AI_PROVIDER_OPENROUTER
                                 ? 'Model (required for OpenRouter)'
-                                : 'Model (OpenRouter)'
+                                : 'Model'
                         }
                         value={plugin.Model ?? ''}
                         onChange={e => onChange({ Model: e.target.value })}
-                        placeholder="anthropic/claude-sonnet-4.5"
+                        placeholder={
+                            plugin.Provider === AI_PROVIDER_OPENROUTER
+                                ? 'anthropic/claude-sonnet-4.5'
+                                : 'gemini-flash-latest'
+                        }
                     />
                 </div>
             </div>

@@ -65,7 +65,7 @@ func main() {
 	flag.StringVar(&opts.plugins, "plugins", "security_check,architecture_review", "the plugins: names under cmd/, or paths of programs")
 	flag.StringVar(&opts.prompt, "prompt", "", "guidance for the verdict, as a workflow's AutoApprovePrompt gives it")
 	flag.StringVar(&answers.provider, "provider", cmp.Or(os.Getenv(pluginkit.ProviderEnv), pluginkit.ProviderGemini), "gemini or openrouter")
-	flag.StringVar(&answers.model, "model", os.Getenv(pluginkit.ModelEnv), "the model, which openrouter needs")
+	flag.StringVar(&answers.model, "model", os.Getenv(pluginkit.ModelEnv), "the model that writes the reviews, as the provider names it (default: gemini-flash-latest; openrouter has none)")
 	flag.StringVar(&opts.out, "out", "", "where the answers and the report go (default: ~/.crs/validation/<owner>-<name>)")
 	flag.IntVar(&opts.jobs, "jobs", 2, "how many pull requests to work on at once")
 	flag.BoolVar(&opts.dryRun, "dry-run", false, "show what would run, and stop")

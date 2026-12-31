@@ -177,7 +177,8 @@ Name = "Summarize"
 Command = "summarize_diff"
 IncludeDiff = true
 IncludeHeaders = true
-# The bundled LLM plugins call Gemini (GEMINI_API_KEY) unless told otherwise.
+# The bundled LLM plugins call Gemini (GEMINI_API_KEY) unless told otherwise,
+# and gemini-flash-latest unless Model names another ("gemini-helium").
 # To run one through OpenRouter (OPENROUTER_API_KEY) instead:
 # Provider = "openrouter"
 # Model = "anthropic/claude-sonnet-4.5"

@@ -53,7 +53,7 @@ export interface PluginEntry {
     OnlyOnDemand?: boolean;
     /** The LLM backend the plugin calls: '', 'gemini' or 'openrouter'. */
     Provider?: string;
-    /** The OpenRouter model to ask for; required with Provider 'openrouter'. */
+    /** The model to ask for, as the provider names it; OpenRouter needs one. */
     Model?: string;
 }
 
@@ -671,6 +671,15 @@ function validatePlugins(plugins: PluginEntry[]): ConfigValidationError[] {
                 globalError(
                     field('Model'),
                     'the openrouter provider needs a model, e.g. "anthropic/claude-sonnet-4.5"'
+                )
+            );
+        }
+        const model = (plugin.Model ?? '').trim();
+        if (provider === AI_PROVIDER_GEMINI && model.replace(/^models\//, '').includes('/')) {
+            problems.push(
+                globalError(
+                    field('Model'),
+                    `"${model}" is a model as OpenRouter names it; Gemini's own names have no vendor, e.g. "gemini-flash-latest"`
                 )
             );
         }

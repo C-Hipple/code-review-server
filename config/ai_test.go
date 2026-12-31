@@ -204,6 +204,14 @@ func TestValidateAI(t *testing.T) {
 			wantField:   "Plugins[0].Model",
 			wantMessage: "needs a model",
 		},
+		{
+			name: "gemini plugin with an openrouter model",
+			mutate: func(c *Config) {
+				c.Plugins = []Plugin{{Name: "p", Command: "p", Provider: "gemini", Model: "google/gemini-2.5-flash"}}
+			},
+			wantField:   "Plugins[0].Model",
+			wantMessage: "as OpenRouter names it",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -236,6 +244,8 @@ func TestValidateAIAcceptsWorkingSettings(t *testing.T) {
 	cfg.Plugins = []Plugin{
 		{Name: "a", Command: "a"},
 		{Name: "b", Command: "b", Provider: "gemini"},
+		{Name: "b2", Command: "b", Provider: "gemini", Model: "gemini-helium"},
+		{Name: "b3", Command: "b", Provider: "gemini", Model: "models/gemini-helium"},
 		{Name: "c", Command: "c", Provider: "openrouter", Model: "google/gemini-2.5-flash"},
 	}
 	if problems := Validate(cfg); len(problems) != 0 {

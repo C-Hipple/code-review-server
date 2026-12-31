@@ -101,11 +101,14 @@ type Plugin struct {
 	IncludeBranch   bool   `toml:"IncludeBranch,omitempty"`
 	OnlyOnDemand    bool   `toml:"OnlyOnDemand,omitempty"`
 	// Provider and Model say which LLM backend the plugin should call:
-	// PluginProviderGemini or PluginProviderOpenRouter, and for OpenRouter the
-	// model to ask for. The server hands them to the plugin in the
-	// CRS_LLM_PROVIDER and CRS_LLM_MODEL environment variables; the bundled
-	// plugins honor them, and a plugin that calls no model ignores them. Empty
-	// leaves the variables to whatever the server's own environment says.
+	// PluginProviderGemini or PluginProviderOpenRouter, and the model to ask
+	// for as that provider names it ("gemini-helium",
+	// "anthropic/claude-sonnet-4.5"), which only OpenRouter needs: Gemini has
+	// gemini-flash-latest to fall back on. The server hands them to the plugin
+	// in the CRS_LLM_PROVIDER and CRS_LLM_MODEL environment variables; the
+	// bundled plugins honor them, and a plugin that calls no model ignores
+	// them. Empty leaves the variables to whatever the server's own environment
+	// says.
 	Provider string `toml:"Provider,omitempty"`
 	Model    string `toml:"Model,omitempty"`
 }

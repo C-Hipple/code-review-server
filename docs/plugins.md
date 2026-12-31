@@ -67,7 +67,7 @@ Model = "anthropic/claude-sonnet-4.5"    # The OpenRouter model to ask for
 - `IncludeBranch` (bool, optional): Pass the PR's head branch name via `--branch` flag
 - `OnlyOnDemand` (bool, optional, default: false): If true, plugin only runs when explicitly requested via RerunPlugins, or on the PRs of a section that always runs it (see [Always running a plugin in a section](#always-running-a-plugin-in-a-section))
 - `Provider` (string, optional): The LLM backend the plugin should call — `gemini` or `openrouter`. See [Choosing a Model](#choosing-a-model)
-- `Model` (string, required with `Provider = "openrouter"`): The model to ask OpenRouter for, as OpenRouter names it (e.g. `anthropic/claude-sonnet-4.5`)
+- `Model` (string, required with `Provider = "openrouter"`): The model to ask for, as the provider names it (`gemini-helium`, `anthropic/claude-sonnet-4.5`)
 
 > **Note:** The branch name is also available in the `--headers` JSON as the `head_ref` field. Use `IncludeBranch` when you want the branch as a simple standalone argument without parsing the full metadata JSON.
 
@@ -77,7 +77,8 @@ The bundled LLM plugins — Summarize Diff, Security Check, Architecture Review,
 Style Guidelines and Agent Example — call one of two backends:
 
 - **`gemini`** (the default): the latest Gemini Flash model
-  (`gemini-flash-latest`), with the key in `GEMINI_API_KEY`.
+  (`gemini-flash-latest`), or any Gemini model the entry names in `Model`
+  (`gemini-helium`), with the key in `GEMINI_API_KEY`.
 - **`openrouter`**: any model [OpenRouter](https://openrouter.ai) serves —
   Anthropic's, OpenAI's, Google's and many more — with the key in
   `OPENROUTER_API_KEY`. OpenRouter has no default model and neither does the
@@ -98,8 +99,11 @@ export CRS_LLM_MODEL=google/gemini-2.5-flash
 The variables are passed rather than flags so that a plugin which calls no
 model — or picks one its own way — can ignore them: unlike an unknown flag, an
 unknown environment variable breaks nothing. Your own plugins are free to
-honor them too. A config naming any other `Provider`, or `openrouter` without a
-`Model`, is logged at startup and rejected by `UpdateConfig`. Plugins don't
+honor them too. A config naming any other `Provider`, `openrouter` without a
+`Model`, or `gemini` with one of OpenRouter's, is logged at startup and rejected
+by `UpdateConfig`. A `CRS_LLM_MODEL` exported for OpenRouter reaches the plugins
+on Gemini too: one with a vendor in front (`google/gemini-2.5-flash`) isn't a
+name Gemini uses, so they stay on `gemini-flash-latest`. Plugins don't
 read the AI features' `[AI]` settings for their LLM: a `DefaultProvider` or
 `DefaultModel` there doesn't pick it. The one thing `[AI]` does reach is the
 [decisions API](#decisions) a plugin asks, which is the server's own.
@@ -108,9 +112,7 @@ A Go plugin can also pick its models in code, with `pluginkit.NewModel(provider,
 model)`, rather than take the one its entry names: a cheap, fast model for a
 first pass and a stronger one for the part that needs it, say. On `gemini` it
 takes any Gemini model ID (`gemini-2.5-pro`; empty for `gemini-flash-latest`),
-on `openrouter` any model OpenRouter serves. `ModelFromEnv` keeps Gemini on
-`gemini-flash-latest`, since `CRS_LLM_MODEL` names an OpenRouter model and a
-value exported to the server for OpenRouter reaches a plugin set to Gemini too.
+on `openrouter` any model OpenRouter serves.
 
 Summarize Diff sends one prompt. It asks Gemini for structured JSON output, and
 OpenRouter for the same schema through its structured outputs. Not every model
@@ -704,7 +706,7 @@ Like the other [review plugins](review_plugins.md), it rates the PR for [auto-ap
 
     | Provider | In the entry | Export | Model |
     |----------|--------------|--------|-------|
-    | `gemini` (the default) | nothing | `GEMINI_API_KEY` | `gemini-flash-latest`; a `Model` in the entry doesn't change it |
+    | `gemini` (the default) | nothing, or a `Model` | `GEMINI_API_KEY` | `gemini-flash-latest`, or the one `Model` names, as Gemini names it (`gemini-helium`) |
     | `openrouter` | `Provider = "openrouter"` and a `Model` | `OPENROUTER_API_KEY` | the one `Model` names, as OpenRouter names it (`anthropic/claude-sonnet-4.5`) |
 
     The model must support tool calling: Gemini Flash does, and so do most models on OpenRouter (look for "tools" on the model's page). Export the key where you start the server, since the server passes its environment to the plugin:

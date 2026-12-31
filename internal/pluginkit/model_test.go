@@ -104,14 +104,29 @@ func TestNewModelPicksTheModel(t *testing.T) {
 	}
 }
 
-func TestModelFromEnvKeepsGeminiOnItsDefault(t *testing.T) {
-	// A model exported for OpenRouter reaches a plugin set to Gemini too.
-	t.Setenv(ProviderEnv, "gemini")
-	t.Setenv(ModelEnv, "google/gemini-2.5-flash")
+func TestModelFromEnvPicksTheGeminiModel(t *testing.T) {
 	t.Setenv(geminiKeyEnv, "k")
-	m, err := ModelFromEnv()
-	if err != nil || m.Name() != GeminiDefaultModel {
-		t.Errorf("ModelFromEnv = %v, %v", m, err)
+	tests := []struct{ provider, model, want string }{
+		{"gemini", "gemini-helium", "gemini-helium"},
+		{"gemini", " models/gemini-helium ", "gemini-helium"},
+		{"", "gemini-helium", "gemini-helium"},
+		{"gemini", "", GeminiDefaultModel},
+		// A model exported for OpenRouter reaches a plugin set to Gemini too.
+		{"gemini", "google/gemini-2.5-flash", GeminiDefaultModel},
+		{"", "anthropic/claude-sonnet-4.5", GeminiDefaultModel},
+	}
+	for _, tt := range tests {
+		t.Setenv(ProviderEnv, tt.provider)
+		t.Setenv(ModelEnv, tt.model)
+		m, err := ModelFromEnv()
+		if err != nil || m.Name() != tt.want {
+			t.Errorf("provider %q, model %q: ModelFromEnv = %v, %v, want %s", tt.provider, tt.model, m, err, tt.want)
+		}
+	}
+	t.Setenv(ProviderEnv, "gemini")
+	t.Setenv(ModelEnv, "gemini helium")
+	if _, err := ModelFromEnv(); err == nil || !strings.Contains(err.Error(), "is not a Gemini model ID") {
+		t.Errorf("a name no model has: %v", err)
 	}
 }
 

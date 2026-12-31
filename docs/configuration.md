@@ -102,7 +102,7 @@ Per workflow:
 
 Plugins and AI features:
 
-- A plugin is missing its `Name` or `Command`, two plugins share a `Name`, a plugin's `Provider` is not `gemini` or `openrouter`, or it names `openrouter` without a `Model`.
+- A plugin is missing its `Name` or `Command`, two plugins share a `Name`, a plugin's `Provider` is not `gemini` or `openrouter`, it names `openrouter` without a `Model`, or `gemini` with a model of OpenRouter's (`google/...`).
 - A workflow's `AlwaysRunPlugins` names a plugin that isn't configured.
 - Two workflows writing into the same section have different `RankPrompt`s (see [Ranking a Section](#ranking-a-section)).
 - A workflow's `AutoApprovePlugins` names a plugin that isn't configured (see [Auto-approving a Section](#auto-approving-a-section)).

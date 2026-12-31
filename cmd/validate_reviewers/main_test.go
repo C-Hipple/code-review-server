@@ -42,8 +42,10 @@ type fixture struct {
 	// earlier is what GitHub's GraphQL API answers about a pull request's title
 	// and description over time, by its number. The others never changed theirs.
 	earlier map[int]string
-	// asked counts the requests to GitHub, and decided the decisions made.
+	// asked counts the requests to GitHub, and decided the decisions made, by the
+	// backend that decider was last.
 	asked, decided atomic.Int32
+	decider        atomic.Pointer[config.AIProviderChoice]
 }
 
 const vulnerable = `package main
@@ -275,7 +277,10 @@ func (f *fixture) Decide(context.Context, decisions.Request) (*decisions.Respons
 func (f *fixture) validate() (stdout, stderr string, err error) {
 	var out, progress bytes.Buffer
 	err = validate(context.Background(), f.opts, f.api, backend{provider: "gemini",
-		decider: func(config.AIProviderChoice) (ai.Decider, error) { return f, nil },
+		decider: func(choice config.AIProviderChoice) (ai.Decider, error) {
+			f.decider.Store(&choice)
+			return f, nil
+		},
 		generator: func(config.AIProviderChoice) (ai.Provider, error) {
 			return nil, fmt.Errorf("the decisions API should have been asked")
 		},
@@ -335,7 +340,7 @@ func TestValidateJudgesPullRequestsAsTheirReviewerSawThem(t *testing.T) {
 		t.Errorf("summary:\n%s\nwant\n%s", stdout, summary)
 	}
 	for _, want := range []string{
-		"3 pull requests of acme/widgets, rated by security_check, architecture_review and the auto-approve verdict with gemini on ",
+		"3 pull requests of acme/widgets, rated by security_check, architecture_review with gemini and the auto-approve verdict with gemini, gemini-decision-1 on ",
 		"at the commit its first review looked at.\n\nWritten for this test.\n\nOf 3 pull requests,",
 		`| [#1](https://github.com/acme/widgets/pull/1) Search \| widgets | serious (1 finding) | no | block | pass |`,
 		`| [#3](https://github.com/acme/widgets/pull/3) Say what it is | nothing | yes | pass | pass |`,
@@ -412,6 +417,46 @@ func TestValidateAsksOnlyForWhatItLacks(t *testing.T) {
 	f.mustValidate()
 	if runs := f.ran(); len(runs) != 2 || !strings.HasPrefix(runs[0], "#2 ") {
 		t.Errorf("--fresh on #2 alone made these runs, before and after: %v", runs)
+	}
+}
+
+// TestValidateWithAnotherBackendForTheVerdict: a server has the two set apart as
+// well, the reviews by their plugins' entries and the verdict by [AI].
+func TestValidateWithAnotherBackendForTheVerdict(t *testing.T) {
+	f := newFixture(t)
+	f.mustValidate()
+	if got := *f.decider.Load(); got != (config.AIProviderChoice{Provider: "gemini", Model: "gemini-decision-1"}) {
+		t.Errorf("the verdict was asked of %+v", got)
+	}
+	f.ran()
+	decided := f.decided.Load()
+
+	f.opts.verdictProvider, f.opts.verdictModel = "openrouter", "acme/judge-1"
+	if _, _, err := f.validate(); err != nil {
+		t.Fatalf("with every review there, what only a new one needs shouldn't matter: %v", err)
+	}
+	if got := *f.decider.Load(); got != (config.AIProviderChoice{Provider: "openrouter", Model: "acme/judge-1"}) {
+		t.Errorf("the verdict was asked of %+v", got)
+	}
+	if got := f.ran(); len(got) != 0 {
+		t.Errorf("reviews were made again for another verdict: %q", got)
+	}
+	if got := f.decided.Load() - decided; got != 3 {
+		t.Errorf("%d verdicts were asked for, want one for each of the 3", got)
+	}
+	want := "rated by security_check, architecture_review with gemini and the auto-approve verdict with openrouter, acme/judge-1 on "
+	if report := f.report(); !strings.Contains(report, want) {
+		t.Errorf("the report doesn't say %q:\n%s", want, report)
+	}
+
+	// Nobody pays for reviews whose verdict can't be had.
+	t.Setenv("OPENROUTER_API_KEY", "")
+	f.opts.fresh = true
+	if _, _, err := f.validate(); err == nil || !strings.Contains(err.Error(), "OPENROUTER_API_KEY") {
+		t.Errorf("without its key: %v", err)
+	}
+	if got := f.ran(); len(got) != 0 {
+		t.Errorf("reviews were made for a verdict nobody can give: %q", got)
 	}
 }
 
@@ -503,7 +548,7 @@ func TestValidateDryRunAsksNoModel(t *testing.T) {
 	}
 	for _, want := range []string{
 		"#1     " + f.heads["1.1"][:8] + "    2 files      +4     +0     0 KB  Search | widgets\n",
-		"6 plugin runs to make with gemini, 0 kept from before, and a verdict for each pull request.\n",
+		"6 plugin runs to make with gemini, 0 kept from before, and a verdict for each pull request with gemini, gemini-decision-1.\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("the plan lacks %q:\n%s", want, stdout)

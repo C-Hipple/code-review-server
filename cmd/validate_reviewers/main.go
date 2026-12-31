@@ -24,6 +24,7 @@ import (
 	"context"
 	"crs/ai"
 	"crs/config"
+	"crs/decisions"
 	"crs/internal/pluginkit"
 	"errors"
 	"flag"
@@ -53,6 +54,9 @@ type options struct {
 	out           string
 	jobs          int
 	dryRun, fresh bool
+	// What decides the verdict, when it isn't what writes the reviews. A model
+	// alone is one of the reviews' provider.
+	verdictProvider, verdictModel string
 	// planted holds the problems to plant, the built-in ones when nil.
 	planted fs.FS
 }
@@ -73,6 +77,8 @@ func main() {
 	flag.StringVar(&opts.prompt, "prompt", "", "guidance for the verdict, as a workflow's AutoApprovePrompt gives it")
 	flag.StringVar(&answers.provider, "provider", cmp.Or(os.Getenv(pluginkit.ProviderEnv), pluginkit.ProviderGemini), "gemini or openrouter")
 	flag.StringVar(&answers.model, "model", os.Getenv(pluginkit.ModelEnv), "the model that writes the reviews, as the provider names it (default: gemini-flash-latest; openrouter has none)")
+	flag.StringVar(&opts.verdictProvider, "verdict-provider", "", "what decides the verdict, if not what writes the reviews: gemini or openrouter")
+	flag.StringVar(&opts.verdictModel, "verdict-model", "", "its model, for openrouter")
 	flag.StringVar(&opts.out, "out", "", "where the answers and the report go (default: ~/.crs/validation/<owner>-<name>)")
 	flag.IntVar(&opts.jobs, "jobs", 2, "how many pull requests to work on at once")
 	flag.BoolVar(&opts.dryRun, "dry-run", false, "show what would run, and stop")
@@ -128,8 +134,16 @@ func validate(ctx context.Context, opts options, client *github.Client, answers 
 
 	r := runner{
 		backend:   answers,
+		decision:  answers,
 		results:   filepath.Join(opts.out, "results"),
 		checkouts: filepath.Join(opts.out, "checkouts"),
+	}
+	if opts.verdictProvider != "" || opts.verdictModel != "" {
+		r.decision.provider, r.decision.model = cmp.Or(opts.verdictProvider, answers.provider), opts.verdictModel
+	}
+	if r.decision.provider == decisions.ProviderGemini {
+		// It decides with a model made for that, whichever one writes.
+		r.decision.model = decisions.GeminiDefaultModel
 	}
 	if opts.prompt != "" {
 		r.prompts = []string{opts.prompt}
@@ -191,7 +205,8 @@ func validate(ctx context.Context, opts options, client *github.Client, answers 
 		return nil
 	}
 	if missing > 0 {
-		if err := answers.ready(); err != nil {
+		// Both, so that the reviews aren't made for a verdict nobody can give.
+		if err := cmp.Or(answers.ready(), r.decision.ready()); err != nil {
 			return fmt.Errorf("%w (--dry-run shows what would run without it)", err)
 		}
 		fmt.Fprintf(stderr, "Making %s, %d at a time\n", count(missing, "plugin run"), opts.jobs)
@@ -280,8 +295,12 @@ func printPlan(w io.Writer, r runner, judgments []judgment, missing int) {
 			j.pr.Head[:min(len(j.pr.Head), 8)], j.pr.Files, j.pr.Additions, -j.pr.Deletions, len(j.pr.Diff)/1000, j.pr.Title)
 		bytes += len(j.pr.Diff)
 	}
-	fmt.Fprintf(w, "\n%s to make with %s, %d kept from before, and a verdict for each pull request.\n",
-		count(missing, "plugin run"), r.backend, len(judgments)*len(r.plugins)-missing)
+	verdicts := "a verdict for each pull request"
+	if r.decision.String() != r.backend.String() {
+		verdicts += " with " + r.decision.String()
+	}
+	fmt.Fprintf(w, "\n%s to make with %s, %d kept from before, and %s.\n",
+		count(missing, "plugin run"), r.backend, len(judgments)*len(r.plugins)-missing, verdicts)
 	fmt.Fprintf(w, "The diffs come to %d KB. A review is a conversation of several dozen turns and each sends its diff again, "+
 		"so expect to send many times that.\n", bytes/1000)
 }

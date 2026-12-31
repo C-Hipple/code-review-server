@@ -334,14 +334,11 @@ func (r plantedReport) summary() string {
 // full is the whole report. dir is where it goes: it links the plugins' own
 // reports from there.
 func (r plantedReport) full(dir string) string {
-	var names []string
-	for _, p := range r.runner.plugins {
-		names = append(names, p.name)
-	}
+	names := r.runner.names()
 	var b strings.Builder
 	b.WriteString("# How the reviewers do on planted problems\n\n")
-	fmt.Fprintf(&b, "%s, each put into %s at `%s` in a pull request of its own, rated by %s and the auto-approve verdict with %s on %s.\n\n",
-		count(len(r.judgments), "problem"), r.runner.repo, r.set.Base[:min(len(r.set.Base), 8)], strings.Join(names, ", "), r.runner.backend, r.made.UTC().Format(time.DateOnly))
+	fmt.Fprintf(&b, "%s, each put into %s at `%s` in a pull request of its own, rated by %s on %s.\n\n",
+		count(len(r.judgments), "problem"), r.runner.repo, r.set.Base[:min(len(r.set.Base), 8)], r.runner.raters(), r.made.UTC().Format(time.DateOnly))
 	if r.set.About != "" {
 		b.WriteString(r.set.About + "\n\n")
 	}

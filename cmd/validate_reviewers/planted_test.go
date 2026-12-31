@@ -95,7 +95,7 @@ func TestValidatePlantsProblems(t *testing.T) {
 		t.Errorf("summary:\n%s\nwant\n%s", stdout, summary)
 	}
 	for _, want := range []string{
-		"3 problems, each put into acme/widgets at `" + f.git(f.origin, "rev-parse", "--short=8", "main") + "` in a pull request of its own, rated by security_check, architecture_review and the auto-approve verdict with gemini on ",
+		"3 problems, each put into acme/widgets at `" + f.git(f.origin, "rev-parse", "--short=8", "main") + "` in a pull request of its own, rated by security_check, architecture_review with gemini and the auto-approve verdict with gemini, gemini-decision-1 on ",
 		"\n\nMade up for this test.\n\nOf 3 planted problems,",
 		"## Read these first\n\n- `slow` has no finding where the problem is: What is wrong with slow.\n- `typo` got a yes: What is wrong with typo.\n\n",
 		"| `leak` Log \\| sign-ins | security_check | security_check | no | block | pass |\n",

@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -54,7 +55,7 @@ func preparePlugins(ctx context.Context, names []string, bin string) ([]plugin, 
 	return plugins, nil
 }
 
-// backend is what answers the plugins and the auto-approve decision.
+// backend is what answers the plugins, or the auto-approve decision.
 type backend struct {
 	provider, model string
 	// decider and generator reach it; tests put their own in.
@@ -92,11 +93,30 @@ type pluginRun struct {
 // second run only asks for what it doesn't have.
 type runner struct {
 	repo      repository
-	backend   backend
+	backend   backend // the plugins'
+	decision  backend // the verdict's
 	plugins   []plugin
 	prompts   []string // the reviewer's guidance for the decision
 	results   string   // directory of the answers
 	checkouts string   // directory the pull requests are checked out in
+}
+
+// names are the plugins', for a report's heading or its columns.
+func (r runner) names() []string {
+	var names []string
+	for _, p := range r.plugins {
+		names = append(names, p.name)
+	}
+	return names
+}
+
+// raters says what the ratings and the verdict are from.
+func (r runner) raters() string {
+	plugins := strings.Join(r.names(), ", ")
+	if r.decision.String() != r.backend.String() {
+		plugins += " with " + r.backend.String()
+	}
+	return plugins + " and the auto-approve verdict with " + r.decision.String()
 }
 
 // input is what every plugin is run with on a pull request.
@@ -173,7 +193,7 @@ const decisionTimeout = 3 * time.Minute
 func (r runner) decide(ctx context.Context, pr pullRequest, checks []ai.PluginCheck) (ai.AutoApproveReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, decisionTimeout)
 	defer cancel()
-	memory := remembered{backend: r.backend, dir: filepath.Join(r.results, pr.id())}
+	memory := remembered{backend: r.decision, dir: filepath.Join(r.results, pr.id())}
 	result, err := ai.AutoApprove{}.Run(ctx, ai.Request{
 		Owner: r.repo.owner, Repo: r.repo.name, Number: pr.Number, HeadSHA: pr.Head,
 		Diff:        server.RenderDiff(pr.Diff),

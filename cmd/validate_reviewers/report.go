@@ -218,14 +218,11 @@ func isMissing(n int) string {
 // full is the whole report. dir is where it goes: it links the plugins' own
 // reports from there.
 func (r report) full(dir string) string {
-	var names []string
-	for _, p := range r.runner.plugins {
-		names = append(names, p.name)
-	}
+	names := r.runner.names()
 	var b strings.Builder
 	b.WriteString("# How the reviewers rate past pull requests\n\n")
-	fmt.Fprintf(&b, "%s of %s, rated by %s and the auto-approve verdict with %s on %s. Each was judged at the commit its first review looked at.\n\n",
-		count(len(r.judgments), "pull request"), r.runner.repo, strings.Join(names, ", "), r.runner.backend, r.made.UTC().Format(time.DateOnly))
+	fmt.Fprintf(&b, "%s of %s, rated by %s on %s. Each was judged at the commit its first review looked at.\n\n",
+		count(len(r.judgments), "pull request"), r.runner.repo, r.runner.raters(), r.made.UTC().Format(time.DateOnly))
 	if r.labels.About != "" {
 		b.WriteString(r.labels.About + "\n\n")
 	}

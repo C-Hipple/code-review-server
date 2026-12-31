@@ -224,7 +224,7 @@ func (w *Workspace) gitShowTool() Tool {
 			if isBinary([]byte(content)) {
 				return fmt.Sprintf("%s at %s is a binary file.", rel, rev), nil
 			}
-			out, err := numberLines(rel+" at "+rev, content, in.Start, in.End)
+			out, err := numberLines(rel+" at "+rev, content, in.Start, in.End, nil)
 			if err == nil && truncated {
 				out += fmt.Sprintf("... (only the first %s of the file were read)\n", byteSize(maxGitOutput))
 			}

@@ -2,6 +2,8 @@ package pluginkit
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -20,7 +22,7 @@ func newFileDiff(name string, n int, line string) string {
 func TestReadDiffStopsWhereItSaysTo(t *testing.T) {
 	view := NewDiffView(newFileDiff("long.go", 1500, strings.Repeat("x", 90)))
 	tools := view.Tools()
-	if got := view.Unread(); !reflect.DeepEqual(got, []UnreadFile{{Name: "long.go", Unread: 1502, Lines: 1502}}) {
+	if got := view.Unread(); !reflect.DeepEqual(got, []UnreadFile{{Name: "long.go", Unread: 1500, Lines: 1500}}) {
 		t.Errorf("unread at first = %+v", got)
 	}
 
@@ -73,7 +75,7 @@ func TestInlineTakesWholeFiles(t *testing.T) {
 	// Reading the whole diff reads each file's part of it.
 	view = NewDiffView(newFileDiff("a.go", 10, "a") + newFileDiff("b.go", 10, "b"))
 	mustRun(t, view.Tools(), "read_pr_diff", `{"start_line": 14}`)
-	if got := view.Unread(); !reflect.DeepEqual(got, []UnreadFile{{Name: "a.go", Unread: 12, Lines: 12}}) {
+	if got := view.Unread(); !reflect.DeepEqual(got, []UnreadFile{{Name: "a.go", Unread: 10, Lines: 10}}) {
 		t.Errorf("unread after reading from the second file on = %+v", got)
 	}
 }
@@ -93,6 +95,46 @@ func TestALineCutShortIsNotRead(t *testing.T) {
 	// In a prompt it is given whole.
 	if text, _ := view.Inline(10000); !strings.Contains(text, "evil()") || view.Unread() != nil {
 		t.Errorf("inline gave %d bytes, unread = %+v", len(text), view.Unread())
+	}
+}
+
+// TestReadingTheFileCounts: a line the model read in the checkout, it has read,
+// if it is the line the diff has there. What the PR removes isn't in the
+// checkout, and neither is a change that came after it was made.
+func TestReadingTheFileCounts(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("new.go", strings.Repeat("a\n", 10))
+	write("changed.go", "one\ntwo!\nthree\n")
+	write("behind.go", "one\nold\nthree\n")
+	write("long.js", strings.Repeat("x", maxReadLineBytes+1)+"\n")
+	changed := func(name string) string {
+		return "diff --git a/" + name + " b/" + name + "\n--- a/" + name + "\n+++ b/" + name + "\n@@ -1,3 +1,3 @@\n one\n-two\n+two!\n three\n"
+	}
+	view := NewDiffView(newFileDiff("new.go", 10, "a") + changed("changed.go") + changed("behind.go") +
+		newFileDiff("long.js", 1, strings.Repeat("x", maxReadLineBytes+1)) + newFileDiff("untouched.go", 3, "a"))
+	ws, err := NewWorkspace(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.OnRead = view.Saw
+	tools := ws.FileTools()
+
+	mustRun(t, tools, "read_file", `{"path": "new.go", "end_line": 4}`)
+	if got := view.Unread()[0]; got != (UnreadFile{Name: "new.go", Unread: 6, Lines: 10}) {
+		t.Errorf("after four lines of it: %+v", got)
+	}
+	for _, name := range []string{"new.go", "changed.go", "behind.go", "long.js"} {
+		mustRun(t, tools, "read_file", `{"path": "./`+name+`"}`)
+	}
+	want := []UnreadFile{{"changed.go", 1, 4}, {"behind.go", 2, 4}, {"long.js", 1, 1}, {"untouched.go", 3, 3}}
+	if got := view.Unread(); !reflect.DeepEqual(got, want) {
+		t.Errorf("unread = %+v, want %+v", got, want)
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"crs/utils"
 )
 
 // What read_pr_diff returns a call. The bytes stay under DefaultMaxToolOutput,
@@ -86,11 +88,31 @@ func (v *DiffView) show(s span) {
 	}
 }
 
+// Saw takes note that the model was shown a line of one of the PR's files
+// without the diff, reading the file in the checkout (Workspace.OnRead): a file
+// the PR adds is read there as well as in the diff. The text has to be what the
+// diff has at that line, which it isn't in a checkout at another commit. What
+// the PR removes is only in the diff.
+func (v *DiffView) Saw(path string, line int, text string) {
+	name := utils.QuoteGitPath(path)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for i, f := range v.Files {
+		if f.Name != name {
+			continue
+		}
+		if at, ok := f.at[line]; ok && f.Lines[line].Content == text {
+			v.shown[v.parts[i].start+at] = true
+		}
+	}
+}
+
 // UnreadFile is a file whose part of the diff the model wasn't shown whole.
 type UnreadFile struct {
 	Name string
 	// Unread of the Lines the file's part has were never shown, or were cut
-	// short for being very long.
+	// short for being very long. The lines that only say where the others are,
+	// the file's name and the hunks' headers, aren't counted.
 	Unread, Lines int
 }
 
@@ -101,14 +123,18 @@ func (v *DiffView) Unread() []UnreadFile {
 	defer v.mu.Unlock()
 	var unread []UnreadFile
 	for i, f := range v.Files {
-		n := 0
-		for _, shown := range v.shown[v.parts[i].start:v.parts[i].end] {
-			if !shown {
-				n++
+		file := UnreadFile{Name: f.Name}
+		for n := v.parts[i].start + 1; n < v.parts[i].end; n++ { // after its name
+			if _, _, _, header := hunkRanges(v.lines[n]); header {
+				continue
+			}
+			file.Lines++
+			if !v.shown[n] {
+				file.Unread++
 			}
 		}
-		if n > 0 {
-			unread = append(unread, UnreadFile{Name: f.Name, Unread: n, Lines: v.parts[i].end - v.parts[i].start})
+		if file.Unread > 0 {
+			unread = append(unread, file)
 		}
 	}
 	return unread

@@ -62,7 +62,7 @@ func main() {
 	flag.StringVar(&opts.prs, "prs", "", "the pull requests: numbers separated by commas, \"labeled\" or \"recent\" (default: the labeled ones, if there are labels)")
 	flag.IntVar(&opts.count, "count", 12, "how many labeled or recent pull requests; 0 for every labeled one")
 	flag.StringVar(&opts.labels, "labels", "", "a JSON file saying what the reviews found (default: the built-in one, for this repository)")
-	flag.StringVar(&opts.plugins, "plugins", "security_check,architecture_review", "the plugins: names under cmd/, or paths of programs")
+	flag.StringVar(&opts.plugins, "plugins", "security_check,correctness_review,architecture_review", "the plugins: names under cmd/, or paths of programs")
 	flag.StringVar(&opts.prompt, "prompt", "", "guidance for the verdict, as a workflow's AutoApprovePrompt gives it")
 	flag.StringVar(&answers.provider, "provider", cmp.Or(os.Getenv(pluginkit.ProviderEnv), pluginkit.ProviderGemini), "gemini or openrouter")
 	flag.StringVar(&answers.model, "model", os.Getenv(pluginkit.ModelEnv), "the model that writes the reviews, as the provider names it (default: gemini-flash-latest; openrouter has none)")

@@ -34,6 +34,9 @@ type Workspace struct {
 	// false it is a clone at whatever commit it was left on, and the PR's
 	// own changes are only in its diff.
 	AtHead bool
+	// OnRead, when set, is told each line of a file that read_file gives a
+	// model, but for those it cuts short. It can be called concurrently.
+	OnRead func(path string, line int, text string)
 
 	git       bool // Root is in a git work tree
 	filesOnce sync.Once
@@ -366,8 +369,9 @@ func clipMatch(line string, re *regexp.Regexp) string {
 }
 
 // numberLines renders lines start..end (1-based, inclusive) of text the way
-// read_file shows them, saying where to read on when it stops early.
-func numberLines(name, text string, start, end int) (string, error) {
+// read_file shows them, saying where to read on when it stops early. given, when
+// set, is told each line that is there whole.
+func numberLines(name, text string, start, end int, given func(line int, text string)) (string, error) {
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	if text == "" {
 		return fmt.Sprintf("(%s is empty)", name), nil
@@ -393,6 +397,9 @@ func numberLines(name, text string, start, end int) (string, error) {
 			break
 		}
 		fmt.Fprintf(&b, "%6d| %s\n", i, line)
+		if given != nil && line == lines[i-1] {
+			given(i, line)
+		}
 	}
 	out := fmt.Sprintf("%s, lines %d-%d of %d:\n%s", name, start, end, len(lines), b.String())
 	if stopped {
@@ -469,7 +476,11 @@ func (w *Workspace) readFileTool() Tool {
 			if isBinary(content) {
 				return fmt.Sprintf("%s is a binary file (%d bytes).", rel, len(content)), nil
 			}
-			return numberLines(rel, string(content), in.Start, in.End)
+			var given func(int, string)
+			if w.OnRead != nil {
+				given = func(line int, text string) { w.OnRead(rel, line, text) }
+			}
+			return numberLines(rel, string(content), in.Start, in.End, given)
 		},
 	}
 }

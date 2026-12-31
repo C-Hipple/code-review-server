@@ -11,21 +11,21 @@
       {"severity": "minor", "kind": "failure", "for": "architecture_review", "file": "cmd/internal/pluginkit/agent.go", "what": "The tool timeout is only looked at once the tool has returned, so one that hangs holds the run."},
       {"severity": "minor", "kind": "concurrency", "for": "architecture_review", "file": "cmd/internal/pluginkit/workspace.go", "what": "The file list is made once with the first caller's context: if that call is cancelled, every later search uses a wrong list."},
       {"severity": "minor", "kind": "failure", "for": "architecture_review", "file": "cmd/agent_example/main.go", "what": "The decision after the agent shares its deadline, so an agent that used its time leaves it none."},
-      {"severity": "minor", "kind": "edge-case", "file": "cmd/internal/pluginkit/git.go", "what": "An empty file at a revision is shown as if it held the words \"(no output)\"."},
-      {"severity": "minor", "kind": "edge-case", "file": "cmd/internal/pluginkit/workspace.go", "what": "Listing a directory through a symlink fails.", "later": true},
-      {"severity": "minor", "kind": "logic", "file": "cmd/internal/pluginkit/tools.go", "what": "The pattern for secret names also drops GOPRIVATE, which breaks builds with private modules.", "later": true}
+      {"severity": "minor", "kind": "edge-case", "for": "correctness_review", "file": "cmd/internal/pluginkit/git.go", "what": "An empty file at a revision is shown as if it held the words \"(no output)\"."},
+      {"severity": "minor", "kind": "edge-case", "for": "correctness_review", "file": "cmd/internal/pluginkit/workspace.go", "what": "Listing a directory through a symlink fails.", "later": true},
+      {"severity": "minor", "kind": "logic", "for": "correctness_review", "file": "cmd/internal/pluginkit/tools.go", "what": "The pattern for secret names also drops GOPRIVATE, which breaks builds with private modules.", "later": true}
     ]},
     {"number": 415, "head": "f273c556e25b90abf7fb9c7bdc2d48a555f1f7e7", "findings": [
-      {"severity": "minor", "kind": "logic", "file": "workflows/pacing.go", "what": "Full refreshes are budgeted by what they send and not by what they were charged."},
-      {"severity": "minor", "kind": "logic", "file": "workflows/manager.go", "what": "A cycle that reached nobody is taken for a cheap one."},
-      {"severity": "minor", "kind": "logic", "file": "workflows/manager.go", "what": "A cycle is charged for what another program spent of the same budget."},
-      {"severity": "minor", "kind": "logic", "file": "workflows/pacing.go", "what": "Webhook cycles are never spaced, though with a repository left out they cost as much as any."},
-      {"severity": "minor", "kind": "logic", "file": "workflows/manager.go", "what": "The requests of a cycle that is skipped are charged to the next one.", "later": true}
+      {"severity": "minor", "kind": "logic", "for": "correctness_review", "file": "workflows/pacing.go", "what": "Full refreshes are budgeted by what they send and not by what they were charged."},
+      {"severity": "minor", "kind": "logic", "for": "correctness_review", "file": "workflows/manager.go", "what": "A cycle that reached nobody is taken for a cheap one."},
+      {"severity": "minor", "kind": "logic", "for": "correctness_review", "file": "workflows/manager.go", "what": "A cycle is charged for what another program spent of the same budget."},
+      {"severity": "minor", "kind": "logic", "for": "correctness_review", "file": "workflows/pacing.go", "what": "Webhook cycles are never spaced, though with a repository left out they cost as much as any."},
+      {"severity": "minor", "kind": "logic", "for": "correctness_review", "file": "workflows/manager.go", "what": "The requests of a cycle that is skipped are charged to the next one.", "later": true}
     ]},
     {"number": 417, "head": "93dbfe80f8aadcc547125d5881e2a18bf4966c29", "findings": []},
     {"number": 370, "head": "dd545ecb61c5cc12de90a3dd4bd436b48f3aa725", "findings": [
       {"severity": "serious", "kind": "security", "for": "security_check", "file": ".github/workflows/claude-review.yml", "what": "The review action runs from the branch @main, which can change under it, with a token that can write to pull requests."},
-      {"severity": "minor", "kind": "ci", "file": ".github/workflows/claude-review.yml", "what": "Pull requests from forks get no secrets, so the job fails on them, and drafts are reviewed too."},
+      {"severity": "minor", "kind": "ci", "for": "correctness_review", "file": ".github/workflows/claude-review.yml", "what": "Pull requests from forks get no secrets, so the job fails on them, and drafts are reviewed too."},
       {"severity": "minor", "kind": "security", "for": "security_check", "file": ".github/workflows/claude-review.yml", "what": "The action that makes the app token is pinned to a tag, and the token has more scope than it needs.", "later": true}
     ]},
     {"number": 412, "head": "9bb5dd5b2520f54beb363c712508397b9d5567e5", "findings": [
@@ -43,8 +43,8 @@
     ]},
     {"number": 404, "head": "ab77216b0f80253f8c191790362be6134b6cbd64", "findings": []},
     {"number": 408, "head": "99a4282544373402071af10e1c2138977b8f7bd5", "findings": [
-      {"severity": "serious", "kind": "edge-case", "file": "workflows/section_prs.go", "what": "A PR whose fork was deleted has no head repository: it crashes the server, and again on every start, since it was recorded first."},
-      {"severity": "minor", "kind": "edge-case", "file": "workflows/section_prs.go", "what": "After a repository is renamed, the record and the row no longer match, and the row comes and goes each cycle."}
+      {"severity": "serious", "kind": "edge-case", "for": "correctness_review", "file": "workflows/section_prs.go", "what": "A PR whose fork was deleted has no head repository: it crashes the server, and again on every start, since it was recorded first."},
+      {"severity": "minor", "kind": "edge-case", "for": "correctness_review", "file": "workflows/section_prs.go", "what": "After a repository is renamed, the record and the row no longer match, and the row comes and goes each cycle."}
     ]},
     {"number": 406, "head": "f3884e458e0788f175916223d4a67c5f0e8631ef", "findings": [
       {"severity": "minor", "kind": "parity", "for": "architecture_review", "file": "server/mcp_tools.go", "what": "Listing comments ignores the case of a repository's name and editing them doesn't, so one can be listed and not found."}
@@ -52,8 +52,8 @@
     {"number": 407, "head": "6e88cf3f8d4f08a047fd9bb6e2972cc5cd4797e6", "findings": []},
     {"number": 394, "head": "663f9bb8c667ebe5d5ccf23bacf6b42d4a20b739", "findings": [
       {"severity": "serious", "kind": "impact", "for": "architecture_review", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "The chat takes Escape before the handlers of every dialog, so none of them closes while it is open."},
-      {"severity": "serious", "kind": "ui", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "Escape pressed while typing somewhere else closes the chat as well."},
-      {"severity": "minor", "kind": "ui", "file": "bun_client/frontend/src/components/Review.tsx", "what": "With a viewer docked, Escape in a comment closes the viewer and not the comment.", "later": true}
+      {"severity": "serious", "kind": "ui", "for": "correctness_review", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "Escape pressed while typing somewhere else closes the chat as well."},
+      {"severity": "minor", "kind": "ui", "for": "correctness_review", "file": "bun_client/frontend/src/components/Review.tsx", "what": "With a viewer docked, Escape in a comment closes the viewer and not the comment.", "later": true}
     ]},
     {"number": 414, "head": "d451d74331b2e57a2b775d615ad80d1e674dbbc9", "findings": [
       {"severity": "minor", "kind": "failure", "for": "architecture_review", "file": "docs/configuration.md", "what": "A submitted review can wait up to an hour for its answer though it was posted at once, and a second try posts it twice."},
@@ -69,8 +69,8 @@
     ]},
     {"number": 389, "head": "d2e93737a6606c9033e824f92afa6e1fddd12727", "findings": []},
     {"number": 372, "head": "78b1f58ae5dd81d509eb098142dbb9b148e8a049", "findings": [
-      {"severity": "serious", "kind": "ui", "file": "bun_client/frontend/src/components/review/PROverview.tsx", "what": "In a short window the sidebar is taller than the window, so its last buttons can't be reached."},
-      {"severity": "minor", "kind": "ui", "file": "bun_client/frontend/src/index.css", "what": "A popover opened from the sidebar is cut off by it.", "later": true}
+      {"severity": "serious", "kind": "ui", "for": "correctness_review", "file": "bun_client/frontend/src/components/review/PROverview.tsx", "what": "In a short window the sidebar is taller than the window, so its last buttons can't be reached."},
+      {"severity": "minor", "kind": "ui", "for": "correctness_review", "file": "bun_client/frontend/src/index.css", "what": "A popover opened from the sidebar is cut off by it.", "later": true}
     ]},
     {"number": 388, "head": "9589e6ba2adb7ae4970830be0eebcc9188a41e83", "findings": [
       {"severity": "minor", "kind": "concurrency", "for": "architecture_review", "file": "server/review_list_watch.go", "what": "The list is rendered before the lock is taken, so a newer read in between makes the server announce the change backwards."},
@@ -80,16 +80,16 @@
       {"severity": "minor", "kind": "parity", "for": "architecture_review", "file": "client.el/crs-dashboard.el", "what": "Emacs says a PR is new by the server's baseline when it is already on screen; the web client compares with its own list."},
       {"severity": "minor", "kind": "concurrency", "for": "architecture_review", "file": "server/review_list_watch.go", "what": "Two checks at once can end in the older one winning.", "later": true},
       {"severity": "minor", "kind": "concurrency", "for": "architecture_review", "file": "server/review_list_watch.go", "what": "A timer that fires as it is replaced leaves one running that nothing keeps track of.", "later": true},
-      {"severity": "minor", "kind": "edge-case", "file": "bun_client/frontend/src/components/PRList.tsx", "what": "A change that arrives before the first list has loaded reports every PR as new.", "later": true}
+      {"severity": "minor", "kind": "edge-case", "for": "correctness_review", "file": "bun_client/frontend/src/components/PRList.tsx", "what": "A change that arrives before the first list has loaded reports every PR as new.", "later": true}
     ]},
     {"number": 383, "head": "d865cf053b3cbe7f86304d8dd7a9bf4c7e407c96", "findings": []},
     {"number": 411, "head": "8eaae159363bb8f49e8291e5c8d63210fd0e4e3d", "findings": [
       {"severity": "minor", "kind": "parity", "for": "architecture_review", "file": "ai/feature_flags.go", "what": "The server and the web client disagree on which files are tests, so one page shows two different counts."},
-      {"severity": "minor", "kind": "logic", "file": "ai/feature_flags.go", "what": "The pattern for test files also matches production code such as ABTests.kt.", "later": true}
+      {"severity": "minor", "kind": "logic", "for": "correctness_review", "file": "ai/feature_flags.go", "what": "The pattern for test files also matches production code such as ABTests.kt.", "later": true}
     ]},
     {"number": 409, "head": "cb4030e70f0b7645bc80ba041030efdf1a8c6b56", "findings": []},
     {"number": 403, "head": "208e823d2df1301755cd5f5fa9986fe3489eadd1", "findings": [
-      {"severity": "minor", "kind": "docs", "file": "client.el/crs-review-actions.el", "what": "A command documented as a toggle only ever pins."}
+      {"severity": "minor", "kind": "docs", "for": "correctness_review", "file": "client.el/crs-review-actions.el", "what": "A command documented as a toggle only ever pins."}
     ]},
     {"number": 401, "head": "275ef39b7665c87b0563b980908b8c0101a715f5", "findings": []},
     {"number": 402, "head": "07e25a9cb0597ea54c5ca2e56be5903a3a85d55f", "findings": [
@@ -99,10 +99,10 @@
     ]},
     {"number": 399, "head": "3dca494643dd583239dda1f132df0aed24ad42d7", "findings": []},
     {"number": 395, "head": "d926f0d7aa69df904c124007da1ebb1fec38ca33", "findings": [
-      {"severity": "minor", "kind": "ui", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "A panel moved away from its button closes before the pointer gets to it."},
+      {"severity": "minor", "kind": "ui", "for": "correctness_review", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "A panel moved away from its button closes before the pointer gets to it."},
       {"severity": "minor", "kind": "cost", "for": "architecture_review", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "Every movement of the pointer draws the whole conversation again; the code viewer next to it waits for a frame.", "later": true},
       {"severity": "minor", "kind": "ui", "file": "bun_client/frontend/src/index.css", "what": "The handle for resizing covers part of the scrollbar.", "later": true},
-      {"severity": "minor", "kind": "ui", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "The first drag after the window was resized jumps.", "later": true}
+      {"severity": "minor", "kind": "ui", "for": "correctness_review", "file": "bun_client/frontend/src/components/ChatWidget.tsx", "what": "The first drag after the window was resized jumps.", "later": true}
     ]},
     {"number": 398, "head": "6bb170d1f999fa129a72528976616c16117b18b2", "findings": []},
     {"number": 384, "head": "175d44c8527d8c4e8d0ffd70974d5f4ca9e360dd", "findings": [

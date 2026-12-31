@@ -669,7 +669,7 @@ func TestBuiltinLabels(t *testing.T) {
 	if levels[levelSerious] != 4 || levels[levelMinor] != 4 || levels[levelNone] != 4 {
 		t.Errorf("the first 12 pull requests are labeled %v, want 4 of each", levels)
 	}
-	for _, plugin := range []string{"security_check", "architecture_review"} {
+	for _, plugin := range []string{"security_check", "correctness_review", "architecture_review"} {
 		if !labels.covers(plugin) {
 			t.Errorf("nothing to score %s on", plugin)
 		}

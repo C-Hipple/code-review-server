@@ -84,9 +84,10 @@ type Task struct {
 	// its diff or a part of it), and what the answer should look like.
 	Prompt string
 	// Submit, when set, is how the model answers: only an accepted call to it
-	// ends the run, and on the last turn the model is made to call it. Nil
-	// takes the model's first turn that calls no tool as the answer, its text
-	// in Result.Answer; on the last turn the model is made to answer in text.
+	// ends the run, and on the last turn the model is made to call it. It is
+	// told when few turns are left, and which is the last. Nil takes the
+	// model's first turn that calls no tool as the answer, its text in
+	// Result.Answer; on the last turn the model is made to answer in text.
 	Submit *Submit
 	// Images are shown to the model with the Prompt (a screenshot, say). The
 	// conversation has to take them (ImageConversation, as a *Chat does).
@@ -290,14 +291,22 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 
 	var res Result
 	var rejected error
-	for turn := 1; turn <= maxTurns; turn++ {
+	started, warned := time.Now(), false
+	// extra is a turn past the last one, for a Submit whose answer was no good:
+	// that is once more, rather than have the whole run be for nothing.
+	extra := false
+	for turn := 1; turn <= maxTurns || extra; turn++ {
 		res.Turns = turn
-		last := turn == maxTurns
+		last := turn >= maxTurns
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < reserve {
 			last = true
 		}
 
-		reply, last, err := a.next(ctx, conv, task, last, reserve)
+		reply, last, err := a.next(ctx, conv, task, last || extra, reserve)
+		if err != nil && extra {
+			a.logf("turn %d: %v", turn, err)
+			break // what was wrong with the answer there was says more
+		}
 		if err != nil {
 			return res, fmt.Errorf("turn %d: %w", turn, err)
 		}
@@ -313,11 +322,13 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 			if task.Submit == nil {
 				return res, nil
 			}
-			if last {
+			if extra {
 				break
 			}
-			conv.AddUser(fmt.Sprintf("Only a call to %s is read as your answer. Keep working with the tools, or call %s now.",
-				task.Submit.Name, task.Submit.Name))
+			if extra = last; !extra {
+				conv.AddUser(fmt.Sprintf("Only a call to %s is read as your answer. Keep working with the tools, or call %s now.",
+					task.Submit.Name, task.Submit.Name))
+			}
 			continue
 		}
 
@@ -350,10 +361,18 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 			a.step(Step{Kind: StepToolResult, Turn: turn, CallID: callID, Call: call, Result: content, Err: record.Err})
 			results = append(results, ToolResult{Call: call, Content: content})
 		}
-		if last {
+		if last && (extra || task.Submit == nil) {
 			break
 		}
 		conv.AddToolResults(results)
+		if extra = last; extra {
+			continue
+		}
+		if left := turnsLeft(ctx, started, turn, maxTurns, reserve); task.Submit != nil && !warned && left > 1 && left <= fewTurns {
+			warned = true
+			conv.AddUser(fmt.Sprintf("You have about %d turns left, and the last is for your answer. "+
+				"Use them for what matters most, and call %s before they run out.", left, task.Submit.Name))
+		}
 	}
 
 	switch {
@@ -364,6 +383,23 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 	default:
 		return res, fmt.Errorf("%w: it did not call %s within %s", ErrNoAnswer, task.Submit.Name, plural(res.Turns, "turn"))
 	}
+}
+
+// fewTurns is how many turns before the end of a run with a Submit the model is
+// told that it is near. One that isn't told goes on reading until it is cut off,
+// and then has nothing ready to submit.
+const fewTurns = 4
+
+// turnsLeft is about how many turns the run has after this one: as many as
+// maxTurns leaves or, when that is fewer, as there is time for if they take as
+// long as the ones so far did.
+func turnsLeft(ctx context.Context, started time.Time, turn, maxTurns int, reserve time.Duration) int {
+	left := maxTurns - turn
+	if deadline, ok := ctx.Deadline(); ok {
+		pace := max(time.Since(started)/time.Duration(turn), time.Millisecond)
+		left = min(left, int((time.Until(deadline)-reserve)/pace)+1) // the last is on the reserve
+	}
+	return max(left, 1)
 }
 
 // next asks the model for a turn, the last one when last is set: one that
@@ -387,6 +423,7 @@ func (a Agent) next(ctx context.Context, conv Conversation, task Task, last bool
 	require := NoTool
 	if task.Submit != nil {
 		require = task.Submit.Name
+		conv.AddUser(fmt.Sprintf("This is your last turn: call %s now, with everything you have so far.", require))
 	}
 	reply, err := a.ask(ctx, conv, require)
 	return reply, true, err

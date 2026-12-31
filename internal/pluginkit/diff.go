@@ -27,6 +27,8 @@ type DiffFile struct {
 	Rendered string
 	// Lines are the head-side lines an annotation can anchor to, by number.
 	Lines map[int]HeadLine
+	// at is which line of Rendered each of Lines is, the first being 0.
+	at map[int]int
 }
 
 // HasText reports whether the diff shows the file's change, or any of it, as
@@ -82,6 +84,7 @@ type diffParser struct {
 	files []DiffFile
 	cur   *DiffFile
 	out   strings.Builder
+	lines int // in out
 
 	// What the current file's header says about it.
 	baseName               string
@@ -99,7 +102,7 @@ type diffParser struct {
 
 func (p *diffParser) start(name string) {
 	p.flush()
-	p.cur = &DiffFile{Name: name, Lines: map[int]HeadLine{}}
+	p.cur = &DiffFile{Name: name, Lines: map[int]HeadLine{}, at: map[int]int{}}
 }
 
 func (p *diffParser) flush() {
@@ -121,8 +124,10 @@ func (p *diffParser) text(line string) {
 			p.cur.Name = unnamedFile
 		}
 		p.out.WriteString("=== FILE: " + p.cur.Name + " ===\n")
+		p.lines++
 	}
 	p.out.WriteString(line + "\n")
+	p.lines++
 }
 
 // notes say what the current file's header says about it, beyond its path.
@@ -289,6 +294,7 @@ func (p *diffParser) hunkLine(line string) bool {
 	}
 	p.text(fmt.Sprintf("%c %5d | %s", mark, p.newLine, ShowHidden(content)))
 	p.cur.Lines[p.newLine] = HeadLine{Added: mark == '+', Content: content}
+	p.cur.at[p.newLine] = p.lines - 1
 	p.newLeft--
 	p.newLine++
 	return true

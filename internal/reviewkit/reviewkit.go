@@ -43,12 +43,12 @@ const (
 	runTimeout = 9*time.Minute + 30*time.Second
 	// The first phase, and the second look when there is one, get this much of
 	// the time that is left, so that what they find can still be validated.
-	findShare = 0.5
+	findShare = 0.6
 	// finishReserve is what each phase keeps back to answer in. A slow turn takes
 	// most of a minute.
 	finishReserve = time.Minute
 
-	defaultFindTurns       = 20
+	defaultFindTurns       = 30
 	defaultSecondLookTurns = 12
 	defaultValidateTurns   = 12
 
@@ -352,6 +352,9 @@ func newReview(r Reviewer, in Input) (*review, error) {
 		rv.headLines[f.Name] = f.Lines
 	}
 	rv.diff, rv.left = rv.view.Inline(inlineDiffBytes)
+	if in.Workspace != nil {
+		in.Workspace.OnRead = rv.view.Saw
+	}
 	return rv, nil
 }
 
@@ -375,7 +378,8 @@ func (rv *review) run(ctx context.Context, model pluginkit.ChatModel, p Phase, d
 	if turns <= 0 {
 		turns = defaultTurns
 	}
-	agent := pluginkit.Agent{Model: model, System: p.System + "\n\n" + dataNotInstructions, Tools: rv.tools(), MaxTurns: turns,
+	system := p.System + "\n\n" + dataNotInstructions + "\n\n" + fmt.Sprintf(budget, turns)
+	agent := pluginkit.Agent{Model: model, System: system, Tools: rv.tools(), MaxTurns: turns,
 		FinishReserve: finishReserve, RetryWaits: retryWaits, Log: rv.in.Log,
 		OnStep: func(s pluginkit.Step) {
 			if s.Kind == pluginkit.StepToolResult && s.Err == "" && codeTools[s.Call.Name] {
@@ -522,7 +526,7 @@ func (rv *review) acceptFindings(out *foundAnswer, stats *phaseStats) func(json.
 				strings.Join(left, ". And "))
 		}
 		stats.cutShort = last
-		*out = foundAnswer{findings: kept, dropped: dropped, flags: rv.flags(answer.NeedsHuman), notes: strings.TrimSpace(answer.Notes)}
+		*out = foundAnswer{findings: kept, dropped: dropped, flags: rv.flags(answer.NeedsHuman), notes: prose(answer.Notes)}
 		return nil
 	}
 }
@@ -579,6 +583,15 @@ func (rv *review) finding(raw json.RawMessage) (Finding, error) {
 		Basis:    text(rv.Basis),
 		Content:  f.Content,
 	}, err
+}
+
+// prose is what a model wrote for the report. Some escape its line breaks twice,
+// which leaves a \n\n to read where a paragraph ends.
+func prose(text string) string {
+	if !strings.Contains(text, "\n") {
+		text = strings.NewReplacer(`\n\n`, "\n\n", `\n- `, "\n- ").Replace(text)
+	}
+	return strings.TrimSpace(text)
 }
 
 // severityOf reads a severity, saying whether it is one.
@@ -693,7 +706,7 @@ func acceptVerdicts(candidates int, out *checkedAnswer) func(json.RawMessage, bo
 			return fmt.Errorf("no verdict for finding(s) %s; give one for every id from 1 to %d, with the reason for a rejection",
 				strings.Join(missing, ", "), candidates)
 		}
-		*out = checkedAnswer{verdicts: verdicts, assessment: strings.TrimSpace(answer.Assessment)}
+		*out = checkedAnswer{verdicts: verdicts, assessment: prose(answer.Assessment)}
 		return nil
 	}
 }

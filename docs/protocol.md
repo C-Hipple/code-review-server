@@ -282,7 +282,8 @@ ever starts a decision. The full report is the feature's `GetAIOutput` result.
 | `label`       | string | The verdict in words: `Yes — direct approve`, `Maybe — give it a once-over`, `No — don't approve`; empty with `verdict` |
 | `status`      | string | The stored result's status — `success`, `error` or `insufficient-input` — or `pending` while a decision is in flight, or `not-run` before the first (the section's checks are still landing at the head) |
 | `stale`       | bool   | The verdict is for an older head commit; a new one follows once the checks have run at the new head |
-| `confidence`  | float  | The decision's probability for `verdict`; absent when a model's prompt, not a decisions API, gave it, and when a check held the decision's own verdict back |
+| `lowered`     | string | Why `verdict` isn't the one the decision gave: a check's rating, or a check that didn't run, or the PR's own state (failed or running CI, changes requested, conflicts, open threads), which is applied as the PR is read and changes without a new decision. Absent when the verdict is the decision's own |
+| `confidence`  | float  | The decision's probability for `verdict`; absent when a model's prompt, not a decisions API, gave it, and with `lowered` |
 | `review_ease` | string | The review-ease rating the decision weighed; absent when it had none |
 
 ---

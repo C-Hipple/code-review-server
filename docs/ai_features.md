@@ -770,7 +770,7 @@ WorkflowType = "MyReviewRequestsWorkflow"
 Name = "Review requests"
 SectionTitle = "Needs My Review"
 AutoApprove = true
-AutoApprovePlugins = ["Security Check", "Architecture Review"]
+AutoApprovePlugins = ["Security Check", "Correctness Review", "Architecture Review"]
 AutoApprovePrompt = """
 Changes to docs and tests alone are fine.
 Anything that touches billing is not.
@@ -842,6 +842,21 @@ works in that direction only: checks that all pass never raise the model's
 *maybe* or *no*. The report says when the verdict was lowered, from what, and
 which check did it.
 
+**So does the PR itself.** A PR whose tests fail isn't ready, however clean its
+diff, so the verdict is also held to where the PR stands:
+
+| At its head commit…                                                          | The verdict is at most |
+|------------------------------------------------------------------------------|------------------------|
+| CI failed, or a reviewer's latest review asks for changes                    | *no*                   |
+| CI is still running, it conflicts with its base, or a review thread is open  | *maybe*                |
+
+These change while the commit stays the same, so they are applied each time the
+verdict is read, and are no part of the decision: the *yes* it gave is back as
+soon as CI turns green, and no model is asked again. They come from the same
+caches as the review list's CI and conflict marks, and are as fresh as those. What
+the server doesn't know holds nothing back: a repository without CI can get a
+*yes*. The state of a closed or merged PR isn't looked at.
+
 On a provider with no decisions API (`command`, and `openrouter` for now) the
 model is sent the same input as a prompt and answers with
 `AUTO_APPROVE: <yes|maybe|no>`, a `REVIEW_EASE:` line when it is asked for one,
@@ -869,9 +884,9 @@ The `report`:
 
 `confidence` and `probabilities` come from a decision, `reason` from a prompt,
 and all three are the model's own, from before any lowering. `lowered_from` is
-the verdict the model gave when a check held it back, and `lowered` says which
-check and why; both are absent when the verdict is the model's. A report stored
-before checks gave ratings has `lowered` alone, and was lowered from `yes`.
+the verdict the model gave when a check or the PR's state held it back, and
+`lowered` says what did; both are absent when the verdict is the model's. A report
+stored before checks gave ratings has `lowered` alone, and was lowered from `yes`.
 `review_ease_source` is `review-ease` (the feature's rating of the head) or
 `decision` (asked alongside). A check's `status` is `success` (it ran,
 whatever it found), `error` (it failed to run), `pending` or `not-run`; its
@@ -881,17 +896,17 @@ gives none.
 **Where it shows.** Review list items (`GetAllReviews`) and PR metadata
 (`GetPR`) carry the verdict as `auto_approve` for a PR in such a section (see
 [Protocol](protocol.md#reviewitem-object)): the verdict and its label, the
-result's status (`not-run` while the checks are still landing, `pending` while
-a decision is in flight), whether it is `stale` (for an older commit), the
-confidence (left out when a check held the verdict back, since it was the
-model's in its own answer) and the review-ease rating. The org headline gets an `:auto_yes:`,
-`:auto_maybe:` or `:auto_no:` tag for a verdict on the current head. A new
-verdict is announced to subscribed clients as a `Server.PRUpdated` with
-`event` `auto-approve` and `changes` `["sections"]`, its `summary` naming the
-verdict, so a list showing the PR reads its row again; so is a decision
-starting, without a `summary`, so the row shows it running. Plugins and other
-AI features are never shown the verdict: the PR metadata they get
-(`--headers`, `MetadataJSON`) leaves `auto_approve` out.
+result's status (`not-run` while the checks are still landing, `pending` while a
+decision is in flight), whether it is `stale` (for an older commit), what
+`lowered` it, if anything did, the confidence (left out when something did,
+since it was the model's in its own answer) and the review-ease rating. The org
+headline gets an `:auto_yes:`, `:auto_maybe:` or `:auto_no:` tag for a verdict
+on the current head. A new verdict is announced to subscribed clients as a
+`Server.PRUpdated` with `event` `auto-approve` and `changes` `["sections"]`, its
+`summary` naming the verdict, so a list showing the PR reads its row again; so
+is a decision starting, without a `summary`, so the row shows it running.
+Plugins and other AI features are never shown the verdict: the PR metadata they
+get (`--headers`, `MetadataJSON`) leaves `auto_approve` out.
 
 ## Clients
 
@@ -916,13 +931,13 @@ AI features are never shown the verdict: the PR metadata they get
   the raw source on **Source**, and copies or downloads it as a PNG (with its
   legend) to share on **Copy image** / **Download image**; the AI page draws it
   inline.
-  Auto-approve has no toolbar button: in a section that turns it on, the
-  review toolbar shows its verdict as a badge beside **Submit Review**, and
-  the review list a pill beside the PR's title (muted while the verdict is for
-  an older commit, pulsing while a decision is in flight). Clicking the badge
-  shows each check and what it did, the review-ease rating and how sure the
-  decision was, with **✦ Open report**, **↻ Decide again** and **Approve…**,
-  which opens the Submit Review dialog set to Approve.
+  Auto-approve has no toolbar button: in a section that turns it on, the review
+  toolbar shows its verdict as a badge beside **Submit Review**, and the review
+  list a pill beside the PR's title (muted while the verdict is for an older
+  commit, pulsing while a decision is in flight). Clicking the badge shows each
+  check and what it did, what held the verdict back, the review-ease rating and
+  how sure the decision was, with **✦ Open report**, **↻ Decide again** and
+  **Approve…**, which opens the Submit Review dialog set to Approve.
 - **Emacs.** `C` in a review buffer (`crs-get-ai-output`) opens the report of
   an enabled feature in its own buffer, which redraws as the server announces
   the feature's runs starting and landing, without polling. In
@@ -939,10 +954,10 @@ AI features are never shown the verdict: the PR metadata they get
   terminal, or `mmdc` missing or failing) the source shows instead. The same
   `r`, `R` and `q` apply.
   In a section that turns auto-approve on, the review buffer's header has an
-  `Auto-approve:` line with the verdict, and the reviews buffer an
-  `:auto_yes:`, `:auto_maybe:` or `:auto_no:` tag on the PR's headline. `S`
-  (`crs-show-auto-approve`; `r v` with evil) opens its report, where `a`
-  (`crs-auto-approve-approve`) says what it suggested and asks before
+  `Auto-approve:` line with the verdict and what held it back, and the reviews
+  buffer an `:auto_yes:`, `:auto_maybe:` or `:auto_no:` tag on the PR's
+  headline. `S` (`crs-show-auto-approve`; `r v` with evil) opens its report,
+  where `a` (`crs-auto-approve-approve`) says what it suggested and asks before
   approving the PR through the review buffer, as `crs-approve-review` does.
 - **Chrome extension.** On a GitHub pull request, the extension's PR view has a
   card per enabled feature with a report, showing its status, **Stale** and

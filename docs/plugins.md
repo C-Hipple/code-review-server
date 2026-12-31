@@ -73,8 +73,9 @@ Model = "anthropic/claude-sonnet-4.5"    # The OpenRouter model to ask for
 
 ## Choosing a Model
 
-The bundled LLM plugins — Summarize Diff, Security Check, Architecture Review,
-Style Guidelines and Agent Example — call one of two backends:
+The bundled LLM plugins — Summarize Diff, Security Check, Correctness Review,
+Architecture Review, Style Guidelines and Agent Example — call one of two
+backends:
 
 - **`gemini`** (the default): the latest Gemini Flash model
   (`gemini-flash-latest`), or any Gemini model the entry names in `Model`
@@ -134,12 +135,13 @@ so they ask for no structured output.
 
 - **Summarize Diff**: Uses the latest Gemini Flash model (`gemini-flash-latest`), or [the model you choose](#choosing-a-model), to explain what a PR is trying to accomplish and to mark its hotspots. Emits the [response contract](#plugin-response-contract): a markdown body stating the PR's goal and the approach it takes, plus up to four annotations on the lines carrying the key implementation or business logic — the ones that deserve the closest review. Mechanical changes (renames, moved code, formatting) are deliberately left unannotated.
 - **Security Check** (`security_check`): A security review. It looks for what someone could now read, change, run or break because of the PR: missing sign-in and permission checks, untrusted text reaching a query, a shell or a page, leaked secrets, unsafe CI jobs and dependencies. Rates the PR.
+- **Correctness Review** (`correctness_review`): Looks for ordinary bugs: whether the PR does what it says, and what it does in the cases nobody thought of. A finding has to follow one through the code, from what goes in to the wrong result. Rates the PR.
 - **Architecture Review** (`architecture_review`): Judges how the PR is built: whether it fits the codebase and the rules the repository states, builds again what is already there, needs more machinery than its problem, or commits the project to something hard to undo. Rates the PR.
 - **Style Guidelines** (`style_guidelines`): Checks the lines a PR adds against your style guide — a single Markdown file, or a whole directory of them. Rates the PR. See [Style Guidelines Plugin](#style-guidelines-plugin) below.
 - **Agent Example**: The worked example of the [agent harness](#agent-harness): an impact check, run on [the model you choose](#choosing-a-model) (it must support tool calling). It reads the PR's diff, follows what the PR changes into the rest of the checkout with the standard tools — the callers of a changed function, the tests around it, a file's history — and reports where the PR is likely to break something, each finding annotated on the line that causes it. Then it asks the [decisions API](#decisions) how likely the PR is to break something, and puts the probability in the report. It gives no rating. Needs `IncludeDiff` and, for the checkout, `IncludeHeaders`; a requested run (`explicit` or `rerun`) gets twice the turns. Source in `cmd/agent_example`.
 - **Claude Review** (`claude_review`): Has the `claude` CLI review the PR, so it needs Claude Code installed and signed in on the server's machine. Gives no rating.
 
-The three that rate the PR share an engine: one agent looks for problems, a second one takes each back to the code and drops what doesn't hold up. Their ratings are made for [auto-approve](ai_features.md#auto-approve). **[Review Plugins](review_plugins.md)** says what each looks at, what its ratings mean and how to use them together. All three need `IncludeDiff` and `IncludeHeaders`, and a [model](#choosing-a-model) that supports tool calling.
+The four that rate the PR share an engine: one agent looks for problems, a second one takes each back to the code and drops what doesn't hold up. Their ratings are made for [auto-approve](ai_features.md#auto-approve). **[Review Plugins](review_plugins.md)** says what each looks at, what its ratings mean and how to use them together. All four need `IncludeDiff` and `IncludeHeaders`, and a [model](#choosing-a-model) that supports tool calling.
 
 Plugins are expected to accept flags like `--owner`, `--repo`, `--number`, `--call-type`, and any of the optional content flags enabled above (`--diff`, `--headers`, `--comments`, `--branch`), plus `--poll-token` if they answer with [intermediate responses](#long-running-plugins). A plugin that should work on very large PRs also takes the [file forms](#large-pull-requests) of the content flags.
 
@@ -224,7 +226,7 @@ res, err = agent.Run(ctx, pluginkit.Task{
 })
 ```
 
-Each `Run` is a fresh conversation, so a plugin with several phases — find, then verify — runs several, on the same model or different ones. The loop asks the model for a turn, runs the tools it calls and hands back their results, until it answers. On its last turn (`MaxTurns`, 20 by default), or once the context's deadline is closer than `FinishReserve` (45 seconds), the model is made to answer: to call the submit tool, or to write its answer without calling any. Tool calls and the turns before the last stop at the deadline less the reserve — a turn the model is still on then is asked again, as the last — so the answer always has that time. A tool's error, a panic in one, an unknown tool name or a call that outlasts `ToolTimeout` (two minutes; a tool that ignores its context is left behind rather than waited for) goes back to the model as the call's result rather than ending the run; each result is cut to `MaxToolOutput` bytes (30,000), since the whole conversation is resent each turn. `Log: os.Stderr` writes a line per turn and tool call. `Result` carries the answer, the turns and every call made. A run is many requests, and one that fails ends it; with `RetryWaits` set, a request that failed for the moment (a rate limit, an overloaded server, a lost connection: `pluginkit.Transient`) is sent again after each wait.
+Each `Run` is a fresh conversation, so a plugin with several phases — find, then verify — runs several, on the same model or different ones. The loop asks the model for a turn, runs the tools it calls and hands back their results, until it answers. On its last turn (`MaxTurns`, 20 by default), or once the context's deadline is closer than `FinishReserve` (45 seconds), the model is made to answer: to call the submit tool, or to write its answer without calling any. Tool calls and the turns before the last stop at the deadline less the reserve — a turn the model is still on then is asked again, as the last — so the answer always has that time. A task with a submit tool is told when it has about four turns left, by count or by the clock, and which one is the last, and gets one turn more when the answer it gave on the last is refused: a model that reads on until it is cut off has nothing ready to submit. A tool's error, a panic in one, an unknown tool name or a call that outlasts `ToolTimeout` (two minutes; a tool that ignores its context is left behind rather than waited for) goes back to the model as the call's result rather than ending the run; each result is cut to `MaxToolOutput` bytes (30,000), since the whole conversation is resent each turn. `Log: os.Stderr` writes a line per turn and tool call. `Result` carries the answer, the turns and every call made. A run is many requests, and one that fails ends it; with `RetryWaits` set, a request that failed for the moment (a rate limit, an overloaded server, a lost connection: `pluginkit.Transient`) is sent again after each wait.
 
 What the model reads has its invisible characters written out, as `<U+202E>`: a diff can hold instructions only a model would see, or code that shows as something else than it is.
 
@@ -253,11 +255,13 @@ A plugin can add tools of its own beside these — `style_guidelines` gives its 
 
 The harness also holds a conversation over several runs, which is how the review chat's [built-in agent](configuration.md#the-built-in-agent-preferred) runs on it: `agent.Start()` opens one and `agent.Converse(ctx, conv, task)` runs a turn of it, the model seeing everything said before; `Task.Images` attach images to the turn's prompt, `Agent.OnStep` reports each text, tool call and result as the turn goes, and `Chat.Transcript()` saves a conversation that `Model.ResumeChat` carries on later.
 
-A plugin that vouches for a PR has to know what the model never saw. `pluginkit.NewDiffView(diff)` puts as much of the diff as fits in the prompt (`Inline`), gives the model the diff tools for the rest (`Tools`), and says afterwards which files it left unread (`Unread`).
+A plugin that vouches for a PR has to know what the model never saw. `pluginkit.NewDiffView(diff)` puts as much of the diff as fits in the prompt (`Inline`), gives the model the diff tools for the rest (`Tools`), and says afterwards which files it left unread (`Unread`). A file the PR adds can also be read in the checkout: with `workspace.OnRead = view.Saw`, a line read there counts when it is the diff's line at that place.
+
+Some things about a PR shouldn't be up to a model at all. `pluginkit.IsPipelineFile`, `IsDependencyFile`, `IsSchemaFile`, `IsInterfaceFile`, `IsCredentialFile` and `IsTestPath` say what a file is for by its path, and `DiffFile.Unreadable` whether the diff leaves its change out of sight.
 
 ### Review Engine
 
-`internal/reviewkit` is what [Security Check, Architecture Review and Style Guidelines](review_plugins.md) run on. A plugin says what to look for; the engine does the rest: two agents, one that finds problems and one that confirms or dismisses each, then the report, the annotations and the rating.
+`internal/reviewkit` is what [Security Check, Correctness Review, Architecture Review and Style Guidelines](review_plugins.md) run on. A plugin says what to look for; the engine does the rest: two agents, one that finds problems and one that confirms or dismisses each, then the report, the annotations and the rating.
 
 ```go
 func main() {
@@ -275,12 +279,29 @@ func main() {
             Topic:         reviewkit.Field{Name: "category", Label: "category", Description: "The kind of problem."},
             Basis:         reviewkit.Field{Name: "evidence", Label: "evidence", Description: "What shows it, with a file:line."},
             NeedsCheckout: true,
+            SecondLook:    true,
+            Areas: []reviewkit.Area{{
+                Name:        "design-system",
+                Description: "a component every page uses",
+                Match:       reviewkit.ByPath(func(path string) bool { return strings.HasPrefix(path, "ui/") }),
+            }},
         }, nil
     })
 }
 ```
 
-The rating follows from the findings, not from the model's opinion of the PR: a confirmed `error` is *block*, a confirmed `warning` *concerns*, anything less *pass*. It is never better than *concerns* when the review can't vouch for the PR: a finding was neither confirmed nor dismissed, part of the diff went unread, there was no checkout (`NeedsCheckout`), or the PR changes something a person should always look at (`Areas`). `cmd/architecture_review` is the example to copy: its `review.go` is all there is to it but for finding the repository's own guidance.
+The rating follows from the findings, not from the model's opinion of the PR: a confirmed `error` is *block*, a confirmed `warning` *concerns*, anything less *pass*.
+
+Finding nothing is also what a review that did nothing does, so a *pass* has to be earned. The rating is never better than *concerns* when:
+
+- a finding was neither confirmed nor dismissed;
+- part of the diff went unread;
+- the review ran out of time;
+- it `NeedsCheckout`, and there was none, or it read nothing in it (it is sent back once to do so);
+- the PR changes something a person should always look at. The model names such changes by the description of each of the `Areas`, and the engine adds every file an area's `Match` picks out, whatever the model made of it;
+- with `SecondLook`, a PR that was about to pass got no second look. That is a fresh agent, told what the first one looked at and what became of its findings, and to go for what it missed. What it finds is validated too.
+
+`cmd/correctness_review` is the example to copy: `review.go` is all there is to it.
 
 To see each turn of a review, run the plugin by hand with `--verbose`. To see how its ratings sort past PRs, name it in `--plugins` of [`validate_reviewers`](review_plugins.md#validating-the-reviews).
 
@@ -741,7 +762,7 @@ A guide of up to about 40 KB goes into the prompt whole; a larger one is given a
 1. **Review** (`submit_findings`, up to 12 turns). The model finds the rules that apply to each changed file and submits up to 25 candidate findings, each naming the file and line, a severity, the guide file and the rule it breaks. Only lines the PR adds can be flagged: a finding on a file that isn't in the diff, a line the diff doesn't show, or an unchanged line is sent back to be fixed. One that is still wrong on the last turn skips validation and stays unconfirmed.
 2. **Validation** (`submit_verdicts`, up to 10 turns). A fresh conversation, told to be skeptical, takes each candidate back to the guide and the diff and confirms it only if the rule exists as cited, applies to that file (a frontend rule on backend code, a Python rule on Go, or a test convention on production code is rejected), is actually broken by the line, and isn't a duplicate. It can adjust the severity and rewrite the remark. A candidate it gives no verdict stays unconfirmed. A review with no candidates skips this phase.
 
-On its last turn, or when the phase's deadline is under 45 seconds away, the model is made to call the submit tool. The whole run is bounded at 4½ minutes, inside the server's 5-minute plugin timeout, with the review phase getting at most 2½ of them.
+On its last turn, or when the phase's deadline is under a minute away, the model is made to call the submit tool. The whole run is bounded at 9½ minutes, inside the 10 the server gives a plugin, with the review phase getting at most 60% of them.
 
 ### Output
 
@@ -756,6 +777,6 @@ The markdown body is the report, with:
 
 Alongside the report it returns up to ten annotations — the most severe confirmed violations — so they render inline in the diff as well as in the report. Each annotation says what's wrong and how to fix the line, followed by the guide file it comes from, with a severity of `info` for a nit, `warning` for a clear violation, or `error` for one that breaks a rule the guide states as a hard requirement. Dismissed findings are never annotated.
 
-The rating is `block` with a confirmed `error`, `concerns` with a confirmed `warning`, and `pass` with nothing worse than a nit. It is at most `concerns` when a finding was neither confirmed nor dismissed, or part of the diff went unread.
+The rating is `block` with a confirmed `error`, `concerns` with a confirmed `warning`, and `pass` with nothing worse than a nit. It is at most `concerns` when a finding was neither confirmed nor dismissed, part of the diff went unread, or the review ran out of time.
 
 If the validation phase fails (an API error, or the model never submits), the report lists the candidates as unconfirmed and no annotations are returned, rather than putting unchecked findings in the diff. If the review phase fails, or the diff names no files, the plugin prints the error and exits non-zero, and there is no rating.

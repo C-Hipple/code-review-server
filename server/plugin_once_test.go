@@ -38,7 +38,7 @@ func TestRunPluginOnce(t *testing.T) {
 	if !strings.HasSuffix(out.Stdout, "\n--verbose\n") || out.Stderr != "aside\n" {
 		t.Errorf("extra arguments or stderr went missing: %q, %q", out.Stdout, out.Stderr)
 	}
-	if code, test := strings.Index(out.Stdout, "+ new code"), strings.Index(out.Stdout, "+ new test"); code < 0 || test < code {
+	if code, test := strings.Index(out.Stdout, "+new code"), strings.Index(out.Stdout, "+new test"); code < 0 || test < code {
 		t.Errorf("the diff isn't as the server serves it, tests last:\n%s", out.Stdout)
 	}
 	if !strings.Contains(out.Stdout, `"title":"Count widgets"`) || strings.Contains(out.Stdout, "auto_approve") {

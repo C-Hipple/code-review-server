@@ -135,7 +135,9 @@ SectionTitle = "Needs My Team's Review"
 # [Chat.Builtin]
 # Provider = "gemini"                   # or "openrouter"; default: [AI] DefaultProvider's, else gemini
 # DefaultModel = "gemini-flash-latest"  # OpenRouter needs one
-# Models = ["gemini-2.5-pro"]           # more to offer beside the default
+# More to offer beside the default, on Provider or on the one a model names
+# ("gemini:..." or "openrouter:...", each with its own API key):
+# Models = ["gemini-2.5-pro", "openrouter:anthropic/claude-sonnet-4.5"]
 #
 # Fallbacks, installed on this machine: the Claude Code CLI, offered whenever
 # `claude` is on the server's PATH,

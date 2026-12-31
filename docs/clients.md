@@ -334,7 +334,7 @@ start a new one to clear the context, fork one to carry it into a fresh context
 | `C-c C-v` | `crs-chat-sessions` | List the PR's sessions (below) |
 | `C-c C-t` | `crs-chat-rename` | Retitle this session |
 | `C-c C-a` | `crs-chat-select-agent` | Pick the agent for new sessions, of those the server's config defines; in a session that has started, offers to fork it to that agent |
-| `C-c C-e` | `crs-chat-select-model` | Pick the model for new sessions, of those the agent offers |
+| `C-c C-e` | `crs-chat-select-model` | Pick the model for new sessions, of those the agent offers; in a session of that agent's that has started, offers to fork it to that model |
 | `C-c C-r` | `crs-chat-refresh` | Read the chat from the server again |
 | `C-c C-d` | `crs-chat-delete` | Delete this session |
 | `C-c C-q` | `crs-chat-quit` | Close the chat window, keeping what you were writing |
@@ -381,7 +381,13 @@ so in one that has started it offers to fork it to the agent picked, carrying th
 conversation over). The pick lasts while the server still offers that agent.
 `crs-chat-model` sets the model new chats start with (by default the agent's own),
 `C-c C-e` picks one, remembered per agent for the rest of the Emacs session, and
-`C-c C-r` reads the agents again after the config changes.
+`C-c C-r` reads the agents again after the config changes. The built-in agent can
+offer [models of more than one provider](configuration.md#the-built-in-agent-preferred);
+each is then listed with the one it is on (`anthropic/claude-sonnet-4.5 · OpenRouter`),
+and one whose provider's API key the server lacks is marked *(unavailable)*, picking
+it saying why. As with the agent, a session keeps its model, so in one that has
+started `C-c C-e` offers to fork it to the model picked, carrying the conversation
+over.
 
 ### Embedded screenshots
 
@@ -570,4 +576,4 @@ npm install
 npm run dev          # http://localhost:5180
 ```
 
-`CRS_BIN`, `CRS_AI_MODEL`, `CRS_TIMEOUT_MS` and the per-provider timeouts are set through the environment; the README's configuration table has the full list. Worth knowing if you write your own client: its diff parser is the part that had to be got right, because comment positions are **diff positions, not line numbers** — GitHub counts from each file's first `@@` header, later headers each consume a position, the counter resets at every `diff --git`, and the server's rendered diff carries one extra space after each marker. `src/lib/diff.ts` handles both, and its unit test pins the behaviour against a real server payload.
+`CRS_BIN`, `CRS_AI_MODEL`, `CRS_TIMEOUT_MS` and the per-provider timeouts are set through the environment; the README's configuration table has the full list. Worth knowing if you write your own client: its diff parser is the part that had to be got right, because comment positions are **diff positions, not line numbers** — GitHub counts from each file's first `@@` header, later headers each consume a position, and the counter resets at every `diff --git`. The server's rendered diff has standard unified diff lines, the marker directly followed by the line's content, so strip exactly one character; servers built before December 2026 put an extra space after the marker.

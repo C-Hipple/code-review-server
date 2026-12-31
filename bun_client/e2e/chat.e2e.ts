@@ -305,7 +305,7 @@ test.describe('Review chat', () => {
 
         // Carried over to Claude Code: a fork whose next message goes there.
         await dialog
-            .getByRole('combobox', { name: 'Continue with another agent' })
+            .getByRole('combobox', { name: 'Continue with another model or agent' })
             .selectOption({ label: 'Claude Code' });
         expect((await backend.calls('ForkChat')).map(c => c.params)).toEqual([
             { ChatID: 'chat-1', Agent: 'claude', Model: '' },
@@ -330,6 +330,61 @@ test.describe('Review chat', () => {
         await expect(agent.locator('option:checked')).toHaveText('Claude Code (default)');
     });
 
+    test('picks a model of either provider, and carries a session over to another', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setChatAgents(['claude', 'reviewer']);
+        await openReview(page);
+        await hoverOpen(page);
+        const dialog = panel(page);
+        await dialog.getByRole('combobox', { name: 'Agent', exact: true }).selectOption('reviewer');
+        const model = dialog.getByRole('combobox', { name: 'Model' });
+        await expect(model.locator('option:checked')).toHaveText('Default (gemini-flash-latest)');
+        await expect(model.locator('optgroup')).toHaveCount(2);
+        await expect(model.locator('optgroup[label="OpenRouter"] option')).toHaveText([
+            'anthropic/claude-sonnet-4.5',
+        ]);
+        await expect(model.locator('option[value="anthropic/typo"]')).toHaveAttribute(
+            'disabled',
+            ''
+        );
+
+        await model.selectOption({ label: 'anthropic/claude-sonnet-4.5' });
+        await messageBox(page).fill('Hello Claude');
+        await messageBox(page).press('Enter');
+        await expect(dialog).toContainText('to: Hello Claude');
+        await expect(dialog).toContainText('Reviewer · anthropic/claude-sonnet-4.5');
+        expect((await backend.calls('StartChat')).at(-1)?.params).toMatchObject({
+            Agent: 'reviewer',
+            Model: 'openrouter:anthropic/claude-sonnet-4.5',
+        });
+
+        // Back to the default on Gemini, in a fork: the agent named, no model.
+        const carryOver = dialog.getByRole('combobox', {
+            name: 'Continue with another model or agent',
+        });
+        await expect(carryOver.locator('optgroup[label="Another model"] option')).toHaveText([
+            'Default (gemini-flash-latest)',
+            'gemini-2.5-pro',
+        ]);
+        await expect(carryOver.locator('optgroup[label="Another agent"] option')).toHaveText([
+            'Claude Code',
+        ]);
+        await carryOver.selectOption({ label: 'Default (gemini-flash-latest)' });
+        await expect(dialog).toContainText('Reviewer · Default (gemini-flash-latest)');
+        await carryOver.selectOption({ label: 'gemini-2.5-pro' });
+        await expect(dialog).toContainText('Reviewer · gemini-2.5-pro');
+        expect((await backend.calls('ForkChat')).map(c => c.params)).toEqual([
+            { ChatID: 'chat-1', Agent: 'reviewer', Model: '' },
+            { ChatID: 'chat-2', Agent: 'reviewer', Model: 'gemini-2.5-pro' },
+        ]);
+
+        // A new session starts with the model last chosen for the agent.
+        await dialog.getByRole('button', { name: 'New session' }).click();
+        await expect(model.locator('option:checked')).toHaveText('gemini-2.5-pro');
+    });
+
     test('recommends the built-in agent and calls the others fallbacks', async ({
         page,
         backend,
@@ -351,10 +406,21 @@ test.describe('Review chat', () => {
         ).toHaveText(['Claude Code', 'Hermes']);
         await expect(dialog).toContainText('add pending comments for you to submit');
         await expect(dialog).not.toContainText('is a fallback');
+        await expect(dialog.locator('.crs-chat-model')).toContainText(
+            'Default (gemini-flash-latest)'
+        );
 
         await agent.selectOption({ label: 'Hermes' });
         await expect(dialog).toContainText(
             'Hermes is a fallback: the built-in agent is recommended.'
+        );
+        await expect(dialog.locator('.crs-chat-model')).toHaveCount(0);
+
+        await agent.selectOption('builtin');
+        await messageBox(page).fill('Check this PR');
+        await messageBox(page).press('Enter');
+        await expect(dialog.locator('.crs-chat-meta-text')).toContainText(
+            'Built-in agent · Default (gemini-flash-latest)'
         );
     });
 

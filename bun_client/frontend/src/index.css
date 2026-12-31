@@ -2477,6 +2477,21 @@ canvas {
     white-space: nowrap;
 }
 
+.crs-chat-model {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.crs-chat-model-name {
+    color: var(--text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .crs-chat-link-button {
     background: none;
     border: none;

@@ -778,10 +778,13 @@ type PRMetadata struct {
 	// AutoApprove is the auto-approve verdict on the PR, when a section
 	// holding it turns auto-approve on; absent otherwise. Read fresh on every
 	// request, never from the metadata cache.
-	AutoApprove  *AutoApproveBadge `json:"auto_approve,omitempty"`
-	ChangedFiles int               `json:"changed_files"`
-	Additions    int               `json:"additions"`
-	Deletions    int               `json:"deletions"`
+	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
+	// The PR's size, counted from its diff wherever that is cached
+	// (PRMetadata.setSize); otherwise as the forge last gave it, which is 0
+	// for a PR only seen in a listing.
+	ChangedFiles int `json:"changed_files"`
+	Additions    int `json:"additions"`
+	Deletions    int `json:"deletions"`
 	// DiffBreakdown splits the PR's size into tests and the rest
 	// (diff_breakdown.go). Counted from the diff for each reply to a client
 	// (PRPayload.populate), never stored with the cached metadata; absent
@@ -1514,6 +1517,9 @@ func GetPRDetails(owner string, repo string, number int, skipCache bool) (*PRDet
 			}
 		}
 	}
+
+	// Counted from the diff as the forge sent it, before formatDiff.
+	metadata.setSize(diff)
 
 	parsedDiff, _ := utils.Parse(diff)
 	formattedDiff := diff

@@ -646,11 +646,11 @@ func wantOnlyThePRsChange(t *testing.T, res filtereddiff.Result) {
 	if res.Status != filtereddiff.StatusReady {
 		t.Fatalf("result = %+v, want ready", res)
 	}
-	// Rendered the way GetPR renders a diff: the prefix, a space, the line.
-	if !strings.Contains(res.Diff, "+ pr5\n") || !strings.Contains(res.Diff, "- l5\n") {
+	// Rendered as a standard unified diff: prefix directly followed by the line.
+	if !strings.Contains(res.Diff, "+pr5\n") || !strings.Contains(res.Diff, "-l5\n") {
 		t.Fatalf("diff = %q, want the PR's change since the review", res.Diff)
 	}
-	for _, merged := range []string{"+ main8", "- l8", "main.txt", "only on main"} {
+	for _, merged := range []string{"+main8", "-l8", "main.txt", "only on main"} {
 		if strings.Contains(res.Diff, merged) {
 			t.Fatalf("diff = %q, want what merging main brought (%q) left out", res.Diff, merged)
 		}

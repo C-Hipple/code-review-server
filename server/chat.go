@@ -499,8 +499,9 @@ type ForkChatArgs struct {
 	// chat's while it can run, else the default ([Chat] Agent). Naming
 	// another is how a conversation moves to another agent.
 	Agent string `json:"Agent"`
-	// Model is one of that agent's models; empty takes the forked chat's
-	// when the agent is the one it talks to, else the agent's default.
+	// Model is one of that agent's models, how a conversation moves to
+	// another model. Empty with an Agent takes that agent's default; with
+	// neither, the fork keeps the forked chat's model while it can run.
 	Model string `json:"Model"`
 }
 

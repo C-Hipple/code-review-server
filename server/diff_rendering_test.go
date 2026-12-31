@@ -58,8 +58,7 @@ func TestServedDiffKeepsEveryLine(t *testing.T) {
 			t.Errorf("served %s %s, want %s %s:\n%s", got[i].Name, got[i].Describe(), want[i].Name, want[i].Describe(), served)
 		}
 		for n, line := range want[i].Lines {
-			// The rendering puts a space between a row's mark and its text.
-			if s := got[i].Lines[n]; s.Added != line.Added || s.Content != " "+line.Content {
+			if s := got[i].Lines[n]; s != line {
 				t.Errorf("%s:%d served as %+v, want %+v", want[i].Name, n, s, line)
 			}
 		}

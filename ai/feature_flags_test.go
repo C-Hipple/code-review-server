@@ -613,12 +613,11 @@ Binary files a/static/logo.png and b/static/logo.png differ
 		t.Errorf("a binary file has no hunks: %+v", logo)
 	}
 
-	// The server's rendering of the same hunk: a space after each marker, and
-	// a blank line before each hunk.
+	// The server's rendering of the same hunks: a blank line before each.
 	rendered := "diff --git a/app/views.py b/app/views.py\nindex 1111111..2222222 100644\n--- a/app/views.py\n+++ b/app/views.py\n" +
-		"\n@@ -10,2 +10,4 @@ def checkout(request):\n      cart = get_cart(request)\n+     if flag_is_active(request, \"new_checkout\"):\n" +
-		"+         return new_checkout(request, cart)\n      return old_checkout(request, cart)\n" +
-		"\n@@ -40,1 +42,4 @@ def old_checkout(request, cart):\n      return render(request, \"checkout.html\")\n+ \n+ def new_checkout(request, cart):\n+     return x\n"
+		"\n@@ -10,2 +10,4 @@ def checkout(request):\n     cart = get_cart(request)\n+    if flag_is_active(request, \"new_checkout\"):\n" +
+		"+        return new_checkout(request, cart)\n     return old_checkout(request, cart)\n" +
+		"\n@@ -40,1 +42,4 @@ def old_checkout(request, cart):\n     return render(request, \"checkout.html\")\n+\n+def new_checkout(request, cart):\n+    return x\n"
 	got := parseChangedFiles(rendered)
 	if len(got) != 1 || len(got[0].hunks) != 2 {
 		t.Fatalf("rendered = %+v", got)

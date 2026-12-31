@@ -22,15 +22,18 @@ import {
     closeDelayMs,
     elapsedLabel,
     fallbackNote,
+    fixedModelLabel,
     formatCost,
     hasChatContentBelow,
     imageLabel,
     imageTypeOf,
     isSendKey,
     loadChatBounds,
+    modelGroups,
     modelLabel,
     moveChatBounds,
     otherAgents,
+    otherModels,
     resizeChatBounds,
     saveChatBounds,
     sessionDetail,
@@ -38,12 +41,15 @@ import {
     transferHasFiles,
     transferHasText,
     transferImages,
+    unavailableModelsNote,
     type AgentOption,
     type ChatBackendInfo,
     type ChatBounds,
     type ChatMessage,
+    type ChatModel,
     type ChatResizeEdge,
     type ChatSummary,
+    type ForkTarget,
     type PendingImage,
     type ViewportSize,
 } from '../chat_utils';
@@ -87,7 +93,8 @@ const OPEN_DELAY_MS = 120;
  * the open one and lists them all, to switch to, rename or delete; New session
  * clears the context and Fork carries the open one into a fresh context. A
  * new session talks to the server's default agent unless the reviewer picks
- * another, and an open one can be carried over to another agent (a fork).
+ * another, and an open one can be carried over to another agent or model (a
+ * fork).
  *
  * A message can attach images: pasted into the box (a screenshot, Ctrl+V),
  * dropped on the panel, or picked with the attach button. They wait under
@@ -366,6 +373,9 @@ export function ChatPanel({
     };
 
     const cost = chat ? formatCost(chat.cost_usd) : null;
+    const chatMeta = chat
+        ? [agentName, modelLabel(chatBackend, chat.model), cost].filter(Boolean).join(' · ')
+        : '';
     const disabled = !!unavailable || noBackends || backends === null;
 
     // Images come pasted into the box, dropped anywhere on the panel, or
@@ -543,9 +553,9 @@ export function ChatPanel({
         state.newChat();
         textareaRef.current?.focus();
     };
-    const fork = async (agentId?: string) => {
+    const fork = async (to?: ForkTarget) => {
         setListOpen(false);
-        if (await state.forkChat(agentId)) textareaRef.current?.focus();
+        if (await state.forkChat(to)) textareaRef.current?.focus();
     };
     const canFork = !!chat && !running && !state.sending;
 
@@ -667,15 +677,14 @@ export function ChatPanel({
                 <>
                     {chat ? (
                         <div className="crs-chat-meta">
-                            <span className="crs-chat-meta-text">
-                                {agentName} · {modelLabel(chatBackend, chat.model)}
-                                {cost && ` · ${cost}`}
+                            <span className="crs-chat-meta-text" title={chatMeta}>
+                                {chatMeta}
                             </span>
                             <span className="crs-chat-meta-actions">
                                 <ContinueWith
                                     state={state}
                                     disabled={!canFork}
-                                    onPick={agentId => void fork(agentId)}
+                                    onPick={to => void fork(to)}
                                 />
                                 <button
                                     type="button"
@@ -1119,7 +1128,9 @@ function SessionRow({ session, current, detail, onOpen, onRename, onDelete }: Se
 /**
  * The agent a new chat talks to — the server config's default until the
  * reviewer picks another, when it has more than one — and the model it asks
- * for, when the agent offers more than its default.
+ * for: a picker when the agent offers more than its default (under their
+ * providers when they are on more than one), else the configured model's name
+ * when the agent names it (as the built-in agent does).
  */
 function AgentLine({ state }: { state: ChatState }) {
     const agent: ChatBackendInfo | null = state.agent;
@@ -1138,6 +1149,8 @@ function AgentLine({ state }: { state: ChatState }) {
     }
     // The built-in agent is the one to use; the rest are fallbacks.
     const grouped = options.some(o => o.builtin) && options.some(o => !o.builtin);
+    const fixedModel = fixedModelLabel(agent);
+    const models = modelGroups(agent.models);
     return (
         <div className="crs-chat-picker">
             {options.length > 1 ? (
@@ -1169,23 +1182,32 @@ function AgentLine({ state }: { state: ChatState }) {
                     {agent.name}
                 </span>
             )}
-            {agent.models.length > 1 && (
+            {agent.models.length > 1 ? (
                 <label>
                     <span>Model</span>
                     <select
                         className="crs-chat-select"
                         aria-label="Model"
+                        title={unavailableModelsNote(agent.models) || undefined}
                         value={state.model}
                         disabled={!agent.available}
                         onChange={e => state.selectModel(e.target.value)}
                     >
-                        {agent.models.map(m => (
-                            <option key={m.id} value={m.id}>
-                                {m.name}
-                            </option>
+                        {models.top.map(modelOption)}
+                        {models.groups.map(g => (
+                            <optgroup key={g.provider} label={g.provider}>
+                                {g.models.map(modelOption)}
+                            </optgroup>
                         ))}
                     </select>
                 </label>
+            ) : (
+                fixedModel && (
+                    <span className="crs-chat-model" title={`Configured model: ${fixedModel}`}>
+                        <span className="crs-chat-model-label">Model</span>
+                        <span className="crs-chat-model-name">{fixedModel}</span>
+                    </span>
+                )
             )}
         </div>
     );
@@ -1199,43 +1221,75 @@ function agentOption(o: AgentOption) {
     );
 }
 
+/** A model as a picker offers it: one that can't run is listed, but can't be picked. */
+function modelOption(m: ChatModel) {
+    return (
+        <option key={m.id} value={m.id} disabled={!!m.unavailable} title={m.unavailable}>
+            {m.name}
+            {m.unavailable ? ' (unavailable)' : ''}
+        </option>
+    );
+}
+
 interface ContinueWithProps {
     state: ChatState;
     disabled: boolean;
-    onPick: (agentId: string) => void;
+    onPick: (to: ForkTarget) => void;
 }
 
 /**
- * Carries the open session over to another agent: picking one forks the
- * session to it, the agent getting the conversation so far with the next
- * message. Nothing shows when there is no other agent that can run.
+ * Carries the open session over to another of its agent's models, or to
+ * another agent: picking one forks the session to it, the agent getting the
+ * conversation so far with the next message. Nothing shows when there is no
+ * other that can run.
  */
 function ContinueWith({ state, disabled, onPick }: ContinueWithProps) {
     const { chat } = state;
     if (!chat) return null;
-    const others = otherAgents(state.backends, chat.backend);
-    if (others.length === 0) return null;
+    const models = otherModels(
+        state.backends?.find(b => b.id === chat.backend),
+        chat.model
+    ).map(m => ({ to: { agent: chat.backend, model: m.id }, label: m.name }));
+    const agents = otherAgents(state.backends, chat.backend).map(b => ({
+        to: { agent: b.id },
+        label: b.name + (b.builtin ? ' (recommended)' : ''),
+    }));
+    // An option's value is its place here.
+    const choices: { to: ForkTarget; label: string }[] = [...models, ...agents];
+    if (choices.length === 0) return null;
+    const option = (label: string, i: number) => (
+        <option key={i} value={String(i)}>
+            {label}
+        </option>
+    );
+    const agentChoices = agents.map((a, i) => option(a.label, models.length + i));
     return (
         <select
             className="crs-chat-select crs-chat-continue"
-            aria-label="Continue with another agent"
-            title="Continue in a new session with another agent: it gets this conversation and the PR's latest diff. This one stays under Sessions."
+            aria-label="Continue with another model or agent"
+            title="Continue in a new session with another model or agent: it gets this conversation and the PR's latest diff. This one stays under Sessions."
             value=""
             disabled={disabled}
             onChange={e => {
-                const id = e.target.value;
-                if (id) onPick(id);
+                const choice = e.target.value && choices[Number(e.target.value)];
+                if (choice) onPick(choice.to);
             }}
         >
             <option value="" disabled>
                 Continue with…
             </option>
-            {others.map(b => (
-                <option key={b.id} value={b.id}>
-                    {b.name}
-                    {b.builtin ? ' (recommended)' : ''}
-                </option>
-            ))}
+            {models.length > 0 ? (
+                <>
+                    <optgroup label="Another model">
+                        {models.map((m, i) => option(m.label, i))}
+                    </optgroup>
+                    {agentChoices.length > 0 && (
+                        <optgroup label="Another agent">{agentChoices}</optgroup>
+                    )}
+                </>
+            ) : (
+                agentChoices
+            )}
         </select>
     );
 }

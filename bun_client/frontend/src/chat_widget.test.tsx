@@ -62,6 +62,15 @@ const gemini: ChatBackendInfo = {
     default_model: '',
 };
 
+const builtin: ChatBackendInfo = {
+    id: 'builtin',
+    name: 'Built-in agent',
+    available: true,
+    models: [{ id: '', name: 'Default (gemini-flash-latest)' }],
+    default_model: '',
+    builtin: true,
+};
+
 function state(fields: Partial<ChatState> = {}): ChatState {
     return {
         backends: [claude],
@@ -210,7 +219,84 @@ describe('ChatPanel', () => {
         const html = panel({ backends: [gemini], defaultAgent: 'gemini', agent: gemini });
         expect(html).toContain('>Gemini CLI</span>');
         expect(html).not.toContain('aria-label="Model"');
+        expect(html).not.toContain('crs-chat-model');
         expect(html).toContain('Ask Gemini CLI about this PR');
+    });
+
+    test('the built-in agent shows its configured model before a chat starts, and the model in use once started', () => {
+        const html = panel({ backends: [builtin], defaultAgent: 'builtin', agent: builtin });
+        expect(html).toContain('>Built-in agent</span>');
+        expect(html).not.toContain('aria-label="Model"');
+        expect(html).toContain('class="crs-chat-model"');
+        expect(html).toContain('title="Configured model: Default (gemini-flash-latest)"');
+        expect(html).toContain('>Default (gemini-flash-latest)</span>');
+
+        // Alongside fallback agents, it still shows its configured model beside the agent picker.
+        const withFallbacks = panel({
+            backends: [builtin, claude],
+            defaultAgent: 'builtin',
+            agent: builtin,
+        });
+        expect(withFallbacks).toContain('aria-label="Agent"');
+        expect(withFallbacks).not.toContain('aria-label="Model"');
+        expect(withFallbacks).toContain('>Default (gemini-flash-latest)</span>');
+
+        // With extra configured models, it shows the model picker instead of static text.
+        const multiModel: ChatBackendInfo = {
+            ...builtin,
+            models: [
+                { id: '', name: 'Default (gemini-2.5-pro)' },
+                { id: 'gemini-flash-latest', name: 'gemini-flash-latest' },
+            ],
+        };
+        const withPicker = panel({
+            backends: [multiModel],
+            defaultAgent: 'builtin',
+            agent: multiModel,
+        });
+        expect(withPicker).toContain('aria-label="Model"');
+        expect(withPicker).toContain('>Default (gemini-2.5-pro)</option>');
+        expect(withPicker).toContain('>gemini-flash-latest</option>');
+        expect(withPicker).not.toContain('class="crs-chat-model"');
+
+        // Models on more than one provider are listed under them, the default
+        // first; one whose provider has no key is there, but can't be picked.
+        const bothProviders: ChatBackendInfo = {
+            ...builtin,
+            models: [
+                { id: '', name: 'Default (gemini-flash-latest)', provider: 'Gemini' },
+                { id: 'gemini-2.5-pro', name: 'gemini-2.5-pro', provider: 'Gemini' },
+                {
+                    id: 'openrouter:vendor/m',
+                    name: 'vendor/m',
+                    provider: 'OpenRouter',
+                    unavailable: "OPENROUTER_API_KEY isn't set",
+                },
+            ],
+        };
+        const grouped = panel({
+            backends: [bothProviders],
+            defaultAgent: 'builtin',
+            agent: bothProviders,
+        });
+        expect(grouped).toMatch(
+            /<option value="" selected="">Default \(gemini-flash-latest\)<\/option><optgroup label="Gemini"><option value="gemini-2.5-pro">gemini-2.5-pro<\/option><\/optgroup><optgroup label="OpenRouter"><option value="openrouter:vendor\/m" disabled=""/
+        );
+        expect(grouped).toContain('vendor/m (unavailable)</option>');
+        expect(grouped).toContain('Unavailable: vendor/m (OPENROUTER_API_KEY isn&#x27;t set)');
+
+        // Once a chat is open, the meta bar names the agent and the model being used.
+        const builtinChat: Chat = { ...chat, backend: 'builtin', model: '', cost_usd: 0 };
+        const open = panel({
+            backends: [builtin],
+            defaultAgent: 'builtin',
+            agent: builtin,
+            chat: builtinChat,
+            chats: [builtinChat],
+        });
+        expect(open).toContain(
+            'title="Built-in agent · Default (gemini-flash-latest)">Built-in agent · Default (gemini-flash-latest)</span>'
+        );
     });
 
     test('a new chat offers every agent, the default preselected', () => {
@@ -288,18 +374,27 @@ describe('ChatPanel', () => {
         expect(html).not.toMatch(/aria-label="Fork session" disabled=""/);
         expect(html).not.toContain('crs-chat-picker');
         expect(html).toContain('>Send</button>');
-        // With no other agent, there is nothing to carry it over to.
-        expect(html).not.toContain('Continue with');
+        // With no other agent, it can still move to another of its models.
+        expect(html).toContain(
+            '<optgroup label="Another model"><option value="0">Default</option>'
+        );
+        expect(html).not.toContain('Another agent');
+        // With neither, there is nothing to carry it over to.
+        const only = { ...claude, models: [{ id: 'sonnet', name: 'Sonnet' }] };
+        expect(panel({ backends: [only], chat, chats: [chat] })).not.toContain('Continue with');
     });
 
     test('a chat can be carried over to another agent that can run', () => {
         const codex = { ...gemini, id: 'codex', name: 'Codex', available: false };
         const html = panel({ backends: [claude, gemini, codex], chat, chats: [chat] });
-        expect(html).toContain('aria-label="Continue with another agent"');
-        expect(html).toContain('<option value="gemini">Gemini CLI</option>');
-        // Not to its own agent, nor one that can't run.
-        expect(html).not.toContain('<option value="claude"');
-        expect(html).not.toContain('<option value="codex"');
+        expect(html).toContain('aria-label="Continue with another model or agent"');
+        expect(html).toContain(
+            '<optgroup label="Another agent"><option value="1">Gemini CLI</option></optgroup>'
+        );
+        // Not to its own agent and model, nor an agent that can't run.
+        expect(html).not.toContain('>Claude Code</option>');
+        expect(html).not.toContain('>Sonnet</option>');
+        expect(html).not.toContain('>Codex</option>');
         // The agent is named in the meta line, not picked: the session keeps it.
         expect(html).not.toContain('aria-label="Agent"');
         expect(html).toContain('Claude Code · Sonnet · $0.04');
@@ -307,7 +402,7 @@ describe('ChatPanel', () => {
         // Not while the agent is answering.
         const running = panel({ backends: [claude, gemini], chat: { ...chat, status: 'running' } });
         expect(running).toMatch(
-            /<select[^>]*aria-label="Continue with another agent"[^>]*disabled=""/
+            /<select[^>]*aria-label="Continue with another model or agent"[^>]*disabled=""/
         );
     });
 

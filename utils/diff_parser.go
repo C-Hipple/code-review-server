@@ -70,7 +70,7 @@ func (d *DiffLine) Render() string {
 	default:
 		prefix = '?' // Should not happen
 	}
-	return fmt.Sprintf("%c %s\n", prefix, d.Content)
+	return fmt.Sprintf("%c%s\n", prefix, d.Content)
 
 }
 

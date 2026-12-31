@@ -67,7 +67,7 @@ The config file is the source of truth, but you don't have to edit it by hand. C
 
 Things worth knowing before editing the config from a client:
 
-- **Updates are partial.** A client sends only the settings it means to change; everything else in the file — including keys the server doesn't know about — is left as it is. Sending `Workflows`, `Plugins` or `AIFeatures` replaces that whole list, which is how entries are added, removed, or reordered; sending `AI` replaces the `[AI]` table.
+- **Updates are partial.** A client sends only the settings it means to change; everything else in the file — including keys the server doesn't know about — is left as it is. Sending `Workflows`, `Plugins` or `AIFeatures` replaces that whole list, which is how entries are added, removed, or reordered; sending `AI` replaces the `[AI]` table. Setting names are case-insensitive, so a setting the file spells differently (`[[workflows]]`) is replaced too, and written back under the spelling used here.
 - **Nothing is written unless it validates.** The server checks the configuration the update would produce and refuses to write one it can't run, reporting each problem against the field that caused it. The rules are listed below.
 - **The previous file is kept as `codereviewserver.toml.bak`.** Comments and the original key ordering are **not** preserved when the server rewrites the file, so keep your own copy if a hand-written config has comments you care about.
 - **Changes apply on the next sync.** The background workflow manager reloads the config every `SleepDuration` minutes, before each cycle, so a saved workflow starts collecting PRs on the following sync rather than instantly — later still while the [rate limit](#staying-within-the-rate-limit) holds that one up. Plugins and AI features read the running config each time they run, so a change to them applies from their next run.
@@ -593,16 +593,22 @@ The review chat (in the web client, and the Emacs client's `crs-chat`) lets a re
 
 A comment it adds is a pending one like any you write: it shows in the review (the web client re-reads the PR as it lands), you can edit or delete it, and nothing reaches GitHub until you submit your review. It can't change files, run commands or post anything. It sees the images attached to a message.
 
-Nothing needs configuring when `GEMINI_API_KEY` is set. `[Chat.Builtin]` picks the API and the models:
+Nothing needs configuring when `GEMINI_API_KEY` is set. `[Chat.Builtin]` picks the API and the models, of one provider or both:
 
 ```toml
 [Chat.Builtin]                          # all optional
-# Provider = "openrouter"               # "gemini" or "openrouter"; default: [AI] DefaultProvider when it is one of those, else gemini
-# DefaultModel = "anthropic/claude-sonnet-4.5"  # default: gemini-flash-latest on Gemini; OpenRouter needs one ([AI] DefaultModel stands in)
-# Models = ["gemini-2.5-pro"]           # more models to offer beside the default, as the API names them
+# Provider = "gemini"                   # "gemini" or "openrouter", for the models that don't name theirs; default: [AI] DefaultProvider when it is one of those, else gemini
+# DefaultModel = "gemini-flash-latest"  # default: gemini-flash-latest on Gemini; OpenRouter needs one (the first of Models there, or [AI] DefaultModel, stands in)
+# Models = [                            # more models to offer beside the default, as the API names them
+#     "gemini-2.5-pro",                          # on Provider
+#     "openrouter:anthropic/claude-sonnet-4.5",  # on the provider it names
+#     "openrouter:openai/gpt-5",
+# ]
 # Name = "Review agent"                 # what the clients call it; default "Built-in agent"
 # Disabled = true                       # don't offer it
 ```
+
+**Several models, on either provider.** A model in `Models` or `DefaultModel` is on the agent's `Provider` unless it names one ahead of a colon: `gemini:<model>` (with `GEMINI_API_KEY`) or `openrouter:<model>` (with `OPENROUTER_API_KEY`). The clients offer them all when a session starts, the web client in its **Model** select and Emacs with `C-c C-e`, each under or beside its provider. A session keeps the model it started with; carrying it over to another (**Continue with…**, or `C-c C-e` in the session) forks it, and the new model gets the conversation so far. A model whose provider's key isn't set is listed as unavailable, saying so, and the agent runs on the others: when it is the default that can't run, new sessions start with the first of `Models` that can.
 
 Each conversation is kept in the chat's working directory (`agent/` under `$CRS_HOME/chats/<chat>/`) after every turn, so a chat picks up where it left off after the server restarts. A session switched to another provider or model starts a new conversation carrying what was said, and so does one that has grown past about 64k tokens (every request resends the whole conversation, what the tools read included) or that the API refuses, as it does one longer than the model's context. A turn runs at most 40 model calls and asks the model for one last answer before it would run out. `Command` and `Env` don't apply: it runs in the server, with the server's environment.
 
@@ -629,7 +635,7 @@ DefaultModel = "gemini-2.5-flash"      # preselected for a new chat; default: th
 |-----|---------|
 | `Agent` (in `[Chat]`) | The ID of the default agent, the one new chats talk to unless the reviewer picks another: `builtin`, `claude`, `antigravity`, or a key of `[Chat.Agents]`; without it, the first that can run, the built-in agent first. Every agent defined (and not `Disabled`) is offered beside it. Chats started with another agent carry on with it while it is still defined. |
 | `Protocol` | How the server talks to the agent: `acp` (the default for `[Chat.Agents]`), `antigravity` (the Antigravity CLI, a second account's say), `claude-code` (the Claude Code CLI, say a wrapper around it) or `builtin` (a second built-in agent, say on another provider). `[Chat.Builtin]` is always `builtin`, `[Chat.Claude]` always `claude-code`, `[Chat.Antigravity]` always `antigravity`. |
-| `Provider` | The built-in agent only: `gemini` or `openrouter`. |
+| `Provider` | The built-in agent only: `gemini` or `openrouter`, for the models that don't name theirs (`openrouter:anthropic/claude-sonnet-4.5`). |
 | `Command` | The program and its arguments. Required for a plain ACP agent; for Claude Code it defaults to `claude`, for Antigravity to `agy acp`. Not for the built-in agent. |
 | `Name`, `Env`, `Models`, `DefaultModel`, `Disabled` | As in the example (`Env` not for the built-in agent). For Claude Code, `Models` defaults to its aliases `opus`, `sonnet` and `haiku`; for an ACP agent (Antigravity too), to the models it offered when a session of the server's last opened — until one has, only its own default. |
 | `Mode`, `AuthMethod` | ACP and Antigravity: a session mode the agent lists, and an authentication method it lists, both by ID. |

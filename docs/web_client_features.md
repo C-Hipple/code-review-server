@@ -906,8 +906,13 @@ or × closes it. On a touch screen the button toggles it.
   unless the server's config chose the fallback: the built-in agent disabled there
   (`disabled`), or the fallback named as the default while the built-in one can run. The pick
   holds for the new sessions started while the PR is open; the next PR starts at the
-  default again. The agent's models are offered when it has more than its default,
-  the one picked remembered per browser and per agent. The first message (Enter
+  default again. The agent's models are offered in a picker when it has more than
+  its default, the one picked remembered per browser and per agent, and listed under
+  their providers when the built-in agent has models on more than one
+  (`modelGroups`); one the server can't run (its provider's API key isn't set) is
+  marked *(unavailable)* and can't be picked, the select's tooltip saying why. When it has
+  only its configured default and names it (as the built-in agent does), that
+  model is shown beside the agent. The first message (Enter
   sends, Shift+Enter is a newline) calls `StartChat` with the agent and model; the
   server sends the agent that we're reviewing the PR, the message, then the PR's
   description and diff, and the message shows a 📎 line saying so.
@@ -945,13 +950,14 @@ or × closes it. On a touch screen the button toggles it.
   and the next message opens a fresh conversation that gets them and the PR's
   latest diff. A session whose PR has new commits since it attached the diff says
   so, with buttons to fork it or start a new one.
-- **Switching agents**: a session keeps the agent it started with, which the line
-  above the conversation names. **Continue with…**, beside it when another agent
-  can run, carries the session over to one: a fork (`ForkChat` with that `Agent`)
-  whose next message opens a conversation with the new agent, which gets the
-  session's messages and the PR's latest diff (with the model last picked for it).
-  The notice it opens with names the agent it came from, and new sessions talk to
-  the new agent from then on.
+- **Switching agents and models**: a session keeps the agent and model it started
+  with, which the line above the conversation names. **Continue with…**, beside it
+  when there is another to go to, offers the agent's other models and the other
+  agents that can run, and carries the session over to the one picked: a fork
+  (`ForkChat` with that `Agent` and `Model`) whose next message opens a conversation
+  with it, which gets the session's messages and the PR's latest diff (another agent
+  runs the model last picked for it). The notice it opens with names the agent or
+  model it came from, and new sessions talk to the new one from then on.
 
 ## 4. Protocol methods used — and not used
 

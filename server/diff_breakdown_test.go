@@ -88,3 +88,32 @@ index 000..333
 		t.Errorf("diff_breakdown = %+v, want %+v\ndiff:\n%s", got, want, details.Diff)
 	}
 }
+
+func TestSetSize(t *testing.T) {
+	// What a listing leaves in the cache: no size.
+	var md PRMetadata
+	md.setSize(breakdownDiff)
+	if md.ChangedFiles != 4 || md.Additions != 5 || md.Deletions != 2 {
+		t.Errorf("size = %d files, +%d -%d, want 4 files, +5 -2", md.ChangedFiles, md.Additions, md.Deletions)
+	}
+
+	// Without a diff to count, what the forge said stands.
+	md.setSize("")
+	if md.ChangedFiles != 4 || md.Additions != 5 || md.Deletions != 2 {
+		t.Errorf("size after no diff = %d files, +%d -%d, want it left alone", md.ChangedFiles, md.Additions, md.Deletions)
+	}
+}
+
+func TestGetPRDetailsSizesThePRFromItsDiff(t *testing.T) {
+	// seedAIPR's metadata has no size, as a workflow cycle caches it.
+	db := aiTestSetup(t, nil)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+
+	details, err := GetPRDetails(aiOwner, aiRepo, aiNumber, false)
+	if err != nil {
+		t.Fatalf("GetPRDetails: %v", err)
+	}
+	if md := details.Metadata; md.ChangedFiles != 2 || md.Additions != 3 || md.Deletions != 1 {
+		t.Errorf("size = %d files, +%d -%d, want 2 files, +3 -1", md.ChangedFiles, md.Additions, md.Deletions)
+	}
+}

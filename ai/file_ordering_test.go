@@ -69,7 +69,7 @@ func TestFileOrderingStoresTheModelsOrder(t *testing.T) {
 		"You are ordering the files of a pull request diff",
 		"Files in this diff:\n- main_test.go\n- main.go\n- helper.go\n",
 		"=== FILE: helper.go ===",
-		"+ func greet() {}",
+		"+func greet() {}",
 		"Respond with ONLY the file paths, one per line",
 	} {
 		if !strings.Contains(prompt, want) {

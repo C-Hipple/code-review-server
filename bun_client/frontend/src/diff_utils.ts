@@ -98,6 +98,12 @@ const coalesceTouchingHunks = (rows: ParsedLine[]) => {
  *
  * Expansion can also close the gap between two hunks; those are drawn as one
  * (see ParsedLine.coalesced), though the second header still counts.
+ *
+ * A changed line can read like a file's header: removing the SQL comment
+ * `-- a/b` gives the row `--- a/b`, and adding `++ b/c` gives `+++ b/c`. Which
+ * of the two a line is goes by the hunk's header, which says how many lines
+ * the hunk has on each side: while some are still to come, a `-` or `+` row is
+ * one of them.
  */
 export const parseDiff = (
     diff: string,
@@ -123,6 +129,13 @@ export const parseDiff = (
         let oldLineCursor = 0;
         let newLineCursor = 0;
         let currentHunkContext = '';
+        // How many lines the current hunk still has to come on each side, going
+        // by its header. Expanded lines are not taken off: a header that counts
+        // them leaves the numbers too high, which the next hunk or file puts
+        // right, while taking off lines it doesn't count would end the hunk
+        // before its last rows.
+        let oldLeft = 0;
+        let newLeft = 0;
 
         lines.forEach((rawLine, index) => {
             const line = rawLine.replace(/\r$/, '');
@@ -138,6 +151,8 @@ export const parseDiff = (
             let lineType: LineType = 'skip';
             let lineOldNo: number | null = null;
             let lineNewNo: number | null = null;
+            // Whether this is a changed line of the hunk, whatever it says.
+            const isChange = (line[0] === '-' && oldLeft > 0) || (line[0] === '+' && newLeft > 0);
 
             // Check for diff --git header to determine file status
             if (line.startsWith('diff --git')) {
@@ -156,6 +171,8 @@ export const parseDiff = (
                 }
 
                 // Reset for new file
+                oldLeft = 0;
+                newLeft = 0;
                 hasEmittedHeader = false;
                 pendingFileStatus = 'modified';
                 fallbackOrigName = null;
@@ -203,7 +220,7 @@ export const parseDiff = (
             } else if (line.startsWith('similarity index')) {
                 pendingFileStatus = 'renamed';
                 lineType = 'skip';
-            } else if (line.startsWith('index ') || line.startsWith('---')) {
+            } else if (line.startsWith('index ') || (line.startsWith('---') && !isChange)) {
                 // Detect --- /dev/null: indicates a new file
                 if (line === '--- /dev/null') {
                     pendingFileStatus = 'new';
@@ -211,7 +228,9 @@ export const parseDiff = (
                 lineType = 'skip';
             } else {
                 // Match +++ b/filename as the file header
-                const fileMatch = line.match(/^\+\+\+\s+b\/(.+)$/) || line.match(/^\+\+\+\s+(.+)$/);
+                const fileMatch =
+                    !isChange &&
+                    (line.match(/^\+\+\+\s+b\/(.+)$/) || line.match(/^\+\+\+\s+(.+)$/));
 
                 if (fileMatch) {
                     const matchedFile = (fileMatch[1] || fileMatch[2]).trim();
@@ -269,8 +288,10 @@ export const parseDiff = (
                     return; // continue equivalent in forEach
                 } else if (currentFile) {
                     const isHunkHeader = line.startsWith('@@');
-                    const isAddition = line.startsWith('+') && !line.startsWith('+++');
-                    const isDeletion = line.startsWith('-') && !line.startsWith('---');
+                    // Past the lines the hunk's header counts, a row is still
+                    // shown unless it looks like a file's header.
+                    const isAddition = line[0] === '+' && (isChange || !line.startsWith('+++'));
+                    const isDeletion = line[0] === '-' && (isChange || !line.startsWith('---'));
                     const isContextLine = line.length > 0 && line[0] === ' ';
 
                     if (isHunkHeader) {
@@ -297,6 +318,8 @@ export const parseDiff = (
                             newLineCursor = hunk.newStart;
                             currentHunkContext = hunk.context;
                         }
+                        oldLeft = hunk?.oldLines ?? 0;
+                        newLeft = hunk?.newLines ?? 0;
                     } else if (isAddition || isDeletion || isContextLine) {
                         file = currentFile;
 
@@ -317,11 +340,15 @@ export const parseDiff = (
 
                             if (isAddition) {
                                 lineNewNo = newLineCursor++;
+                                newLeft--;
                             } else if (isDeletion) {
                                 lineOldNo = oldLineCursor++;
+                                oldLeft--;
                             } else {
                                 lineOldNo = oldLineCursor++;
                                 lineNewNo = newLineCursor++;
+                                oldLeft--;
+                                newLeft--;
                             }
                         }
                     }

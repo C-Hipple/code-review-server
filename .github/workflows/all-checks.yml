@@ -31,10 +31,13 @@ jobs:
               - 'go.mod'
               - 'go.sum'
               - 'cmd/claude_review/**'
+              - 'server/testdata/**'
               - '.github/workflows/go.yml'
               - '.github/workflows/all-checks.yml'
             bun:
               - 'bun_client/**'
+              # The diff its parser is tested on is the server's.
+              - 'server/testdata/served_diff/**'
               - '.github/workflows/bun-client.yml'
               - '.github/workflows/all-checks.yml'
             chrome_extension:

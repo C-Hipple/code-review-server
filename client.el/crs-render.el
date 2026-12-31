@@ -104,6 +104,45 @@ either side, so together they read as one hunk."
        (= (+ (plist-get above :new-start) (plist-get above :new-length))
           (plist-get below :new-start))))
 
+(defun crs--added-row-p ()
+  "Non-nil if the \"+++ b/\" line at point is one the diff adds.
+Adding a line that starts with \"++ b/\" gives a row that reads like the
+header over a file's hunks.  The hunk above tells them apart: its own
+header says how many lines it has in the PR's head, and while some are
+still to come, a \"+\" row is one of them.  This holds in a raw diff and in
+a washed one, whether or not comments are drawn in it."
+  (save-excursion
+    (save-match-data
+      (forward-line 0)
+      (let ((row (point))
+            (left 0))
+        ;; Under a file's \"diff\" line, ahead of its hunks, it is a header.
+        (when (re-search-backward "^\\(?:@@ \\|diff \\)" nil t)
+          (setq left (or (plist-get (crs--parse-hunk-header
+                                     (buffer-substring-no-properties (point) (line-end-position)))
+                                    :new-length)
+                         0))
+          (forward-line 1)
+          (while (and (> left 0) (< (point) row))
+            (when (and (memq (crs--diff-line-marker-at (point) (line-end-position)) '(?+ ?\s))
+                       ;; Not a comment's line, nor one an expansion put in,
+                       ;; which the header may or may not count.
+                       (not (get-text-property (point) 'crs-expanded))
+                       (not (looking-at-p "^[[:cntrl:][:space:]]*[│┌└├]")))
+              (setq left (1- left)))
+            (forward-line 1)))
+        (> left 0)))))
+
+(defun crs--search-diff-header (regexp)
+  "Search forward for REGEXP, which matches the header lines of a diff.
+Like `re-search-forward', but passes over a line the diff adds that only
+reads like a file's header (`crs--added-row-p')."
+  (let ((found nil))
+    (while (and (setq found (re-search-forward regexp nil t))
+                (eq (char-after (match-beginning 0)) ?+)
+                (crs--added-row-p)))
+    found))
+
 ;;; Sections
 ;;
 ;; A review buffer is a run of sections, each under a heading line that
@@ -881,7 +920,7 @@ positions are final and the washer's painting is untouched."
         (goto-char (point-min))
         ;; Jump straight from file header to file header; files with no
         ;; annotations are skipped in one C-level regex search.
-        (while (re-search-forward file-header-re nil t)
+        (while (crs--search-diff-header file-header-re)
           (let* ((file (cond ((match-beginning 1) (string-trim (match-string-no-properties 1)))
                              ((match-beginning 2) (match-string-no-properties 2))
                              (t nil)))
@@ -891,7 +930,7 @@ positions are final and the washer's painting is untouched."
                     (line-map (cdr entry))
                     (file-end (save-excursion
                                 (forward-line 1)
-                                (if (re-search-forward file-header-re nil t)
+                                (if (crs--search-diff-header file-header-re)
                                     (match-beginning 0)
                                   (point-max))))
                     (head-line nil)
@@ -1069,8 +1108,10 @@ SHOW-FULL-COMMENTS if non-nil shows full comment blocks, otherwise shows compact
             (setq first-hunk-seen nil)
             (with-current-buffer result-buffer (insert line "\n")))
 
-           ;; Extract Filename
-           ((string-match "^\\+\\+\\+ b/\\(.*\\)" line)
+           ;; Extract Filename.  From the file's first hunk on, a line like
+           ;; this is one the diff adds.
+           ((and (not first-hunk-seen)
+                 (string-match "^\\+\\+\\+ b/\\(.*\\)" line))
             (setq current-file (match-string 1 line))
             (with-current-buffer result-buffer (insert line "\n")))
 
@@ -1245,9 +1286,10 @@ head, which still names it once the diff has been washed."
                          (match-string 1 line)
                        (match-string 2 line))
                 new-line nil))
-         ((string-match "^\\+\\+\\+ b/\\(.*\\)$" line)
-          (setq file (match-string 1 line)
-                new-line nil))
+         ;; From the file's first hunk on, a line like this is one it adds.
+         ((and (not new-line)
+               (string-match "^\\+\\+\\+ b/\\(.*\\)$" line))
+          (setq file (match-string 1 line)))
          ((string-prefix-p "@@ " line)
           (setq new-line (plist-get (crs--parse-hunk-header line) :new-start)))
          ;; Removed lines aren't in the head; added and context lines are.
@@ -1283,7 +1325,7 @@ after `crs--simplify-diff-headers' and before comments are inserted."
           (run-start nil))
       ;; Jump directly between file headers and @@ hunk headers in C, only
       ;; walking content lines inside files that actually have expanded lines.
-      (while (re-search-forward header-or-hunk-re nil t)
+      (while (crs--search-diff-header header-or-hunk-re)
         (let* ((start (match-beginning 0))
                (end (line-end-position)))
           (cond
@@ -1322,7 +1364,7 @@ after `crs--simplify-diff-headers' and before comments are inserted."
                   (when (and expanded-files file (gethash file expanded-files))
                     (let ((hunk-end (save-excursion
                                       (forward-line 1)
-                                      (if (re-search-forward header-or-hunk-re nil t)
+                                      (if (crs--search-diff-header header-or-hunk-re)
                                           (match-beginning 0)
                                         (point-max)))))
                       (forward-line 1)
@@ -1406,7 +1448,7 @@ SHOW-FULL-COMMENTS determines whether to show full content or indicators."
           (goto-char (point-min))
           ;; Jump straight from file header to file header; files without any
           ;; comments are skipped in one C-level regex search.
-          (while (re-search-forward file-header-re nil t)
+          (while (crs--search-diff-header file-header-re)
             (let* ((file (cond ((match-beginning 1) (match-string-no-properties 1))
                                ((match-beginning 2) (match-string-no-properties 2))
                                (t nil)))
@@ -1417,7 +1459,7 @@ SHOW-FULL-COMMENTS determines whether to show full content or indicators."
                       (pos-map (nth 2 entry))
                       (file-end (save-excursion
                                   (forward-line 1)
-                                  (if (re-search-forward file-header-re nil t)
+                                  (if (crs--search-diff-header file-header-re)
                                       (match-beginning 0)
                                     (point-max))))
                       (position 0)
@@ -1727,7 +1769,8 @@ Returns the line number, or nil if not found."
               (setq current-position 0))
 
              ;; Standard diff header
-             ((string-match "^\\+\\+\\+ b/\\(.*\\)" line)
+             ((and (string-match "^\\+\\+\\+ b/\\(.*\\)" line)
+                   (not (crs--added-row-p)))
               (setq target-file (match-string 1 line))
               (setq first-hunk-seen nil)
               (setq current-position 0))

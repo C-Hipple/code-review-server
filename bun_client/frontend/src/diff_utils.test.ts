@@ -505,3 +505,201 @@ describe('hunks that expansion leaves touching', () => {
         expect(parseDiff(twoFiles).some(l => l.coalesced)).toBe(false);
     });
 });
+
+// Removing `-- x` gives a row that starts with `---`, and adding `++ x` one
+// that starts with `+++`, as the lines of a file's header do.
+describe('changed lines that look like file headers', () => {
+    const LOOKALIKES = [
+        '--- comment',
+        '--- a/other.sql',
+        '--- /dev/null',
+        '---',
+        '---flag',
+        '+++ b/README.md',
+        '+++ README.md',
+        '+++ /dev/null',
+        '+++',
+        '+++i;',
+    ];
+
+    // Two hunks that each start and end with `row`, and another file.
+    const diffWith = (row: string) => {
+        const [first, second] =
+            row[0] === '-'
+                ? ['@@ -1,5 +1,2 @@', '@@ -11,3 +8,1 @@']
+                : ['@@ -1,2 +1,5 @@', '@@ -8,1 +11,3 @@'];
+        return [
+            'diff --git a/f.go b/f.go', // 0
+            '--- a/f.go',
+            '+++ b/f.go',
+            '',
+            first, // 4
+            row,
+            ' a',
+            row,
+            ' b',
+            row,
+            '',
+            second, // 11
+            row,
+            ' c',
+            row,
+            'diff --git a/g.go b/g.go', // 15
+            '--- a/g.go',
+            '+++ b/g.go',
+            '',
+            '@@ -1,1 +1,1 @@',
+            '-y',
+            '+z',
+            '',
+        ].join('\n');
+    };
+
+    for (const row of LOOKALIKES) {
+        const plain = `${row[0]}x`;
+        const asPlain = (lines: ParsedLine[]) =>
+            lines.map(l => (l.text === row ? { ...l, text: plain } : l));
+
+        test(`${row} reads like any other changed line`, () => {
+            expect(asPlain(parseDiff(diffWith(row)))).toEqual(parseDiff(diffWith(plain)));
+        });
+
+        // The header of an expanded hunk is replaced by one the server sends,
+        // which counts the lines put in.
+        for (const headers of ['replaced', 'kept'] as const) {
+            test(`${row} in expanded hunks, their headers ${headers}`, () => {
+                const expandAll = (diff: string) => {
+                    let grown = expand(diff, new Set(), 4, 'after', 2);
+                    grown = expand(grown.diff, grown.expanded, 13, 'before', 2);
+                    grown = expand(grown.diff, grown.expanded, 13, 'after', 2);
+                    if (headers === 'replaced') return grown;
+                    const lines = grown.diff.split('\n');
+                    [lines[4], lines[13]] = [diff.split('\n')[4], diff.split('\n')[11]];
+                    return { ...grown, diff: lines.join('\n') };
+                };
+                const got = expandAll(diffWith(row));
+                const want = expandAll(diffWith(plain));
+                const parsed = parseDiff(got.diff, got.expanded);
+                expect(asPlain(parsed)).toEqual(parseDiff(want.diff, want.expanded));
+
+                // What can be commented on is where it is without the expansion.
+                const positions = (lines: ParsedLine[]) =>
+                    lines.filter(l => l.clickable).map(l => [l.file, l.text, l.pos]);
+                expect(positions(parsed)).toEqual(positions(parseDiff(diffWith(row))));
+            });
+        }
+    }
+
+    // With no `diff --git` line between files, only an exact count tells a
+    // hunk's last row from the header below it.
+    test('a hunk has the lines its header counts', () => {
+        const parsed = parseDiff(
+            [
+                '--- a/one.sql',
+                '+++ b/one.sql',
+                '@@ -3 +3 @@', // a line on each side
+                '--- old',
+                '\\ No newline at end of file', // on neither
+                '+++ new',
+                '\\ No newline at end of file',
+                '--- a/two.sql',
+                '+++ b/two.sql',
+                '@@ -0,0 +1,3 @@', // no old lines
+                '+++ b/README.md',
+                '+a',
+                '+++ c',
+                '--- a/three.sql',
+                '+++ b/three.sql',
+                '@@ -1,3 +1,2 @@',
+                '--- a',
+                ' b', // on both
+                '--- c',
+                '+++ d',
+                '--- a/four.sql',
+                '+++ b/four.sql',
+                '@@ -1,1 +0,0 @@', // no new lines
+                '--- e',
+                '',
+            ].join('\n')
+        );
+        expect(
+            parsed
+                .filter(l => l.lineType !== 'hunk')
+                .map(l => [l.file, l.text, l.pos, l.oldLineNo ?? null, l.newLineNo ?? null])
+        ).toEqual([
+            ['one.sql', 'one.sql', 0, null, null],
+            ['one.sql', '--- old', 1, 3, null],
+            ['one.sql', '+++ new', 2, null, 3],
+            ['two.sql', 'two.sql', 0, null, null],
+            ['two.sql', '+++ b/README.md', 1, null, 1],
+            ['two.sql', '+a', 2, null, 2],
+            ['two.sql', '+++ c', 3, null, 3],
+            ['three.sql', 'three.sql', 0, null, null],
+            ['three.sql', '--- a', 1, 1, null],
+            ['three.sql', ' b', 2, 2, 1],
+            ['three.sql', '--- c', 3, 3, null],
+            ['three.sql', '+++ d', 4, null, 2],
+            ['four.sql', 'four.sql', 0, null, null],
+            ['four.sql', '--- e', 1, 1, null],
+        ]);
+    });
+
+    const rowsRead = (diff: string[]) =>
+        parseDiff(diff.join('\n'))
+            .filter(l => l.lineType !== 'hunk')
+            .map(l => [l.file, l.lineType, l.text, l.pos]);
+
+    test('rows past the lines a header counts are shown unless they look like one', () => {
+        expect(
+            rowsRead([
+                'diff --git a/f.go b/f.go',
+                '--- a/f.go',
+                '+++ b/f.go',
+                '@@ -1,1 +1,1 @@',
+                '--- one',
+                '+++ two',
+                ' three',
+                '-four',
+                '+five',
+                '--- six',
+                '+++seven',
+                '+++ b/g.go',
+                '@@ -1,1 +1,1 @@',
+                '-a',
+                '',
+            ])
+        ).toEqual([
+            ['f.go', 'file-header', 'f.go', 0],
+            ['f.go', 'deletion', '--- one', 1],
+            ['f.go', 'addition', '+++ two', 2],
+            ['f.go', 'code', ' three', 3],
+            ['f.go', 'deletion', '-four', 4],
+            ['f.go', 'addition', '+five', 5],
+            ['g.go', 'file-header', 'g.go', 0],
+            ['g.go', 'deletion', '-a', 1],
+        ]);
+    });
+
+    test('a hunk shorter than its header says ends with its file', () => {
+        expect(
+            rowsRead([
+                'diff --git a/f.go b/f.go',
+                '--- a/f.go',
+                '+++ b/f.go',
+                '@@ -1,9 +1,9 @@',
+                '-one',
+                'diff --git a/g.go b/g.go',
+                '--- a/g.go',
+                '+++ b/g.go',
+                '@@ -1,1 +1,1 @@',
+                '-a',
+                '',
+            ])
+        ).toEqual([
+            ['f.go', 'file-header', 'f.go', 0],
+            ['f.go', 'deletion', '-one', 1],
+            ['g.go', 'file-header', 'g.go', 0],
+            ['g.go', 'deletion', '-a', 1],
+        ]);
+    });
+});

@@ -374,6 +374,9 @@ misplaces comments:
   a position (matching the server's reset to 0); every subsequent hunk header does,
   but hunk headers are never valid comment targets.
 - A file header carries `pos: 0`, which is how a whole-file comment is expressed.
+- A changed line can look like a file header: removing `-- a/b` gives `--- a/b`, and
+  adding `++ b/c` gives `+++ b/c`. Each hunk's lines are counted off its `@@` header,
+  and while it has some to come on a side, a `-` or `+` line is one of them.
 - Unrecognized lines default to `skip` and are dropped, so `git`'s metadata lines,
   `\ No newline at end of file`, and the trailing empty string from `split('\n')`
   never become phantom rows.

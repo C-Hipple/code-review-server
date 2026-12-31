@@ -3124,6 +3124,181 @@ Count 0 least of all: the server reads it as 20."
     (should (string-match-p "^ a6$" text))
     (should (= (crs-test--count "<C: bob>" text) 3))))
 
+;;; --- Added lines that look like a file's header ---
+;;
+;; Adding a line that starts with "++ b/" gives a row that starts with
+;; "+++ b/", as the header over a file's hunks does.
+
+(defconst crs-test--lookalike-payload
+  `((okay . t)
+    (metadata . ((number . 42) (title . "Widgets")))
+    (diff . ,(concat "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n"
+                     "@@ -1,1 +1,2 @@\n"
+                     "+++ b/notes.md\n"
+                     " a2\n"
+                     "@@ -3,5 +4,6 @@\n"
+                     " a4\n a5\n+a6\n a7\n a8\n a9\n"
+                     "diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n"
+                     "@@ -1,3 +1,4 @@\n"
+                     "+++ b/README.md\n"
+                     "--- a/old.md\n"
+                     " n2\n"
+                     "+n3\n"
+                     " n4\n"
+                     "@@ -8,1 +9,3 @@\n"
+                     "+++ b/b.txt\n"
+                     " n10\n"
+                     "+++ b/b.txt\n"
+                     "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n"
+                     "@@ -1,1 +1,2 @@\n b1\n+b2\n"))
+    (comments . [((id . "1") (author . "bob") (body . "n4-nit")
+                  (path . "notes.md") (position . "5"))
+                 ((id . "2") (author . "bob") (body . "n10-nit")
+                  (path . "notes.md") (position . "8"))
+                 ((id . "3") (author . "bob") (body . "b2-nit")
+                  (path . "b.txt") (position . "2"))])
+    (annotations . [((filename . "notes.md") (line . 4) (severity . "info")
+                     (content . "n4-lint") (plugin . "Lint"))
+                    ((filename . "notes.md") (line . 10) (severity . "info")
+                     (content . "n10-lint") (plugin . "Lint"))
+                    ((filename . "b.txt") (line . 2) (severity . "info")
+                     (content . "b2-lint") (plugin . "Lint"))])
+    (reviews . [])
+    (commits . []))
+  "A GetPR reply whose files add lines that read like other files' headers.
+a.md, which has no comments, adds one for notes.md, which has some, and
+notes.md adds some for b.txt and for a file the PR doesn't touch.  Lines
+5-8 of notes.md lie between its hunks.")
+
+(defmacro crs-test--with-lookalike-review (&rest body)
+  "Run BODY in a review buffer showing `crs-test--lookalike-payload'.
+Binds `buffer' and `sent' as `crs-test--with-hunks-review' does."
+  (declare (indent 0))
+  `(let ((crs-test--hunks-payload crs-test--lookalike-payload))
+     (crs-test--with-hunks-review
+       (with-current-buffer buffer ,@body))))
+
+(defun crs-test--check-lookalike-positions ()
+  "Check the position of every row of `crs-test--lookalike-payload' on show."
+  (dolist (row '(("a.md" 1 "+++ b/notes.md") ("a.md" 2 " a2") ("a.md" 4 " a4")
+                 ("a.md" 5 " a5") ("a.md" 6 "+a6") ("a.md" 9 " a9")
+                 ("notes.md" 1 "+++ b/README.md") ("notes.md" 2 "--- a/old.md")
+                 ("notes.md" 3 " n2") ("notes.md" 4 "+n3") ("notes.md" 5 " n4")
+                 ("notes.md" 7 "+++ b/b.txt") ("notes.md" 8 " n10") ("notes.md" 9 "+++ b/b.txt")
+                 ("b.txt" 1 " b1") ("b.txt" 2 "+b2")))
+    (pcase-let ((`(,file ,position ,text) row))
+      (let ((line (crs--find-position-in-diff file position)))
+        (should (equal (list row (and line t)) (list row t)))
+        (goto-char (point-min))
+        (forward-line (1- line))
+        (should (looking-at-p (concat (regexp-quote text) "\\(?: *<[CA]: .*\\)?$")))
+        (let ((ctx (crs--get-comment-context)))
+          (should (equal (nth 3 ctx) file))
+          (should (equal (nth 4 ctx) position)))))))
+
+(ert-deftest crs-test-lookalike-header-keeps-comments-and-annotations ()
+  "Comments and annotations stay on their lines around an added \"+++ b/\" row."
+  (crs-test--with-lookalike-review
+    (dolist (shown '(nil t))
+      (setq crs--buffer-show-comments shown
+            crs--buffer-show-annotations shown)
+      (crs--render-and-update buffer crs-test--lookalike-payload)
+      (crs-test--check-lookalike-positions)
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        (dolist (line '("n4" "n10" "b2"))
+          (if shown
+              ;; Each block is under its line, ahead of the diff's next one.
+              (dolist (what '("nit" "lint"))
+                (should (string-match-p
+                         (format "^[+ ]%s\n\\(?: +[│┌├└].*\n\\)*? +│ %s-%s" line line what)
+                         text))
+                (should (= (crs-test--count (format "│ %s-%s" line what) text) 1)))
+            (should (string-match-p (format "^[+ ]%s +<C: bob> +<A: Lint>$" line) text))))
+        (unless shown
+          (should (= (crs-test--count "<C: bob>" text) 3))
+          (should (= (crs-test--count "<A: Lint>" text) 3)))))))
+
+(ert-deftest crs-test-lookalike-header-in-an-expanded-hunk ()
+  "Expanding a hunk with an added \"+++ b/\" row leaves every position as it was."
+  (crs-test--with-lookalike-review
+    (crs-test--goto-line-matching "^ n2")
+    (crs-expand-hunk-after 2)
+    (funcall (nth 2 (car sent)) (crs-test--hunk-context-reply '("n5" "n6") "@@ -1,5 +1,6 @@"))
+    (crs-test--goto-line-matching "^ n6$")
+    (should (get-text-property (point) 'crs-expanded))
+    (crs-test--check-lookalike-positions)
+    ;; The hunk below the row is found, and grows too.
+    (crs-test--goto-line-matching "^ n10")
+    (crs-expand-hunk-before)
+    (should (equal (json-encode (nth 1 (car sent)))
+                   (concat "[{\"Owner\":\"acme\",\"Repo\":\"widgets\",\"Number\":42,"
+                           "\"Filename\":\"notes.md\",\"Side\":\"new\",\"AnchorLine\":9,"
+                           "\"Direction\":\"before\",\"Count\":2,\"OrigStart\":8,\"OrigLength\":1,"
+                           "\"NewStart\":9,\"NewLength\":3,\"HunkHeader\":\"\"}]")))
+    (funcall (nth 2 (car sent)) (crs-test--hunk-context-reply '("n7" "n8") "@@ -6,3 +7,5 @@"))
+    ;; The two now touch and are drawn as one.
+    (crs-test--goto-line-matching "^@@ -1,8 \\+1,11 @@$")
+    (crs-test--goto-line-matching "^@@ -6,3 \\+7,5 @@$")
+    (should (invisible-p (point)))
+    (crs-test--check-lookalike-positions)))
+
+(ert-deftest crs-test-lookalike-header-does-not-lend-its-file-hunks ()
+  "The hunks below an added \"+++ b/b.txt\" row aren't b.txt's."
+  (let ((diff (concat "diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n"
+                      "@@ -1,1 +1,2 @@\n+++ b/b.txt\n n2\n"
+                      "@@ -9,1 +10,1 @@\n-n9\n+n10\n"
+                      "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n"
+                      "@@ -20,1 +20,1 @@\n-b\n+c\n"))
+        (starts (lambda (diff file)
+                  (mapcar (lambda (hunk) (plist-get hunk :new-start))
+                          (crs--file-hunk-headers diff file)))))
+    (should (equal (funcall starts diff "notes.md") '(1 10)))
+    (should (equal (funcall starts diff "b.txt") '(20)))
+    (should (equal (crs--expand-hunk-in-diff diff "b.txt" 0 "after" '("b21") "@@ -20,2 +20,2 @@")
+                   (concat (string-replace "@@ -20,1 +20,1 @@" "@@ -20,2 +20,2 @@" diff)
+                           " b21\n")))
+    ;; Nor once lines the header doesn't count are spliced in above the row.
+    (should (equal (funcall starts
+                            (crs--expand-hunk-in-diff diff "notes.md" 0 "before" '("x" "y") nil)
+                            "notes.md")
+                   '(1 10)))))
+
+(ert-deftest crs-test-lookalike-header-in-the-string-renderer ()
+  "The string renderer puts comments on the same rows."
+  (let ((text (crs--render-diff (cdr (assq 'diff crs-test--lookalike-payload))
+                                (crs--index-comments
+                                 (cdr (assq 'comments crs-test--lookalike-payload))))))
+    (dolist (line '(" n4" " n10" "\\+b2"))
+      (should (string-match-p (format "^%s +<C: bob>$" line) text)))
+    (should (= (crs-test--count "<C: bob>" text) 3))))
+
+(ert-deftest crs-test-lookalike-header-past-a-hunks-lines-is-a-header ()
+  "With no \"diff --git\" lines to go by, a hunk ends where its header says."
+  (let ((diff (concat "--- a/a.txt\n+++ b/a.txt\n"
+                      "@@ -3 +3 @@\n-x\n+++ b/c.txt\n"
+                      "--- a/b.txt\n+++ b/b.txt\n"
+                      "@@ -0,0 +1,2 @@\n+++ b/c.txt\n+b2\n"
+                      "--- a/c.txt\n+++ b/c.txt\n"
+                      "@@ -7,3 +7,3 @@\n c7\n-c\n+++ b/a.txt\n c9\n"
+                      "--- a/d.txt\n+++ b/d.txt\n"
+                      "@@ -5,1 +5,0 @@\n-d\n")))
+    (dolist (hunk '(("a.txt" . 3) ("b.txt" . 1) ("c.txt" . 7) ("d.txt" . 5)))
+      (should (equal (mapcar (lambda (header) (plist-get header :new-start))
+                             (crs--file-hunk-headers diff (car hunk)))
+                     (list (cdr hunk)))))
+    (with-temp-buffer
+      (insert diff)
+      (dolist (row '(("a.txt" 2 5) ("b.txt" 1 9) ("b.txt" 2 10) ("c.txt" 1 14) ("c.txt" 3 16)
+                     ("c.txt" 4 17) ("d.txt" 1 21)))
+        (should (equal (crs--find-position-in-diff (nth 0 row) (nth 1 row)) (nth 2 row)))))))
+
+(ert-deftest crs-test-lookalike-header-below-a-short-hunk ()
+  "A hunk with fewer lines than its header says ends with its file."
+  (with-temp-buffer
+    (insert "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,9 +1,9 @@\n-x\n"
+            "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1,1 +1,1 @@\n-y\n+z\n")
+    (should (equal (crs--find-position-in-diff "b.txt" 2) 11))))
+
 ;;; --- Review chat (crs-chat.el) ---
 
 (defconst crs-test--chat-backends

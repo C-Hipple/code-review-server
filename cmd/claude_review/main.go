@@ -83,8 +83,14 @@ func isNumeric(s string) bool {
 
 func diffFilePaths(diff string) []string {
 	var paths []string
+	inHunk := false // where a "+++ b/" line is one the PR adds
 	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+++ b/") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk = false
+		case strings.HasPrefix(line, "@@ "):
+			inHunk = true
+		case !inHunk && strings.HasPrefix(line, "+++ b/"):
 			rest := line[len("+++ b/"):]
 			if i := strings.IndexByte(rest, '\t'); i >= 0 {
 				rest = rest[:i]

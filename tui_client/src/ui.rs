@@ -286,14 +286,45 @@ fn draw_pr_metadata(f: &mut Frame, area: Rect, app: &mut App) {
     f.render_widget(paragraph, area);
 }
 
-fn draw_pr_content(f: &mut Frame, area: Rect, app: &mut App) {
-    let content = &app.pr_content;
-    let lines: Vec<Line> = content
+/// How many lines a hunk has on each side, going by its header,
+/// `@@ -start,old +start,new @@`. A side that gives no length has one line.
+fn hunk_lengths(header: &str) -> Option<(usize, usize)> {
+    let length = |range: &str| match range.split_once(',') {
+        Some((_, length)) => length.parse().ok(),
+        None => Some(1),
+    };
+    let mut ranges = header.strip_prefix("@@ -")?.split(' ');
+    let old = length(ranges.next()?)?;
+    let new = length(ranges.next()?.strip_prefix('+')?)?;
+    Some((old, new))
+}
+
+/// The lines of a PR's text, those of its diff coloured.
+///
+/// A changed line can read like a file's header: removing the SQL comment
+/// `-- a/b` gives `--- a/b`, and adding `++ b/c` gives `+++ b/c`. So each
+/// hunk's lines are counted off its header, and while it still has some to
+/// come on a side, a `-` or `+` line is one of them.
+fn content_lines(content: &str) -> Vec<Line<'_>> {
+    let (mut old_left, mut new_left) = (0, 0);
+    content
         .lines()
         .map(|line| {
-            let style = if line.starts_with('+') && !line.starts_with("+++") {
+            let added = line.starts_with('+') && (new_left > 0 || !line.starts_with("+++"));
+            let removed = line.starts_with('-') && (old_left > 0 || !line.starts_with("---"));
+            if line.starts_with("@@") {
+                (old_left, new_left) = hunk_lengths(line).unwrap_or((0, 0));
+            } else if line.starts_with("diff ") {
+                (old_left, new_left) = (0, 0);
+            } else {
+                let unchanged = line.starts_with(' ');
+                old_left = old_left.saturating_sub(usize::from(removed || unchanged));
+                new_left = new_left.saturating_sub(usize::from(added || unchanged));
+            }
+
+            let style = if added {
                 Style::default().fg(Color::Green)
-            } else if line.starts_with('-') && !line.starts_with("---") {
+            } else if removed {
                 Style::default().fg(Color::Red)
             } else if line.starts_with("@@") {
                 Style::default().fg(Color::Cyan)
@@ -307,9 +338,11 @@ fn draw_pr_content(f: &mut Frame, area: Rect, app: &mut App) {
             };
             Line::from(Span::styled(line, style))
         })
-        .collect();
+        .collect()
+}
 
-    let paragraph = Paragraph::new(lines)
+fn draw_pr_content(f: &mut Frame, area: Rect, app: &mut App) {
+    let paragraph = Paragraph::new(content_lines(&app.pr_content))
         .block(Block::default().borders(Borders::ALL).title(" Content "))
         .wrap(Wrap { trim: false })
         .scroll((app.pr_scroll, 0));
@@ -389,4 +422,87 @@ fn draw_plugin_output(f: &mut Frame, area: Rect, app: &mut App) {
         .wrap(Wrap { trim: false })
         .scroll((app.plugin_scroll, 0));
     f.render_widget(paragraph, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The colour of each line of `content`, beside it.
+    fn colours(content: &str) -> Vec<(&str, Option<Color>)> {
+        content
+            .lines()
+            .zip(content_lines(content))
+            .map(|(text, line)| (text, line.spans[0].style.fg))
+            .collect()
+    }
+
+    const ADDED: Option<Color> = Some(Color::Green);
+    const REMOVED: Option<Color> = Some(Color::Red);
+    const HUNK: Option<Color> = Some(Color::Cyan);
+    const HEADER: Option<Color> = Some(Color::Yellow);
+
+    /// Removing `-- x` gives a line that starts with `---`, and adding `++ x`
+    /// one that starts with `+++`, as the lines of a file's header do.
+    #[test]
+    fn test_changed_lines_that_look_like_headers_are_coloured() {
+        let expected = vec![
+            ("diff --git a/a.sql b/a.sql", HEADER),
+            ("index 1111111..2222222 100644", HEADER),
+            ("--- a/a.sql", None),
+            ("+++ b/a.sql", None),
+            ("", None),
+            ("@@ -1,4 +1,3 @@ first", HUNK),
+            ("--- a/old.sql", REMOVED),
+            ("+++ b/README.md", ADDED),
+            (" same", None),
+            ("----", REMOVED),
+            ("---", REMOVED),
+            ("+++x;", ADDED),
+            ("", None),
+            ("@@ -9 +8 @@", HUNK),
+            ("--- one line", REMOVED),
+            ("\\ No newline at end of file", None),
+            ("+++ on each side", ADDED),
+            ("diff --git a/b.sql b/b.sql", HEADER),
+            ("--- a/b.sql", None),
+            ("+++ b/b.sql", None),
+            ("", None),
+            ("@@ -0,0 +1,2 @@", HUNK),
+            ("+++ b/a.sql", ADDED),
+            ("+last", ADDED),
+        ];
+        let content: Vec<&str> = expected.iter().map(|(text, _)| *text).collect();
+        assert_eq!(colours(&content.join("\n")), expected);
+    }
+
+    /// A hunk ends where its header says, or with its file. Past its lines, a
+    /// changed one is coloured unless it looks like a header.
+    #[test]
+    fn test_lines_past_a_hunk_are_not_its_own() {
+        let expected = vec![
+            ("--- a/a.sql", None),
+            ("+++ b/a.sql", None),
+            ("@@ -1,2 +1,2 @@", HUNK),
+            (" same", None),
+            ("--- old", REMOVED),
+            ("+++ new", ADDED),
+            ("--- a/b.sql", None),
+            ("+++ b/b.sql", None),
+            ("@@ -1 +1 @@", HUNK),
+            ("--- old", REMOVED),
+            ("+++ new", ADDED),
+            ("-more", REMOVED),
+            ("+more", ADDED),
+            ("--- a/c.sql", None),
+            ("+++ b/c.sql", None),
+            ("@@ -1,9 +1,9 @@", HUNK),
+            ("-short", REMOVED),
+            ("diff --git a/d.sql b/d.sql", HEADER),
+            ("--- a/d.sql", None),
+            ("+++ b/d.sql", None),
+        ];
+        let content: Vec<&str> = expected.iter().map(|(text, _)| *text).collect();
+        assert_eq!(colours(&content.join("\n")), expected);
+    }
 }

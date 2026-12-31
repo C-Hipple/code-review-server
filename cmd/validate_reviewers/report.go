@@ -260,7 +260,6 @@ func (r report) full(dir string) string {
 	b.WriteString("\n## What this doesn't show\n\n" +
 		"- Whether a rating was right for the right reason: read the plugins' reports, linked above, for that.\n" +
 		"- How steady the ratings are. A model can rate the same pull request differently the next time: `--fresh` asks for everything again.\n" +
-		"- What was known at the time: a pull request's description is as it reads now, which may be after the review.\n" +
 		"- Much about small differences: with this many pull requests, one of them moves these numbers by several points.\n")
 	return b.String()
 }

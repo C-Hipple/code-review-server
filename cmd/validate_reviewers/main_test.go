@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crs/ai"
 	"crs/config"
@@ -27,7 +28,7 @@ import (
 // stand-in for GitHub, and two scripts for plugins.
 //
 //	#1 adds a search with an SQL injection, which its review found and a later
-//	   commit fixed before the merge
+//	   commit fixed before the merge; its title and description say so by now
 //	#2 adds a cache nothing empties, which its review found; merged as it was,
 //	   with a merge commit where the others were squashed
 //	#3 changes the README; nobody reviewed it
@@ -38,6 +39,9 @@ type fixture struct {
 	opts   options
 	api    *github.Client
 	heads  map[string]string
+	// earlier is what GitHub's GraphQL API answers about a pull request's title
+	// and description over time, by its number. The others never changed theirs.
+	earlier map[int]string
 	// asked counts the requests to GitHub, and decided the decisions made.
 	asked, decided atomic.Int32
 }
@@ -54,7 +58,13 @@ func newFixture(t *testing.T) *fixture {
 	t.Setenv("GIT_CONFIG_COUNT", "0")
 	t.Setenv("GEMINI_API_KEY", "test")
 	dir := t.TempDir()
-	f := &fixture{t: t, origin: filepath.Join(dir, "acme", "widgets"), heads: map[string]string{}}
+	f := &fixture{t: t, origin: filepath.Join(dir, "acme", "widgets"), heads: map[string]string{}, earlier: map[int]string{
+		1: `{"data": {"repository": {"pullRequest": {
+			"userContentEdits": {"nodes": [
+				{"editedAt": "2026-01-02T05:30:00Z", "diff": "What it does, now without the injection."},
+				{"editedAt": "2026-01-02T03:04:05Z", "diff": "What it does."}]},
+			"timelineItems": {"nodes": [{"createdAt": "2026-01-02T05:31:00Z", "previousTitle": "Search | widgets"}]}}}}}`,
+	}}
 
 	f.git("", "init", "--quiet", "--initial-branch=main", f.origin)
 	f.git(f.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
@@ -114,6 +124,8 @@ func (f *fixture) git(dir string, args ...string) string {
 	f.t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=Alice", "-c", "user.email=alice@example.com"}, args...)...)
 	cmd.Dir = dir
+	// Every commit was made before its pull request was opened.
+	cmd.Env = append(os.Environ(), "GIT_COMMITTER_DATE=2026-01-02T03:00:00Z", "GIT_AUTHOR_DATE=2026-01-02T03:00:00Z")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		f.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -180,9 +192,27 @@ func (f *fixture) ran() []string {
 	return slices.DeleteFunc(lines, func(l string) bool { return l == "" })
 }
 
-// serve answers as GitHub's REST API would.
+// serve answers as GitHub's APIs would.
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.asked.Add(1)
+	if r.URL.Path == "/graphql" {
+		var asked struct {
+			Variables struct {
+				Owner, Name string
+				Number      int
+			} `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil || !strings.EqualFold(asked.Variables.Owner+"/"+asked.Variables.Name, "acme/widgets") {
+			f.t.Errorf("a GraphQL request about %+v, %v", asked.Variables, err)
+		}
+		answer := cmp.Or(f.earlier[asked.Variables.Number], `{"data": {"repository": {"pullRequest": {"userContentEdits": null, "timelineItems": {"nodes": []}}}}}`)
+		if strings.HasPrefix(answer, "401") {
+			w.WriteHeader(http.StatusUnauthorized)
+			answer = strings.TrimPrefix(answer, "401")
+		}
+		_, _ = w.Write([]byte(answer))
+		return
+	}
 	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	pull := func(number int, title, branch, head string, more map[string]any) map[string]any {
 		pr := map[string]any{
@@ -199,7 +229,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		return pr
 	}
 	pulls := map[string]map[string]any{
-		"1": pull(1, "Search | widgets", "alice/search", "1.2", nil),
+		"1": pull(1, "Search widgets safely", "alice/search", "1.2", map[string]any{"body": "What it does, now without the injection."}),
 		"2": pull(2, "Cache widgets", "bob/cache", "2.1", nil),
 		"3": pull(3, "Say what it is", "carol/readme", "3.1", nil),
 		"4": pull(4, "Count widgets", "dave/count", "4.1", map[string]any{"state": "open", "merge_commit_sha": "0123456789012345678901234567890123456789"}),
@@ -530,6 +560,50 @@ func TestChoose(t *testing.T) {
 		if !slices.Equal(got, tc.want) || (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("choose(%q, %d) = %v, %v; want %v, %q", tc.prs, tc.count, got, err, tc.want, tc.wantErr)
 		}
+	}
+}
+
+// TestAsItRead: what a pull request says of itself is taken from when the
+// commit to judge was its last. That one was made at 03:00.
+func TestAsItRead(t *testing.T) {
+	f := newFixture(t)
+	history := func(edits, renames string) string {
+		return `{"data": {"repository": {"pullRequest": {"userContentEdits": {"nodes": [` + edits + `]}, "timelineItems": {"nodes": [` + renames + `]}}}}}`
+	}
+	for name, tc := range map[string]struct {
+		opened, answer   string
+		title, body, err string
+	}{
+		"never changed": {opened: "02:00", answer: history("", ""), title: "Now", body: "now"},
+		"edited before the commit and after it": {opened: "02:00", answer: history(
+			`{"editedAt": "2026-01-02T03:10:00Z", "diff": "after"}, {"editedAt": "2026-01-02T02:30:00Z", "diff": "before"}, {"editedAt": "2026-01-02T02:00:00Z", "diff": "first"}`, ""),
+			title: "Now", body: "before"},
+		"opened after the commit": {opened: "03:05", answer: history(
+			`{"editedAt": "2026-01-02T03:10:00Z", "diff": "after"}, {"editedAt": "2026-01-02T03:05:00Z", "diff": "first"}`, ""),
+			title: "Now", body: "first"},
+		"an edit somebody deleted": {opened: "02:00", answer: history(
+			`{"editedAt": "2026-01-02T02:30:00Z", "diff": null}, {"editedAt": "2026-01-02T02:00:00Z", "diff": "first"}`, ""),
+			title: "Now", body: "first"},
+		"renamed": {opened: "02:00", answer: history("",
+			`{"createdAt": "2026-01-02T02:30:00Z", "previousTitle": "First"}, {"createdAt": "2026-01-02T03:10:00Z", "previousTitle": "Then"}, {"createdAt": "2026-01-02T03:20:00Z", "previousTitle": "Later"}`),
+			title: "Then", body: "now"},
+		"an error":   {opened: "02:00", answer: `{"data": null, "errors": [{"message": "something went wrong"}]}`, err: "something went wrong"},
+		"no sign-in": {opened: "02:00", answer: `401{"message": "Requires authentication"}`, err: "CRS_GITHUB_TOKEN"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.earlier[2] = tc.answer
+			pr := pullRequest{Number: 2, Title: "Now", Body: "now", Head: f.heads["2.1"], Created: "2026-01-02T" + tc.opened + ":00Z"}
+			err := repository{owner: "acme", name: "widgets", dir: f.origin, github: f.api}.asItRead(t.Context(), &pr)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Errorf("err = %v, want one about %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil || pr.Title != tc.title || pr.Body != tc.body {
+				t.Errorf("it read %q, %q, %v; want %q, %q", pr.Title, pr.Body, err, tc.title, tc.body)
+			}
+		})
 	}
 }
 

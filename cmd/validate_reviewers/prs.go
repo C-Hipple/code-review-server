@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,10 +19,10 @@ import (
 
 // pullRequest is a past pull request as its reviewer first saw it.
 type pullRequest struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	// Body is the description as it is now. It may have been edited since the
-	// review, which nothing here can tell.
+	Number int `json:"number"`
+	// Title and Body, the description, are as they read when Head was the pull
+	// request's last commit (asItRead).
+	Title   string `json:"title"`
 	Body    string `json:"body"`
 	Author  string `json:"author"`
 	URL     string `json:"url"`
@@ -162,7 +164,96 @@ func (r repository) pullRequest(ctx context.Context, number int, head string) (p
 	if pr.Base, err = git(ctx, r.dir, "merge-base", base, pr.Head); err != nil {
 		return pullRequest{}, fmt.Errorf("finding where it began: %w", err)
 	}
+	if err := r.asItRead(ctx, &pr); err != nil {
+		return pullRequest{}, fmt.Errorf("finding what it said of itself then: %w", err)
+	}
 	return pr, r.diff(ctx, &pr)
+}
+
+// earlierText asks for what a pull request's description and title have been.
+// Each edit has the description as it left it, in a field called diff, and the
+// first one is how it began; one that was never edited has none.
+const earlierText = `query($owner: String!, $name: String!, $number: Int!) {
+	repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+		userContentEdits(first: 100) { nodes { editedAt diff } }
+		timelineItems(first: 100, itemTypes: [RENAMED_TITLE_EVENT]) { nodes { ... on RenamedTitleEvent { createdAt previousTitle } } }
+	} }
+}`
+
+// asItRead puts back the title and the description the pull request had when its
+// head was made, or when it was opened if that came after. Authors bring both up
+// to date with what a review had them change, so as they read now they can give
+// away what it found.
+//
+// Only GitHub's GraphQL API has them, and that one wants a token.
+func (r repository) asItRead(ctx context.Context, pr *pullRequest) error {
+	committed, err := git(ctx, r.dir, "show", "--no-patch", "--format=%cI", pr.Head)
+	if err != nil {
+		return err
+	}
+	then, err := time.Parse(time.RFC3339, committed)
+	if err != nil {
+		return err
+	}
+	if opened, err := time.Parse(time.RFC3339, pr.Created); err == nil && opened.After(then) {
+		then = opened
+	}
+
+	req, err := r.github.NewRequest(http.MethodPost, "graphql", map[string]any{
+		"query": earlierText, "variables": map[string]any{"owner": r.owner, "name": r.name, "number": pr.Number},
+	})
+	if err != nil {
+		return err
+	}
+	var answer struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					Edits struct {
+						Nodes []struct {
+							At   time.Time `json:"editedAt"`
+							Body *string   `json:"diff"` // null for an edit somebody deleted
+						} `json:"nodes"`
+					} `json:"userContentEdits"`
+					Renames struct {
+						Nodes []struct {
+							At  time.Time `json:"createdAt"`
+							Was string    `json:"previousTitle"`
+						} `json:"nodes"`
+					} `json:"timelineItems"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	resp, err := r.github.Do(ctx, req, &answer)
+	switch {
+	case err != nil && resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden):
+		return fmt.Errorf("GitHub only says so to a token it knows (CRS_GITHUB_TOKEN): %w", err)
+	case err != nil:
+		return err
+	case len(answer.Errors) > 0:
+		return errors.New(answer.Errors[0].Message)
+	}
+
+	// The description as it began, and as each edit up to then left it.
+	edits := answer.Data.Repository.PullRequest.Edits.Nodes
+	slices.Reverse(edits) // they come newest first
+	for i, edit := range edits {
+		if edit.Body != nil && (i == 0 || !edit.At.After(then)) {
+			pr.Body = *edit.Body
+		}
+	}
+	// The title the first renaming since then took away.
+	for _, rename := range answer.Data.Repository.PullRequest.Renames.Nodes {
+		if rename.At.After(then) {
+			pr.Title = rename.Was
+			break
+		}
+	}
+	return nil
 }
 
 // firstReviewed is the commit the first review by anyone but the author looked

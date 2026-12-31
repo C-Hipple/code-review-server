@@ -577,7 +577,7 @@ Behavior worth reproducing:
   (whatever was announced while it was down never arrives). Reads go one at a
   time — announcements that land mid-read ask for one more — and only the latest
   read's reply is applied. A re-run that never lands stops reading as `pending`
-  after six minutes (the server stops a plugin after five).
+  after eleven minutes (the server stops a plugin after ten).
 
 ### 3.10 Plugin annotations in the diff (`annotation_utils.ts`)
 

@@ -433,7 +433,7 @@ Annotations are listed beneath the body, sorted by file and line. The extension 
 
 ## Long-Running Plugins
 
-Some plugins start work that takes much longer than a plugin run should, such as a CI job, a remote agent or a queued analysis. The server stops a plugin after five minutes, so rather than wait, such a plugin answers as soon as the job has started, with an **intermediate response**. The server then polls the plugin until the result is ready.
+Some plugins start work that takes much longer than a plugin run should, such as a CI job, a remote agent or a queued analysis. The server stops a plugin after ten minutes, so rather than wait, such a plugin answers as soon as the job has started, with an **intermediate response**. The server then polls the plugin until the result is ready.
 
 ### Intermediate Responses
 
@@ -463,7 +463,7 @@ The server stores an intermediate response as the plugin's result for the PR's h
 
 - **Another intermediate response**: the job is still going. If it says anything new (a different body or token), it replaces the stored response, and its token is the one handed back next time. Polling goes on.
 - **Anything else**, whether a contract document without `result_state` or plain text: the job is done. The answer is stored as the plugin's result, with status `success`, exactly as a run's output would be. Polling ends.
-- **A non-zero exit, or the five-minute timeout**: the run failed. The poll's error is stored as the result, with status `error`, and polling ends. If a check fails for a passing reason (the job's API briefly unreachable, say), the plugin should answer intermediate again rather than fail.
+- **A non-zero exit, or the ten-minute timeout**: the run failed. The poll's error is stored as the result, with status `error`, and polling ends. If a check fails for a passing reason (the job's API briefly unreachable, say), the plugin should answer intermediate again rather than fail.
 
 Polling also ends, without writing anything, when something else replaces the stored result. That happens when `RerunPlugins` clears it (the rerun starts a new job), or when a run at a newer head replaces it after a push. A job started for a head the PR has moved past is abandoned: the plugin isn't told to cancel it. Polling also gives up after six hours of intermediate answers and stores an `error` saying so, so that a job that never finishes, or a plugin that never says it has, isn't polled forever.
 
@@ -480,7 +480,7 @@ The result keeps the call type of the run that started the job. An [auto-approve
 A poll lives in the server's memory, but the intermediate response it follows is stored, so polling survives the server:
 
 - A server resumes polling as it starts, for every intermediate result at its PR's current head. The plugin's inputs are read from the caches, as a rerun's are.
-- A server running a PR's plugins takes over polling a result that no poll has rewritten for six and a half minutes. A poll rewrites the result every time, even when the answer hasn't changed, so a result that old means the server that was polling it has exited.
+- A server running a PR's plugins takes over polling a result that no poll has rewritten for eleven and a half minutes. A poll rewrites the result every time, even when the answer hasn't changed, so a result that old means the server that was polling it has exited.
 
 Several servers can run at once against one database (the web client's and Emacs's, say), so a server that starts up may take over a result another one is still polling. Only one of them keeps polling it. Each poll's write requires the result to be exactly as that poll last saw it, so the first poll to write moves it on, and the other stops.
 

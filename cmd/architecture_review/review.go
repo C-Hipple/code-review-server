@@ -1,6 +1,9 @@
 package main
 
-import "crs/internal/reviewkit"
+import (
+	"crs/internal/pluginkit"
+	"crs/internal/reviewkit"
+)
 
 // architectureReviewer judges how a PR is built. Remarks about design are easy
 // to make and costly to act on, so its second phase asks each for a
@@ -33,10 +36,12 @@ func architectureReviewer(in reviewkit.Input) reviewkit.Reviewer {
 		Basis: reviewkit.Field{Name: "evidence", Label: "evidence",
 			Description: "Where it shows, with a file:line for each: the code that already does this, the neighbor that does it the other way, the rule as the repository states it."},
 		NeedsCheckout: true,
-		Areas: []reviewkit.Option{
+		Areas: []reviewkit.Area{
 			{Name: "dependency", Description: "a new third-party package or service"},
-			{Name: "interface", Description: "a change to an API, protocol, config format or plugin contract that others already use, or a new one that will be hard to take back. An optional field or setting added the way the others are is not one"},
-			{Name: "stored-data", Description: "a new or changed schema, file format or migration"},
+			{Name: "interface", Description: "a change to an API, protocol, config format or plugin contract that others already use, or a new one that will be hard to take back. An optional field or setting added the way the others are is not one",
+				Match: reviewkit.ByPath(pluginkit.IsInterfaceFile)},
+			{Name: "stored-data", Description: "a new or changed schema, file format or migration",
+				Match: reviewkit.ByPath(pluginkit.IsSchemaFile)},
 			{Name: "new-pattern", Description: "a new subsystem, or a way of doing things that later code will copy"},
 		},
 		Context: guidance(in),

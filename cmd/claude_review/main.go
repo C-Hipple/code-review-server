@@ -18,7 +18,7 @@ import (
 )
 
 const defaultModel = "sonnet"
-const defaultTimeoutSec = 270 // 4m30s — slightly under server's 5m
+const defaultTimeoutSec = 270 // 4m30s, well inside the server's ten minutes
 
 const allowedTools = "Read,Grep,Glob,WebFetch," +
 	"Bash(git log:*),Bash(git blame:*),Bash(git diff:*),Bash(git show:*)," +

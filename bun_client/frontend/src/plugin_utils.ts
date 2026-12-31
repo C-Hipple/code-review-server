@@ -167,10 +167,10 @@ export function isPluginPending(plugin: PluginResult | undefined): boolean {
 
 /**
  * Stop standing in for a re-run's result after this long without one: the
- * server stops a plugin after five minutes, so a re-run that hasn't landed by
+ * server stops a plugin after ten minutes, so a re-run that hasn't landed by
  * then was lost (a server restart) or never started.
  */
-export const MAX_RERUN_WAIT_MS = 6 * 60 * 1000;
+export const MAX_RERUN_WAIT_MS = 11 * 60 * 1000;
 
 /**
  * The output to show while re-runs are awaited. A re-run deletes the plugin's

@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	// runTimeout keeps the run inside the server's five-minute plugin
-	// timeout, with room to write the report.
+	// runTimeout keeps the run well inside the ten minutes the server gives a
+	// plugin.
 	runTimeout = 4*time.Minute + 15*time.Second
 	// decideTimeout bounds the decision after the agent is done; the agent
 	// stops this much short of the run's deadline to leave it the time.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func reviewer() Reviewer {
 		Severity: Scale{Info: "a small one", Warning: "a medium one", Error: "a large one"},
 		Topic:    Field{Name: "category", Label: "category", Description: "Which kind.", Values: []Option{{"access", "who gets in"}, {"leak", "what gets out"}}},
 		Basis:    Field{Name: "evidence", Label: "evidence", Description: "What shows it."},
-		Areas:    []Option{{"authorization", "who may do what"}},
+		Areas:    []Area{{Name: "authorization", Description: "who may do what"}},
 		Notes:    "What you checked.", Assessment: "How the widgets are.",
 	}
 }
@@ -156,7 +157,7 @@ func TestRating(t *testing.T) {
 		"a warning":               {scripted.Says(submit(line("info"))), scripted.Says(verdicts(confirm(1, "warning", ""))), "concerns", "1 warning, at `api/invoices.go:12`: It leaks."},
 		"an error":                {scripted.Says(submit(line("info"))), scripted.Says(verdicts(confirm(1, "error", ""))), "block", "1 error, at `api/invoices.go:12`: It leaks."},
 		"the severity left alone": {scripted.Says(submit(line("error"))), scripted.Says(verdicts(confirm(1, "", ""))), "block", "1 error"},
-		"an error dismissed":      {scripted.Says(submit(line("error"))), scripted.Says(verdicts(reject(1, "no"))), "pass", "No widget problems found. Mostly fine."},
+		"an error dismissed":      {scripted.Says(submit(line("error"))), scripted.Says(verdicts(reject(1, "no"))), "pass", "No widget problems found. 1 finding dismissed on validation, the first at `api/invoices.go:12`: no. Mostly fine."},
 		"a failed validation":     {scripted.Says(submit(line("error"))), scripted.Says(), "concerns", "1 finding could not be validated, the first at `api/invoices.go:12`: It leaks."},
 		"suggestions unvalidated": {scripted.Says(submit(line("info"))), scripted.Says(), "pass", "No widget problems found."},
 		"a severity made up":      {scripted.Says(submit(line("critical"))), scripted.Says(), "concerns", "could not be validated"},
@@ -204,7 +205,17 @@ func TestAFindingWithoutAVerdict(t *testing.T) {
 	}
 	wantRating(t, response, "pass")
 
+	// Nor is it dismissed without a word on why.
+	validate = scripted.Says(verdicts(reject(1, " "), reject(2, "no")), verdicts(reject(1, "it is redacted"), reject(2, "no")))
+	response = mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(two), validate)
+	if got := validate.Results[0][0].Content; !strings.Contains(got, "no verdict for finding(s) 1; give one for every id from 1 to 2, with the reason for a rejection") {
+		t.Errorf("the validator was told %q", got)
+	}
+	wantRating(t, response, "pass")
+
 	r.Validate.MaxTurns = 1
+	wantRating(t, mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(two), scripted.Says(verdicts(reject(1, ""), reject(2, "no")))),
+		"concerns", "1 finding could not be validated, the first at `api/invoices.go:11`: First.")
 	response = mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(two), scripted.Says(partial))
 	wantRating(t, response, "concerns", "1 finding could not be validated, the first at `api/invoices.go:12`: Second.")
 	wantBody(t, response, "### Unconfirmed findings (1)", "- not validated: the validation gave no verdict on it\n", "### Dismissed on validation (1)")
@@ -414,8 +425,25 @@ func TestPrompts(t *testing.T) {
 	}
 }
 
+// checkout is a repository of one file.
+func checkout(t *testing.T) *pluginkit.Workspace {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := pluginkit.NewWorkspace(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return workspace
+}
+
+var readMain = scripted.Call("read_file", `{"path": "main.go"}`)
+
 // TestAReviewThatNeedsTheCheckout: a diff that looks fine on its own says
-// little about whether the change fits the code around it.
+// little about the code around it, so a review that didn't have that, or had it
+// and never looked, isn't a pass.
 func TestAReviewThatNeedsTheCheckout(t *testing.T) {
 	r := reviewer()
 	r.NeedsCheckout = true
@@ -423,15 +451,135 @@ func TestAReviewThatNeedsTheCheckout(t *testing.T) {
 	wantRating(t, response, "concerns", "No widget problems found. The review had no checkout of the repository to read")
 	wantBody(t, response, "### Not looked at (1)\n\n- The review had no checkout")
 
-	workspace, err := pluginkit.NewWorkspace(t.TempDir(), false)
-	if err != nil {
-		t.Fatal(err)
+	in := Input{Diff: sampleDiff, Workspace: checkout(t)}
+	wantRating(t, mustRun(t, r, in, scripted.Says(readMain, submit())), "pass")
+
+	// It is told once, and listing files or a path that isn't there is no
+	// reading.
+	find := scripted.Says(scripted.Call("list_directory", `{}`), scripted.Call("read_file", `{"path": "gone.go"}`), submit(), submit())
+	response = mustRun(t, r, in, find)
+	if got := find.Results[2][0].Content; !strings.Contains(got, "you haven't read any of the code around the change") {
+		t.Errorf("an answer from the diff alone was met with %q", got)
 	}
-	wantRating(t, mustRun(t, r, Input{Diff: sampleDiff, Workspace: workspace}, scripted.Says(submit())), "pass")
+	wantRating(t, response, "concerns", "The review read none of the code around the change, though it had a checkout.")
+	wantRating(t, mustRun(t, r, in, scripted.Says(submit(), readMain, submit())), "pass")
+}
+
+// TestAReviewCutShortIsNoPass: a model made to answer on its last turn was
+// still looking.
+func TestAReviewCutShortIsNoPass(t *testing.T) {
+	r := reviewer()
+	r.Find.MaxTurns = 2
+	response := mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(scripted.Text("Let me think."), submit()))
+	wantRating(t, response, "concerns", "No widget problems found. The review was cut short: it ran out of turns, or of time")
+	wantBody(t, response, "### Not looked at (1)\n\n- The review was cut short")
+	wantRating(t, mustRun(t, r, Input{Diff: sampleDiff}, scripted.Says(submit())), "pass")
+}
+
+// TestAreasAreAlsoPickedOutByFile: a model that says nothing of a change to a
+// file whose name gives it away is no reason for nobody to look at it.
+func TestAreasAreAlsoPickedOutByFile(t *testing.T) {
+	r := reviewer()
+	r.Areas = append(r.Areas,
+		Area{Name: "ci", Description: "what CI runs", Match: ByPath(pluginkit.IsPipelineFile)},
+		Area{Name: "code", Description: "from elsewhere", Match: ByPath(pluginkit.IsLockfile, pluginkit.IsDependencyFile)})
+	mode := func(name string) string {
+		return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\nold mode 100644\nnew mode 100755\n", name)
+	}
+	diff := sampleDiff + mode(".github/workflows/ci.yml") + mode("go.mod") + mode("go.sum") + mode("web/package.json") + mode("web/bun.lock")
+
+	response := mustRun(t, r, Input{Diff: diff}, scripted.Says(submit()))
+	wantRating(t, response, "concerns", "No widget problems found. For a person to look at: **ci** (`.github/workflows/ci.yml`): picked out by the file, whatever the review made of it; **code** (")
+	wantBody(t, response, "### For a person to look at (2)\n\n- **ci** (`.github/workflows/ci.yml`): picked out by the file",
+		"- **code** (`go.mod`, `go.sum`, `web/package.json` and 1 more): picked out")
+
+	// What the model passed on under the area isn't said twice.
+	response = mustRun(t, r, Input{Diff: diff}, scripted.Says(scripted.Call(submitFindingsTool, `{"notes": "", "findings": [], "needs_human": [
+		{"area": "ci", "where": ".github/workflows/ci.yml:3", "why": "It runs on forks."}, {"area": "code", "where": "go.mod", "why": "It adds yaml."}]}`)))
+	wantBody(t, response, "### For a person to look at (3)\n\n- **ci** (`.github/workflows/ci.yml:3`): It runs on forks\n- **code** (`go.mod`): It adds yaml\n"+
+		"- **code** (`go.sum`, `web/package.json`, `web/bun.lock`): picked out")
+}
+
+// TestSecondLook: nothing found is what a review that did nothing finds too, so
+// one whose misses are costly has somebody else try to prove it wrong.
+func TestSecondLook(t *testing.T) {
+	r := reviewer()
+	r.SecondLook = true
+	in := Input{Diff: sampleDiff}
+	leak := finding("api/invoices.go", 12, "error", "It leaks.")
+
+	// What the second one finds is validated like anything else.
+	second := scripted.Says(submit(leak))
+	response := mustRun(t, r, in, scripted.Says(submit()), second, scripted.Says(verdicts(confirm(1, "error", ""))))
+	wantRating(t, response, "block", "1 error, at `api/invoices.go:12`: It leaks.")
+	wantBody(t, response, "_Reviewed by Gemini: review 1 turns / 1 tool calls, second look 1 turns / 1 tool calls, validation 1 turns / 1 tool calls._")
+	for _, want := range []string{"Look for widgets.\n\n## Second Look\n\n", "found no widget problems that should hold it up. Their account of it:\n\n> Read it all.\n\nEither", "prove them wrong", "+    12 | "} {
+		if !strings.Contains(second.Users[0], want) {
+			t.Errorf("the second look's prompt misses %q:\n%s", want, second.Users[0])
+		}
+	}
+	if !strings.HasPrefix(second.System, "You find widgets.") {
+		t.Errorf("system = %q", second.System)
+	}
+
+	// What the first one found is settled before it, and a false alarm or a
+	// suggestion is no reason to skip it. It is told of them, and adds to them.
+	first := submit(finding("logo.png", 0, "info", "Compress it."), finding("api/invoices.go", 11, "error", "It crashes."))
+	second = scripted.Says(submit(leak))
+	response = mustRun(t, r, in, scripted.Says(first), scripted.Says(verdicts(confirm(1, "info", ""), reject(2, "nil is handled"))),
+		second, scripted.Says(verdicts(confirm(1, "error", ""))))
+	wantRating(t, response, "block", "1 error and 1 suggestion. The worst, at `api/invoices.go:12`: It leaks.")
+	wantBody(t, response, "### Widget problems (2)", "It leaks.", "Compress it.", "### Dismissed on validation (1)", "dismissed: nil is handled",
+		"second look 1 turns / 1 tool calls, validation 2 turns / 2 tool calls._")
+	for _, want := range []string{"dealt with, so don't report it again:\n\n- `logo.png`: Compress it. (a suggestion, passed on)\n- `api/invoices.go:11`: It crashes. (dismissed: nil is handled)\n"} {
+		if !strings.Contains(second.Users[0], want) {
+			t.Errorf("the second look's prompt misses %q:\n%s", want, second.Users[0])
+		}
+	}
+
+	// What it found counts too when nobody could validate it.
+	response = mustRun(t, r, in, scripted.Says(submit(leak)), scripted.Says(verdicts(reject(1, "it is redacted"))),
+		scripted.Says(submit(finding("api/invoices.go", 11, "error", "It crashes."))))
+	wantRating(t, response, "concerns", "1 finding could not be validated, the first at `api/invoices.go:11`: It crashes.")
+	wantBody(t, response, "could not be validated (turn 1: the API is down)", "dismissed: it is redacted")
+
+	flagged := scripted.Call(submitFindingsTool, `{"notes": "", "findings": [], "needs_human": [{"area": "authorization", "where": "api/invoices.go", "why": "It drops a check."}]}`)
+	for name, tc := range map[string]struct {
+		looks  []*scripted.Conversation
+		rating string
+		notes  string
+	}{
+		"nothing again":       {[]*scripted.Conversation{scripted.Says(submit()), scripted.Says(submit())}, "pass", "No widget problems found. A second look was taken for what the first may have missed. Read it all."},
+		"one for a person":    {[]*scripted.Conversation{scripted.Says(submit()), scripted.Says(flagged)}, "concerns", "**authorization** (`api/invoices.go`): It drops a check."},
+		"it failed":           {[]*scripted.Conversation{scripted.Says(submit())}, "concerns", "Nobody checked that nothing was missed: the second look failed (turn 1: the API is down)."},
+		"not a pass anyway":   {[]*scripted.Conversation{scripted.Says(flagged), scripted.Says(submit(leak))}, "concerns", "It drops a check."},
+		"it was cut short":    {[]*scripted.Conversation{scripted.Says(submit()), scripted.Says(append(slices.Repeat([]pluginkit.ChatTurn{scripted.Text("Hm.")}, defaultSecondLookTurns-1), submit())...)}, "concerns", "The second look, for what the first may have missed, was cut short."},
+		"a dismissed finding": {[]*scripted.Conversation{scripted.Says(submit(leak)), scripted.Says(verdicts(reject(1, "it is redacted"))), scripted.Says(submit())}, "pass", "No widget problems found. 1 finding dismissed on validation, the first at `api/invoices.go:12`: it is redacted. A second look was taken for what the first may have missed. Mostly fine."},
+		"a confirmed finding": {[]*scripted.Conversation{scripted.Says(submit(leak)), scripted.Says(verdicts(confirm(1, "warning", "")))}, "concerns", "1 warning, at `api/invoices.go:12`: It leaks."},
+	} {
+		t.Run(name, func(t *testing.T) { wantRating(t, mustRun(t, r, in, tc.looks...), tc.rating, tc.notes) })
+	}
 }
 
 // TestSchemas: the fields a reviewer names are what the model is asked for, and
 // one without areas isn't asked what a person should look at.
+// The looks leave time to validate what they find: each gets half of what is
+// left, and without a deadline there is nothing to share.
+func TestPartOf(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	half, cancelHalf := partOf(ctx, 0.5)
+	defer cancelHalf()
+	if deadline, ok := half.Deadline(); !ok || time.Until(deadline) > 30*time.Minute || time.Until(deadline) < 29*time.Minute {
+		t.Errorf("half of an hour ends in %v (%v)", time.Until(deadline), ok)
+	}
+	unbounded, cancelUnbounded := partOf(context.Background(), 0.5)
+	defer cancelUnbounded()
+	if deadline, ok := unbounded.Deadline(); ok {
+		t.Errorf("part of no deadline ends at %v", deadline)
+	}
+}
+
 func TestSchemas(t *testing.T) {
 	rv, err := newReview(reviewer(), Input{Diff: sampleDiff})
 	if err != nil {

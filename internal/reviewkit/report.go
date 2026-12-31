@@ -23,7 +23,7 @@ var severityRank = map[string]int{pluginkit.SeverityError: 0, pluginkit.Severity
 func (r Result) sorted() (confirmed []Finding, rejected, unchecked []aside) {
 	for i, f := range r.candidates {
 		var v verdict
-		if r.verdicts != nil {
+		if i < len(r.verdicts) {
 			v = r.verdicts[i]
 		}
 		switch v.Verdict {
@@ -39,8 +39,8 @@ func (r Result) sorted() (confirmed []Finding, rejected, unchecked []aside) {
 			rejected = append(rejected, aside{f, v.Reason})
 		default:
 			reason := "the validation gave no verdict on it"
-			if r.validationErr != nil {
-				reason = "" // the same for them all, so the report says it once
+			if i >= len(r.verdicts) {
+				reason = "" // the validation failed: the report says so once
 			}
 			unchecked = append(unchecked, aside{f, reason})
 		}
@@ -55,10 +55,11 @@ func (r Result) sorted() (confirmed []Finding, rejected, unchecked []aside) {
 // warning, and "pass" otherwise. It is never better than "concerns" when the
 // review can't vouch for the PR: a problem nobody confirmed or dismissed, a
 // change a person should look at whatever the review made of it, or something it
-// never saw. The notes say which of these it was.
+// didn't do that a clean result rests on. The notes say which of these it was.
 func (r Result) Rating() (rating, notes string) {
-	confirmed, _, unchecked := r.sorted()
-	unchecked = slices.DeleteFunc(unchecked, func(f aside) bool { return f.Severity == pluginkit.SeverityInfo })
+	confirmed, rejected, unchecked := r.sorted()
+	minor := func(f aside) bool { return f.Severity == pluginkit.SeverityInfo }
+	rejected, unchecked = slices.DeleteFunc(rejected, minor), slices.DeleteFunc(unchecked, minor)
 
 	rating = pluginkit.RatingPass
 	var why []string
@@ -97,6 +98,15 @@ func (r Result) Rating() (rating, notes string) {
 		why = append(why, unseen...)
 	}
 	if rating == pluginkit.RatingPass {
+		// What a yes would rest on: a problem that was found and dismissed is
+		// the first thing to ask about, and then what was looked at.
+		if len(rejected) > 0 {
+			why = append(why, fmt.Sprintf("%s dismissed on validation, the first %s: %s",
+				count(len(rejected), "finding"), rejected[0].where(), sentence(rejected[0].reason, 200)))
+		}
+		if r.second.turns > 0 {
+			why = append(why, "A second look was taken for what the first may have missed.")
+		}
 		if summary := r.summary(); summary != "" {
 			why = append(why, sentence(summary, 300))
 		}
@@ -104,14 +114,30 @@ func (r Result) Rating() (rating, notes string) {
 	return rating, strings.Join(why, " ")
 }
 
-// unseen is what of the PR the review can't vouch for, having not looked at it.
+// unseen is what the review didn't do that a clean result would rest on.
 func (r Result) unseen() []string {
 	var unseen []string
 	if len(r.unread) > 0 {
 		unseen = append(unseen, "The review didn't read all of the diff: "+describeUnread(r.unread)+".")
 	}
-	if r.reviewer.NeedsCheckout && !r.checkout {
-		unseen = append(unseen, "The review had no checkout of the repository to read, so it saw none of the code around the change.")
+	if r.reviewer.NeedsCheckout {
+		switch {
+		case !r.checkout:
+			unseen = append(unseen, "The review had no checkout of the repository to read, so it saw none of the code around the change.")
+		case !r.find.readCode:
+			unseen = append(unseen, "The review read none of the code around the change, though it had a checkout.")
+		}
+	}
+	if r.find.cutShort {
+		unseen = append(unseen, "The review was cut short: it ran out of turns, or of time, before it was done looking.")
+	}
+	switch {
+	case r.secondErr != nil:
+		unseen = append(unseen, fmt.Sprintf("Nobody checked that nothing was missed: the second look failed (%s).", oneLine(r.secondErr.Error(), 200)))
+	case r.second.cutShort:
+		unseen = append(unseen, "The second look, for what the first may have missed, was cut short.")
+	case r.second.turns > 0 && r.reviewer.NeedsCheckout && !r.second.readCode:
+		unseen = append(unseen, "The second look, for what the first may have missed, read none of the code around the change.")
 	}
 	return unseen
 }
@@ -193,7 +219,19 @@ func (f Flag) String() string {
 	if f.Area == "" {
 		s = "**other**"
 	}
-	if f.Where != "" {
+	switch {
+	case len(f.files) > 0:
+		const most = 3
+		var files []string
+		for _, name := range f.files[:min(len(f.files), most)] {
+			files = append(files, "`"+name+"`")
+		}
+		s += " (" + strings.Join(files, ", ")
+		if more := len(f.files) - most; more > 0 {
+			s += fmt.Sprintf(" and %d more", more)
+		}
+		return s + "): picked out by the file, whatever the review made of it"
+	case f.Where != "":
 		s += " (`" + strings.Trim(f.Where, "`") + "`)"
 	}
 	if f.Why != "" {
@@ -301,6 +339,9 @@ func (r Result) footer(model string) string {
 		footer = "Reviewed"
 	}
 	stats := fmt.Sprintf("review %d turns / %d tool calls", r.find.turns, r.find.toolCalls)
+	if r.second.turns > 0 {
+		stats += fmt.Sprintf(", second look %d turns / %d tool calls", r.second.turns, r.second.toolCalls)
+	}
 	if r.validate.turns > 0 {
 		stats += fmt.Sprintf(", validation %d turns / %d tool calls", r.validate.turns, r.validate.toolCalls)
 	}

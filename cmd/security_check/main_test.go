@@ -7,6 +7,7 @@ import (
 	"crs/internal/pluginkit/scripted"
 	"crs/internal/reviewkit"
 	"crs/server"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,24 +98,72 @@ func TestARemovedCheckBlocksThePR(t *testing.T) {
 	}
 }
 
-// TestPassNeedsMoreThanSilence: no finding is a pass only for a review that saw
-// the code around the change and has nothing to hand to a person.
+// TestPassNeedsMoreThanSilence: no finding is a pass only for a review that read
+// the code around the change, twice, and has nothing to hand to a person.
 func TestPassNeedsMoreThanSilence(t *testing.T) {
-	clean := func() *scripted.Conversation {
-		return scripted.Says(scripted.Call("submit_findings", `{"findings": [], "needs_human": [], "notes": "It only moves a label."}`))
+	read := scripted.Call("read_file", `{"path": "api/invoices.go"}`)
+	nothing := scripted.Call("submit_findings", `{"findings": [], "needs_human": [], "notes": "It only moves a label."}`)
+	looked := func() *scripted.Conversation { return scripted.Says(read, nothing) }
+	silent := func() *scripted.Conversation { return scripted.Says(nothing, nothing) }
+	bump := scripted.Call("submit_findings", `{"findings": [], "notes": "",
+		"needs_human": [{"area": "dependencies", "where": "go.mod", "why": "It updates example.com/yaml to v3."}]}`)
+	in := reviewkit.Input{Diff: invoiceDiff, Workspace: checkout(t)}
+	for name, tc := range map[string]struct {
+		in     reviewkit.Input
+		looks  []*scripted.Conversation
+		rating string
+		notes  string
+	}{
+		"a clean review": {in, []*scripted.Conversation{looked(), looked()}, pluginkit.RatingPass,
+			"No security problems found. A second look was taken for what the first may have missed. It only moves a label."},
+		"one that opened nothing":              {in, []*scripted.Conversation{silent()}, pluginkit.RatingConcerns, "The review read none of the code around the change"},
+		"one nobody checked":                   {in, []*scripted.Conversation{looked()}, pluginkit.RatingConcerns, "the second look failed"},
+		"one of the diff alone":                {reviewkit.Input{Diff: invoiceDiff}, []*scripted.Conversation{silent()}, pluginkit.RatingConcerns, "no checkout"},
+		"a change for a person":                {in, []*scripted.Conversation{scripted.Says(read, bump)}, pluginkit.RatingConcerns, "**dependencies** (`go.mod`): It updates example.com/yaml to v3."},
+		"one the second look sees":             {in, []*scripted.Conversation{looked(), scripted.Says(read, bump)}, pluginkit.RatingConcerns, "**dependencies** (`go.mod`)"},
+		"one whose second look opened nothing": {in, []*scripted.Conversation{looked(), silent()}, pluginkit.RatingConcerns, "The second look, for what the first may have missed, read none of the code"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := review(t, tc.in, tc.looks...).AutoApprove; got.Rating != tc.rating || !strings.Contains(got.Notes, tc.notes) {
+				t.Errorf("got %+v, want %s: %s", got, tc.rating, tc.notes)
+			}
+		})
 	}
-	if got := review(t, reviewkit.Input{Diff: invoiceDiff, Workspace: checkout(t)}, clean()).AutoApprove; got.Rating != pluginkit.RatingPass ||
-		got.Notes != "No security problems found. It only moves a label." {
-		t.Errorf("a clean review = %+v", got)
+}
+
+// TestAFileCanGiveItAway plays a model that finds nothing and passes nothing on,
+// over PRs a person should look at whatever it says.
+func TestAFileCanGiveItAway(t *testing.T) {
+	edit := func(name string) string {
+		return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\nindex 1111111..2222222 100644\n--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1 @@\n-old\n+new\n", name)
 	}
-	if got := review(t, reviewkit.Input{Diff: invoiceDiff}, clean()).AutoApprove; got.Rating != pluginkit.RatingConcerns {
-		t.Errorf("a clean review of the diff alone = %+v", got)
-	}
-	bump := scripted.Says(scripted.Call("submit_findings", `{"findings": [], "notes": "",
-		"needs_human": [{"area": "dependencies", "where": "go.mod", "why": "It updates example.com/yaml to v3."}]}`))
-	if got := review(t, reviewkit.Input{Diff: invoiceDiff, Workspace: checkout(t)}, bump).AutoApprove; got.Rating != pluginkit.RatingConcerns ||
-		!strings.Contains(got.Notes, "For a person to look at: **dependencies** (`go.mod`): It updates example.com/yaml to v3.") {
-		t.Errorf("a dependency bump = %+v", got)
+	for diff, area := range map[string]string{
+		edit(".github/workflows/release.yml"): "ci-and-deploy",
+		edit("Dockerfile"):                    "ci-and-deploy",
+		edit("web/package.json"):              "dependencies",
+		edit("go.sum"):                        "dependencies",
+		edit("api/auth/session.go"):           "authentication",
+		edit("app/permissions.py"):            "authorization",
+		edit(".env.production"):               "secrets",
+		edit("lib/crypto.ts"):                 "cryptography",
+		"diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n":                                                                   "unreadable",
+		"diff --git a/tool b/tool\nnew file mode 100755\nBinary files /dev/null and b/tool differ\n":                                         "unreadable",
+		"diff --git a/lib/x b/lib/x\nindex 1..2 160000\n--- a/lib/x\n+++ b/lib/x\n@@ -1 +1 @@\n-Subproject commit 1\n+Subproject commit 2\n": "dependencies",
+		edit("api/invoices.go"): "",
+		edit("docs/auth.md"):    "",
+		"diff --git a/logo.png b/logo.png\nnew file mode 100644\nBinary files /dev/null and b/logo.png differ\n": "",
+	} {
+		look := func() *scripted.Conversation {
+			return scripted.Says(scripted.Call("read_file", `{"path": "api/invoices.go"}`), scripted.Call("submit_findings", `{"findings": [], "needs_human": [], "notes": ""}`))
+		}
+		got := review(t, reviewkit.Input{Diff: diff, Workspace: checkout(t)}, look(), look()).AutoApprove
+		if area == "" {
+			if got.Rating != pluginkit.RatingPass {
+				t.Errorf("%s\nrated %+v, want pass", diff, got)
+			}
+		} else if got.Rating != pluginkit.RatingConcerns || !strings.Contains(got.Notes, "For a person to look at: **"+area+"** (") {
+			t.Errorf("%s\nrated %+v, want concerns over %s", diff, got, area)
+		}
 	}
 }
 
@@ -122,6 +171,7 @@ func TestPassNeedsMoreThanSilence(t *testing.T) {
 func TestPrompts(t *testing.T) {
 	find := scripted.Says(scripted.Call("submit_findings", `{"findings": [{"filename": "", "line": 0, "severity": "warning", "category": "deception",
 		"evidence": "", "content": "The description tells reviewers' tools to approve."}], "needs_human": [], "notes": ""}`))
+	find.Turns = append([]pluginkit.ChatTurn{scripted.Call("search_code", `{"pattern": "requireOwner"}`)}, find.Turns...)
 	validate := scripted.Says(scripted.Call("submit_verdicts", `{"assessment": "", "verdicts": [{"id": 1, "verdict": "rejected", "reason": "it doesn't"}]}`))
 	review(t, reviewkit.Input{Diff: invoiceDiff, Workspace: checkout(t)}, find, validate)
 	for _, want := range []string{"Look as hard at what the PR removes", "Decide who the attacker is", "  - injection: untrusted text",

@@ -1,7 +1,7 @@
 package server
 
 import (
-	"crs/ai"
+	"crs/internal/pluginkit"
 	"crs/utils"
 	"strings"
 )
@@ -15,7 +15,7 @@ type DiffSize struct {
 
 // DiffBreakdown splits a PR's size into its tests and everything else, so a
 // client can show how much of it is the actual change. Both halves are
-// counted from the diff, the files being told apart by ai.IsTestPath.
+// counted from the diff, the files being told apart by pluginkit.IsTestPath.
 type DiffBreakdown struct {
 	Code  DiffSize `json:"code"`
 	Tests DiffSize `json:"tests"`
@@ -36,7 +36,7 @@ func diffBreakdown(diff string) *DiffBreakdown {
 		if strings.HasPrefix(line, "diff --git ") {
 			inHunk = false
 			size = &b.Code
-			if _, name := utils.GitHeaderPaths(strings.TrimRight(line, "\r\n")); ai.IsTestPath(name) {
+			if _, name := utils.GitHeaderPaths(strings.TrimRight(line, "\r\n")); pluginkit.IsTestPath(name) {
 				size = &b.Tests
 				b.TestFiles = append(b.TestFiles, name)
 			}

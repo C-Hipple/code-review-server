@@ -19,7 +19,11 @@ import (
 	"time"
 )
 
-const pluginTimeout = 5 * time.Minute
+// pluginTimeout is how long one run of a plugin may take. The bundled reviews are
+// conversations of several dozen model calls, and need most of it when their
+// provider is busy (reviewkit's runTimeout). A job that takes longer is for a
+// plugin that answers and is polled (plugin_polling.go).
+const pluginTimeout = 10 * time.Minute
 
 // lostPendingAfter is how old a "pending" plugin row has to be before its run
 // counts as lost: the plugin timeout, with a minute more to store the result.

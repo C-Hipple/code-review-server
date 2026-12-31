@@ -63,10 +63,51 @@ func (s Scale) options() []Option {
 	return []Option{{pluginkit.SeverityError, s.Error}, {pluginkit.SeverityWarning, s.Warning}, {pluginkit.SeverityInfo, s.Info}}
 }
 
-func (rv *review) findPrompt() string {
+// secondLook is what the second agent is told on top of the instructions the
+// first one had: the first one's account, so that it can start from what that
+// leaves out, and what became of the findings, so that it doesn't bring the same
+// ones again.
+func (rv *review) secondLook(first Result) string {
+	account := "They said nothing about what they looked at."
+	if first.notes != "" {
+		account = "Their account of it:\n\n> " + strings.ReplaceAll(first.notes, "\n", "\n> ")
+	}
+	confirmed, rejected, _ := first.sorted()
+	if len(confirmed)+len(rejected) > 0 {
+		account += "\n\nWhat they reported has been dealt with, so don't report it again:\n"
+		for _, f := range confirmed {
+			account += fmt.Sprintf("\n- %s: %s (a suggestion, passed on)", f.location(), oneLine(f.Content, 300))
+		}
+		for _, f := range rejected {
+			account += fmt.Sprintf("\n- %s: %s (dismissed: %s)", f.location(), oneLine(f.Content, 300), oneLine(f.reason, 300))
+		}
+	}
+	return fmt.Sprintf(`## Second Look
+
+Another reviewer went through this pull request with the instructions above and
+found no %s that should hold it up. %s
+
+Either that is right, or a problem is about to be merged as checked. Your job is
+to prove them wrong. Start with what their account doesn't mention: a file, a
+line that was removed, a caller, a case. Then take what it says is fine, and see
+for yourself. Don't go over ground they covered well, and don't make a problem up
+to have one: when it holds, an empty list is the right answer.`, rv.Noun, account)
+}
+
+// findPrompt is the PR and what to do about it, with more after the reviewer's
+// instructions for the second look.
+func (rv *review) findPrompt(more string) string {
+	instructions := strings.TrimSpace(rv.Find.Instructions)
+	if more != "" {
+		instructions += "\n\n" + more
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n## Instructions\n\n%s\n\n## Submitting\n\nSubmit with %s, once you are done.\n\n",
-		rv.context(), strings.TrimSpace(rv.Find.Instructions), submitFindingsTool)
+		rv.context(), instructions, submitFindingsTool)
+	if rv.NeedsCheckout && rv.in.Workspace != nil {
+		b.WriteString("- Read code beyond the diff first, with search_code and read_file: what calls the\n" +
+			"  code that changed, and what it calls. An answer from the diff alone comes back.\n")
+	}
 	for _, f := range []Field{rv.Topic, rv.Basis} {
 		if len(f.Values) > 0 {
 			fmt.Fprintf(&b, "- %s is one of:\n%s", f.Name, list(f.Values))
@@ -88,7 +129,7 @@ func (rv *review) findPrompt() string {
 		"  a PR with nothing wrong should get one.\n", maxCandidates)
 	if len(rv.Areas) > 0 {
 		b.WriteString("- needs_human lists what a person should look at even if you found nothing wrong\n" +
-			"  with it. It is only for what this PR itself does, in these areas:\n" + list(rv.Areas) +
+			"  with it. It is only for what this PR itself does, in these areas:\n" + list(areaOptions(rv.Areas)) +
 			"  Code that merely sits near one of them, a rename, a comment or a test is not a\n" +
 			"  reason. Many PRs have none; an empty list is a valid answer.\n")
 	}
@@ -171,7 +212,7 @@ func (rv *review) findingsTool() pluginkit.ChatTool {
 			Items: &pluginkit.Schema{
 				Type: "OBJECT",
 				Properties: map[string]*pluginkit.Schema{
-					"area":  {Type: "STRING", Enum: names(rv.Areas)},
+					"area":  {Type: "STRING", Enum: names(areaOptions(rv.Areas))},
 					"where": {Type: "STRING", Description: "The file, or file:line."},
 					"why":   {Type: "STRING", Description: "What the PR changes there, in one sentence."},
 				},

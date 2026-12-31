@@ -1,13 +1,18 @@
 package main
 
-import "crs/internal/reviewkit"
+import (
+	"crs/internal/pluginkit"
+	"crs/internal/reviewkit"
+)
 
 // securityReviewer looks for ways a PR can be used to do harm. It leans the
 // other way from the other reviewers when something can't be settled: the code
 // that would show a check exists may be out of sight, and a vulnerability
 // dismissed for want of proof is merged as checked. So what can't be settled is
-// a warning, and the PR's changes to the parts where a mistake is costly and
-// hard to see are passed on to a person whatever the review made of them.
+// a warning, a PR it finds nothing wrong with is looked at a second time, and
+// the PR's changes to the parts where a mistake is costly and hard to see are
+// passed on to a person whatever the review made of them. Those a file gives
+// away by its name don't even wait for the model to notice.
 func securityReviewer() reviewkit.Reviewer {
 	return reviewkit.Reviewer{
 		Title:    "Security Review",
@@ -36,14 +41,23 @@ func securityReviewer() reviewkit.Reviewer {
 		Basis: reviewkit.Field{Name: "evidence", Label: "evidence",
 			Description: "What shows it, in one or two sentences with a file:line for each step: where the value comes in, what it reaches, and where the check that would stop it isn't."},
 		NeedsCheckout: true,
-		Areas: []reviewkit.Option{
-			{Name: "authentication", Description: "how someone signs in, or how a session or token is issued or checked"},
-			{Name: "authorization", Description: "who may do or see what"},
-			{Name: "secrets", Description: "how credentials or personal data are stored, sent or logged"},
-			{Name: "cryptography", Description: "encryption, signatures, or randomness that has to be secret"},
-			{Name: "ci-and-deploy", Description: "what CI, a release or a deployment runs, or with which permissions"},
-			{Name: "dependencies", Description: "a package, action or image added, updated or moved to another source: its code isn't in the diff"},
-			{Name: "unreadable", Description: "a file whose change has no text in the diff (a binary, an executable, a change of mode), unless it is plainly a picture, a font or the like that nothing runs"},
+		SecondLook:    true,
+		Areas: []reviewkit.Area{
+			{Name: "authentication", Description: "how someone signs in, or how a session or token is issued or checked",
+				Match: reviewkit.ByPath(pluginkit.SourceNamed("auth", "authn", "authentication", "authenticate", "authenticator", "oauth", "oidc",
+					"openid", "saml", "sso", "ldap", "login", "signin", "password", "passwords", "passkey", "passkeys", "webauthn", "mfa", "totp", "jwt"))},
+			{Name: "authorization", Description: "who may do or see what",
+				Match: reviewkit.ByPath(pluginkit.SourceNamed("authz", "authorization", "authorize", "authorizer", "permission", "permissions", "rbac", "acl", "acls"))},
+			{Name: "secrets", Description: "how credentials or personal data are stored, sent or logged",
+				Match: reviewkit.ByPath(pluginkit.IsCredentialFile, pluginkit.SourceNamed("secret", "secrets", "credential", "credentials", "keyring", "keychain"))},
+			{Name: "cryptography", Description: "encryption, signatures, or randomness that has to be secret",
+				Match: reviewkit.ByPath(pluginkit.SourceNamed("crypto", "cryptography", "encryption", "encrypt", "decrypt", "cipher", "hmac", "tls"))},
+			{Name: "ci-and-deploy", Description: "what CI, a release or a deployment runs, or with which permissions",
+				Match: reviewkit.ByPath(pluginkit.IsPipelineFile)},
+			{Name: "dependencies", Description: "a package, action or image added, updated or moved to another source: its code isn't in the diff",
+				Match: func(f pluginkit.DiffFile) bool { return f.Submodule() || f.TouchesPath(pluginkit.IsDependencyFile) }},
+			{Name: "unreadable", Description: "a file whose change has no text in the diff (a binary, an executable, a change of mode), unless it is plainly a picture, a font or the like that nothing runs",
+				Match: pluginkit.DiffFile.Unreadable},
 		},
 		Notes: "Two or three sentences: what in this PR matters to security, if anything, and what you checked to say so. " +
 			"Say what you found, not whether to approve it.",

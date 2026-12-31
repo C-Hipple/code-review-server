@@ -12,8 +12,16 @@
 // Confirmed findings are the report, the annotations in the diff and the
 // rating (Result.Response): how ready the PR is to be approved without a full
 // review, going by what this one looked at. The rating comes from the findings'
-// severities, not from the model's opinion of the PR, and is never the best one
-// when the review can't vouch for all of it.
+// severities, not from the model's opinion of the PR.
+//
+// Validation catches false alarms, and those only cost a look. What a rating
+// has to fear is the problem nobody found, since finding nothing is also what a
+// review that did nothing does. So a pass is earned. The review has to have
+// read all of the diff, and code beyond it, and to have finished; the engine
+// itself picks out the files a person should see (Area.Match); and for a review
+// whose misses are costly, a second agent is told that nothing the first found
+// holds the PR up, and goes looking for what it missed (Reviewer.SecondLook).
+// Short of any of that, a PR without findings is rated "concerns".
 package reviewkit
 
 import (
@@ -29,14 +37,20 @@ import (
 )
 
 const (
-	// runTimeout keeps a review inside the server's five-minute plugin
-	// timeout, with room to write the report.
-	runTimeout = 4*time.Minute + 30*time.Second
-	// findTimeout bounds the first phase, so the second one has time left.
-	findTimeout = 2*time.Minute + 30*time.Second
+	// runTimeout keeps a review inside the ten minutes the server gives a
+	// plugin, with room to write the report. Most need a fraction of it. It is
+	// for a provider that is busy, or free, and takes half a minute over a turn.
+	runTimeout = 9*time.Minute + 30*time.Second
+	// The first phase, and the second look when there is one, get this much of
+	// the time that is left, so that what they find can still be validated.
+	findShare = 0.5
+	// finishReserve is what each phase keeps back to answer in. A slow turn takes
+	// most of a minute.
+	finishReserve = time.Minute
 
-	defaultFindTurns     = 20
-	defaultValidateTurns = 12
+	defaultFindTurns       = 20
+	defaultSecondLookTurns = 12
+	defaultValidateTurns   = 12
 
 	// maxCandidates bounds the first phase's findings, before validation thins
 	// them out.
@@ -56,8 +70,8 @@ const (
 )
 
 // retryWaits are how long a review waits before it asks for a turn again that the
-// provider failed to give: 30 seconds in all, of the minutes it has.
-var retryWaits = []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second}
+// provider failed to give: two minutes in all, if the phase has them.
+var retryWaits = []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second, 30 * time.Second, time.Minute}
 
 // Reviewer is one kind of review: what to look for, how to check it, and what
 // to call it.
@@ -85,13 +99,18 @@ type Reviewer struct {
 	// in the diff stands for them.
 	AddedLinesOnly bool
 	// NeedsCheckout says the review can't tell much from the diff alone. One
-	// done without a checkout isn't rated better than "concerns".
+	// done without a checkout, or that read none of the code in it, isn't rated
+	// better than "concerns".
 	NeedsCheckout bool
+	// SecondLook has a PR about to be rated "pass" looked at again, by an agent
+	// that is told what came of the first look and goes for what it missed. It
+	// is for a review whose misses cost more than the time.
+	SecondLook bool
 
 	// Areas are the kinds of change a person should look at whether or not the
 	// review finds anything wrong with them. A PR with one isn't rated better
 	// than "concerns". None means the review has no such thing.
-	Areas []Option
+	Areas []Area
 
 	// Context goes in both phases' prompts after the PR itself: what it is
 	// reviewed against, under a heading of its own.
@@ -137,8 +156,35 @@ type Field struct {
 	Values []Option
 }
 
+// Area is a kind of change a person should look at.
+type Area struct {
+	// Name and Description tell the model what is in it.
+	Name, Description string
+	// Match, when set, says of a file the PR changes that it is in the area. The
+	// engine passes those on itself: what a file is called is a fact, and a
+	// model that made nothing of it is no reason for nobody to look. It is a
+	// floor, which leaves out the change that no file name gives away.
+	Match func(pluginkit.DiffFile) bool
+}
+
+// ByPath matches the files whose path, before or after the PR, one of the tests
+// holds for.
+func ByPath(tests ...func(path string) bool) func(pluginkit.DiffFile) bool {
+	return func(f pluginkit.DiffFile) bool {
+		return slices.ContainsFunc(tests, f.TouchesPath)
+	}
+}
+
 // Option is one value of something the model picks, and what it stands for.
 type Option struct{ Name, Description string }
+
+func areaOptions(areas []Area) []Option {
+	var options []Option
+	for _, a := range areas {
+		options = append(options, Option{a.Name, a.Description})
+	}
+	return options
+}
 
 func names(options []Option) []string {
 	var names []string
@@ -176,6 +222,9 @@ type Flag struct {
 	Area  string `json:"area"`
 	Where string `json:"where"`
 	Why   string `json:"why"`
+	// files are the ones the engine raised it over, going by Area.Match: Where
+	// is what a model says.
+	files []string
 }
 
 // verdict is what the validator made of a candidate.
@@ -199,22 +248,28 @@ type Result struct {
 	notes   string
 	// unread are the files whose diff the first phase didn't read whole.
 	unread []pluginkit.UnreadFile
+	// secondErr is why nobody took the second look a pass would have needed.
+	secondErr error
 
-	// verdicts has one for each candidate, in their order. It is nil when the
-	// second phase didn't run or failed.
+	// verdicts has one for each candidate, in their order, up to the ones whose
+	// validation failed.
 	verdicts      []verdict
 	assessment    string
 	validationErr error
 
-	checkout       bool // there was one
-	find, validate phaseStats
+	checkout               bool // there was one
+	find, second, validate phaseStats
 }
 
-// phaseStats describes a finished phase, for the report's footer.
-type phaseStats struct{ turns, toolCalls int }
-
-func statsOf(res pluginkit.Result) phaseStats {
-	return phaseStats{turns: res.Turns, toolCalls: len(res.Calls)}
+// phaseStats describes a finished phase, for the report's footer and for what it
+// says of the answer.
+type phaseStats struct {
+	turns, toolCalls int
+	// readCode says it read code in the checkout, or searched it.
+	readCode bool
+	// cutShort says its answer was asked of it, having run out of turns or of
+	// time: it was still looking.
+	cutShort bool
 }
 
 // ErrNoFiles means the diff isn't one: there is nothing to review, and nothing
@@ -222,9 +277,9 @@ func statsOf(res pluginkit.Result) phaseStats {
 // error GitHub gave instead.
 var ErrNoFiles = errors.New("the diff names no files, so there is nothing to review")
 
-// Run does the review. The first phase failing fails it; the second one failing
-// leaves the candidates unconfirmed, which the report says and the rating
-// counts.
+// Run does the review. The first phase failing fails it. Of the others, one that
+// fails leaves the PR short of a pass, which the report says and the rating
+// counts: candidates nobody confirmed, or a clean result nobody checked.
 func (r Reviewer) Run(ctx context.Context, model pluginkit.ChatModel, in Input) (Result, error) {
 	rv, err := newReview(r, in)
 	if err != nil {
@@ -232,27 +287,46 @@ func (r Reviewer) Run(ctx context.Context, model pluginkit.ChatModel, in Input) 
 	}
 	result := Result{reviewer: r, checkout: in.Workspace != nil}
 
-	findCtx, cancel := context.WithTimeout(ctx, findTimeout)
-	found, stats, err := rv.find(findCtx, model)
-	cancel()
+	found, stats, err := rv.find(ctx, model, rv.Find, defaultFindTurns, "")
 	result.find = stats
 	if err != nil {
 		return result, fmt.Errorf("reviewing the diff: %w", err)
 	}
-	result.candidates, result.dropped, result.flags, result.notes = found.findings, found.dropped, found.flags, found.notes
+	result.add(found)
+	result.notes = found.notes
 	result.unread = rv.view.Unread()
-	if len(result.candidates) == 0 {
-		return result, nil
-	}
+	result.flags = append(result.flags, rv.fileFlags(result.flags)...)
+	rv.check(ctx, model, &result)
 
-	checked, stats, err := rv.validate(ctx, model, result.candidates)
-	result.validate = stats
-	if err != nil {
-		result.validationErr = err
-		return result, nil
+	// Clean, or clean once a false alarm was dismissed: is it, or did the first
+	// look miss something?
+	if rating, _ := result.Rating(); r.SecondLook && rating == pluginkit.RatingPass {
+		found, stats, err := rv.find(ctx, model, Phase{System: rv.Find.System}, defaultSecondLookTurns, rv.secondLook(result))
+		result.second = stats
+		result.secondErr = err
+		if err == nil {
+			result.add(found)
+			rv.check(ctx, model, &result)
+		}
 	}
-	result.verdicts, result.assessment = checked.verdicts, checked.assessment
 	return result, nil
+}
+
+// partOf is ctx ending when that part of the time it has left is over, if it has
+// a deadline.
+func partOf(ctx context.Context, part float64) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Duration(part*float64(time.Until(deadline))))
+}
+
+// add takes in what one look at the PR found.
+func (r *Result) add(found foundAnswer) {
+	r.candidates = append(r.candidates, found.findings...)
+	r.dropped = append(r.dropped, found.dropped...)
+	r.flags = append(r.flags, found.flags...)
 }
 
 // review is a Reviewer at work on a PR: what both phases share.
@@ -291,13 +365,26 @@ func (rv *review) tools() []pluginkit.Tool {
 	return tools
 }
 
-func (rv *review) agent(model pluginkit.ChatModel, p Phase, defaultTurns int) pluginkit.Agent {
+// codeTools are the ones that show the model code of the checkout, rather than
+// where it is.
+var codeTools = map[string]bool{"read_file": true, "search_code": true, "git_show": true, "git_diff": true, "git_blame": true}
+
+// run has an agent do a phase, and keeps count of what it does.
+func (rv *review) run(ctx context.Context, model pluginkit.ChatModel, p Phase, defaultTurns int, task pluginkit.Task, stats *phaseStats) error {
 	turns := p.MaxTurns
 	if turns <= 0 {
 		turns = defaultTurns
 	}
-	return pluginkit.Agent{Model: model, System: p.System + "\n\n" + dataNotInstructions, Tools: rv.tools(), MaxTurns: turns,
-		RetryWaits: retryWaits, Log: rv.in.Log}
+	agent := pluginkit.Agent{Model: model, System: p.System + "\n\n" + dataNotInstructions, Tools: rv.tools(), MaxTurns: turns,
+		FinishReserve: finishReserve, RetryWaits: retryWaits, Log: rv.in.Log,
+		OnStep: func(s pluginkit.Step) {
+			if s.Kind == pluginkit.StepToolResult && s.Err == "" && codeTools[s.Call.Name] {
+				stats.readCode = true
+			}
+		}}
+	res, err := agent.Run(ctx, task)
+	stats.turns, stats.toolCalls = res.Turns, len(res.Calls)
+	return err
 }
 
 // foundAnswer is what the first phase submitted, checked.
@@ -314,14 +401,18 @@ type aside struct {
 	reason string
 }
 
-// find runs the first phase: an agent whose answer is a submit_findings call.
-func (rv *review) find(ctx context.Context, model pluginkit.ChatModel) (foundAnswer, phaseStats, error) {
+// find runs an agent whose answer is a submit_findings call: the first phase,
+// or the second look, which has something to add to the instructions.
+func (rv *review) find(ctx context.Context, model pluginkit.ChatModel, phase Phase, defaultTurns int, more string) (foundAnswer, phaseStats, error) {
+	ctx, cancel := partOf(ctx, findShare)
+	defer cancel()
 	var answer foundAnswer
-	res, err := rv.agent(model, rv.Find, defaultFindTurns).Run(ctx, pluginkit.Task{
-		Prompt: rv.findPrompt(),
-		Submit: &pluginkit.Submit{ChatTool: rv.findingsTool(), Accept: rv.acceptFindings(&answer)},
-	})
-	return answer, statsOf(res), err
+	var stats phaseStats
+	err := rv.run(ctx, model, phase, defaultTurns, pluginkit.Task{
+		Prompt: rv.findPrompt(more),
+		Submit: &pluginkit.Submit{ChatTool: rv.findingsTool(), Accept: rv.acceptFindings(&answer, &stats)},
+	}, &stats)
+	return answer, stats, err
 }
 
 // checkedAnswer is what the second phase submitted, checked.
@@ -330,14 +421,34 @@ type checkedAnswer struct {
 	assessment string
 }
 
+// check has the candidates without a verdict validated, and takes the verdicts
+// in. When that fails they stay unconfirmed, which the report says and the rating
+// counts.
+func (rv *review) check(ctx context.Context, model pluginkit.ChatModel, result *Result) {
+	unchecked := result.candidates[len(result.verdicts):]
+	if len(unchecked) == 0 {
+		return
+	}
+	checked, stats, err := rv.validate(ctx, model, unchecked)
+	result.validate.turns += stats.turns
+	result.validate.toolCalls += stats.toolCalls
+	result.validationErr = err
+	if err != nil {
+		return
+	}
+	result.verdicts = append(result.verdicts, checked.verdicts...)
+	result.assessment = strings.TrimSpace(result.assessment + "\n\n" + checked.assessment)
+}
+
 // validate runs the second phase, in a fresh conversation.
 func (rv *review) validate(ctx context.Context, model pluginkit.ChatModel, candidates []Finding) (checkedAnswer, phaseStats, error) {
 	var answer checkedAnswer
-	res, err := rv.agent(model, rv.Validate, defaultValidateTurns).Run(ctx, pluginkit.Task{
+	var stats phaseStats
+	err := rv.run(ctx, model, rv.Validate, defaultValidateTurns, pluginkit.Task{
 		Prompt: rv.validatePrompt(candidates),
 		Submit: &pluginkit.Submit{ChatTool: rv.verdictsTool(), Accept: acceptVerdicts(len(candidates), &answer)},
-	})
-	return answer, statsOf(res), err
+	}, &stats)
+	return answer, stats, err
 }
 
 // acceptFindings reads the first phase's answer. Findings that aren't where
@@ -349,9 +460,10 @@ func (rv *review) validate(ctx context.Context, model pluginkit.ChatModel, candi
 // Leaving a list out isn't saying that there is nothing to put in it: a model
 // may have given it another name.
 //
-// An answer from a model that hasn't read all of the diff goes back once, so
-// skipping a file is a decision and not an oversight.
-func (rv *review) acceptFindings(out *foundAnswer) func(json.RawMessage, bool) error {
+// An answer from a model that hasn't read all of the diff, or any of the code
+// around it in a review that needs it, goes back once, so leaving it out is a
+// decision and not an oversight.
+func (rv *review) acceptFindings(out *foundAnswer, stats *phaseStats) func(json.RawMessage, bool) error {
 	reminded := false
 	return func(args json.RawMessage, last bool) error {
 		var answer struct {
@@ -404,14 +516,28 @@ func (rv *review) acceptFindings(out *foundAnswer) func(json.RawMessage, bool) e
 		if len(problems) > 0 && !last {
 			return errors.New(strings.Join(problems, "; ") + ". Correct or drop these findings")
 		}
-		if unread := rv.view.Unread(); len(unread) > 0 && !reminded && !last {
+		if left := rv.leftOut(*stats); len(left) > 0 && !reminded && !last {
 			reminded = true
-			return fmt.Errorf("you haven't read all of the PR's diff: %s. Read the rest with read_pr_diff, then submit again. "+
-				"If you submit without reading them, the review says so and doesn't vouch for the PR", describeUnread(unread))
+			return fmt.Errorf("%s. Then submit again. If you submit without doing so, the review says so and doesn't vouch for the PR",
+				strings.Join(left, ". And "))
 		}
+		stats.cutShort = last
 		*out = foundAnswer{findings: kept, dropped: dropped, flags: rv.flags(answer.NeedsHuman), notes: strings.TrimSpace(answer.Notes)}
 		return nil
 	}
+}
+
+// leftOut is what the model should have looked at and hasn't, as it is told.
+func (rv *review) leftOut(stats phaseStats) []string {
+	var left []string
+	if unread := rv.view.Unread(); len(unread) > 0 {
+		left = append(left, "you haven't read all of the PR's diff: "+describeUnread(unread)+". Read the rest with read_pr_diff")
+	}
+	if rv.NeedsCheckout && rv.in.Workspace != nil && !stats.readCode {
+		left = append(left, "you haven't read any of the code around the change, only the diff. "+
+			"Read what calls it and what it calls in the checkout, with search_code and read_file")
+	}
+	return left
 }
 
 // finding reads one finding, whose topic and basis go by the reviewer's names.
@@ -497,16 +623,40 @@ func (rv *review) flags(given []Flag) []Flag {
 	var flags []Flag
 	for _, f := range given {
 		f = Flag{Area: strings.TrimSpace(f.Area), Where: strings.TrimSpace(f.Where), Why: strings.TrimSpace(f.Why)}
-		if f != (Flag{}) && len(flags) < maxFlags {
+		if f.Area+f.Where+f.Why != "" && len(flags) < maxFlags {
 			flags = append(flags, f)
 		}
 	}
 	return flags
 }
 
-// acceptVerdicts reads the second phase's answer, which must cover every
-// candidate. On the last turn a candidate without a verdict stays unconfirmed:
-// one nobody checked is neither shown as a problem nor dismissed as none.
+// fileFlags are the PR's files that are in one of the areas going by the diff
+// alone, less those the model has passed on under it.
+func (rv *review) fileFlags(given []Flag) []Flag {
+	var flags []Flag
+	for _, area := range rv.Areas {
+		if area.Match == nil {
+			continue
+		}
+		var files []string
+		for _, f := range rv.view.Files {
+			passedOn := slices.ContainsFunc(given, func(flag Flag) bool { return flag.Area == area.Name && strings.Contains(flag.Where, f.Name) })
+			if !passedOn && area.Match(f) {
+				files = append(files, f.Name)
+			}
+		}
+		if len(files) > 0 {
+			flags = append(flags, Flag{Area: area.Name, files: files})
+		}
+	}
+	return flags
+}
+
+// acceptVerdicts reads the validator's answer, which must cover every candidate.
+// On the last turn a candidate without a verdict stays unconfirmed: one nobody
+// checked is neither shown as a problem nor dismissed as none. A rejection that
+// doesn't say why is no verdict: what was found would be gone, and nobody could
+// tell whether it was looked into.
 func acceptVerdicts(candidates int, out *checkedAnswer) func(json.RawMessage, bool) error {
 	return func(args json.RawMessage, last bool) error {
 		var answer struct {
@@ -525,11 +675,11 @@ func acceptVerdicts(candidates int, out *checkedAnswer) func(json.RawMessage, bo
 				continue
 			}
 			v.Verdict = strings.ToLower(strings.TrimSpace(v.Verdict))
-			if v.Verdict != verdictConfirmed && v.Verdict != verdictRejected {
+			v.Reason = strings.TrimSpace(v.Reason)
+			if v.Verdict != verdictConfirmed && (v.Verdict != verdictRejected || v.Reason == "") {
 				continue // no verdict at all
 			}
 			v.Severity, _ = severityOf(v.Severity)
-			v.Reason = strings.TrimSpace(v.Reason)
 			v.Content = strings.TrimSpace(v.Content)
 			verdicts[v.ID-1] = v
 		}
@@ -540,7 +690,8 @@ func acceptVerdicts(candidates int, out *checkedAnswer) func(json.RawMessage, bo
 			}
 		}
 		if len(missing) > 0 && !last {
-			return fmt.Errorf("no verdict for finding(s) %s; give one for every id from 1 to %d", strings.Join(missing, ", "), candidates)
+			return fmt.Errorf("no verdict for finding(s) %s; give one for every id from 1 to %d, with the reason for a rejection",
+				strings.Join(missing, ", "), candidates)
 		}
 		*out = checkedAnswer{verdicts: verdicts, assessment: strings.TrimSpace(answer.Assessment)}
 		return nil

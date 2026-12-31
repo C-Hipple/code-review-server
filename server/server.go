@@ -1261,6 +1261,14 @@ func aiFeatureOutput(owner, repo string, number int, f ai.Feature) (AIFeatureOut
 			out.Annotations = append(out.Annotations, PRAnnotation{PluginAnnotation: a, Source: AnnotationSourceAI, Feature: f.ID()})
 		}
 		out.Report = doc.Report
+		if f.ID() == ai.AutoApproveID {
+			if report, ok := storedVerdict(owner, repo, number, stored.Result); ok {
+				if held, err := json.Marshal(report); err == nil {
+					body := report.Body()
+					out.Report, out.Body = held, PluginBody{BodyType: body.BodyType, BodyContent: body.BodyContent}
+				}
+			}
+		}
 		out.Outstanding = doc.Outstanding
 		out.Truncated = doc.Truncated
 		out.CoversSHA = stored.SHA

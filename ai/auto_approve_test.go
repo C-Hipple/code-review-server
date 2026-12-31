@@ -8,6 +8,7 @@ import (
 	"crs/llm"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -217,6 +218,70 @@ func TestAutoApproveIsBoundByTheChecksRatings(t *testing.T) {
 			}
 			if report.LoweredFrom != wantFrom {
 				t.Errorf("lowered from %q, want %q", report.LoweredFrom, wantFrom)
+			}
+		})
+	}
+}
+
+// The PR's own state holds the verdict of whatever decided it: no while CI
+// fails or a reviewer asks for changes, maybe while CI runs, the PR conflicts
+// or a thread is open. The report it is read from stays as it was.
+func TestAutoApproveIsHeldToThePRsState(t *testing.T) {
+	report := func(verdict string) AutoApproveReport {
+		return AutoApproveReport{Verdict: verdict, Label: AutoApproveLabels[verdict], Confidence: new(float64)}
+	}
+	byACheck := report(VerdictYes)
+	capAutoApprove(&byACheck, []PluginCheck{{Name: "design", Status: StatusSuccess, Rating: pluginkit.RatingConcerns}})
+	blocked := report(VerdictYes)
+	capAutoApprove(&blocked, []PluginCheck{{Name: "security", Status: StatusSuccess, Rating: pluginkit.RatingBlock}})
+
+	for _, tc := range []struct {
+		name          string
+		report        AutoApproveReport
+		state         PRState
+		verdict, from string
+		lowered       string
+	}{
+		{"nothing known", report(VerdictYes), PRState{}, VerdictYes, "", ""},
+		{"failed CI", report(VerdictYes), PRState{CIFailed: []string{"test"}}, VerdictNo, VerdictYes, "CI failed: test"},
+		{"failed CI, the rest still running", report(VerdictYes), PRState{CIFailed: []string{"test"}, CIRunning: true},
+			VerdictNo, VerdictYes, "CI failed: test"},
+		{"many failed checks", report(VerdictMaybe), PRState{CIFailed: []string{"a", "b", "c", "d", "e"}},
+			VerdictNo, VerdictMaybe, "CI failed: a, b, c and 2 more"},
+		{"changes requested", report(VerdictYes), PRState{ChangesRequested: []string{"bob", "carol"}},
+			VerdictNo, VerdictYes, "changes requested by bob, carol"},
+		{"CI still running", report(VerdictYes), PRState{CIRunning: true}, VerdictMaybe, VerdictYes, "CI is still running"},
+		{"conflicts", report(VerdictYes), PRState{Conflicts: true}, VerdictMaybe, VerdictYes, "it conflicts with its base branch"},
+		{"an open thread", report(VerdictYes), PRState{OpenThreads: 1}, VerdictMaybe, VerdictYes, "a review thread is open"},
+		{"open threads", report(VerdictYes), PRState{OpenThreads: 3}, VerdictMaybe, VerdictYes, "3 review threads are open"},
+		{"every reason that binds is given", report(VerdictYes), PRState{CIRunning: true, Conflicts: true, OpenThreads: 1},
+			VerdictMaybe, VerdictYes, "CI is still running; it conflicts with its base branch; a review thread is open"},
+		{"one that binds less isn't", report(VerdictYes), PRState{CIFailed: []string{"test"}, ChangesRequested: []string{"bob"}, Conflicts: true},
+			VerdictNo, VerdictYes, "CI failed: test; changes requested by bob"},
+		{"the decision's own maybe stays its own", report(VerdictMaybe), PRState{Conflicts: true}, VerdictMaybe, "", ""},
+		{"so does its no", report(VerdictNo), PRState{CIFailed: []string{"test"}}, VerdictNo, "", ""},
+		{"beside a check's rating", byACheck, PRState{Conflicts: true}, VerdictMaybe, VerdictYes,
+			"rated concerns by design; it conflicts with its base branch"},
+		{"past a check's rating", byACheck, PRState{CIFailed: []string{"test"}}, VerdictNo, VerdictYes, "CI failed: test"},
+		{"short of a check's rating", blocked, PRState{Conflicts: true}, VerdictNo, VerdictYes, "rated block by security"},
+		// A report from before LoweredFrom was recorded was lowered from yes.
+		{"an old report", AutoApproveReport{Verdict: VerdictMaybe, Lowered: "not every check ran: lint"}, PRState{CIFailed: []string{"test"}},
+			VerdictNo, VerdictYes, "CI failed: test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := tc.report
+			held := tc.report.HeldTo(tc.state)
+			if held.Verdict != tc.verdict || held.LoweredFrom != tc.from || held.Lowered != tc.lowered {
+				t.Errorf("verdict %q from %q (%s); want %q from %q (%s)", held.Verdict, held.LoweredFrom, held.Lowered, tc.verdict, tc.from, tc.lowered)
+			}
+			if held.Label != AutoApproveLabels[held.Verdict] && tc.lowered != "" {
+				t.Errorf("label %q for %q", held.Label, held.Verdict)
+			}
+			if !reflect.DeepEqual(tc.report, before) {
+				t.Errorf("the report itself changed: %+v", tc.report)
+			}
+			if body := held.Body().BodyContent; tc.lowered != "" && !strings.Contains(body, "Lowered from "+tc.from+": "+tc.lowered+".") {
+				t.Errorf("the body doesn't say why:\n%s", body)
 			}
 		})
 	}

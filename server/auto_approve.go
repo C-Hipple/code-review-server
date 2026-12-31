@@ -22,7 +22,9 @@ import (
 // (RunSectionPlugins), and whenever the post-update hooks run for the PR. Its
 // result is keyed by the head SHA and the digest of what it read
 // (ai.AutoApproveInput.Digest), so a new commit or a rerun check asks again and
-// nothing else does. Nothing is approved on GitHub: the verdict is served as a
+// nothing else does. What the PR's own state rules out — failed CI, conflicts, a
+// request for changes, an open thread — is applied as the verdict is read
+// (storedVerdict). Nothing is approved on GitHub: the verdict is served as a
 // badge (AutoApproveBadge) on the review list's rows, in the org headlines and
 // in the PR's metadata, for the reviewer to act on.
 
@@ -252,7 +254,7 @@ func autoApproveChange(owner, repo string, number int, status string) workflows.
 		return change
 	}
 	if stored, ok, err := config.C().DB.GetAIResult(owner, repo, number, ai.AutoApproveID); err == nil && ok {
-		if report, ok := ai.StoredAutoApprove(stored.Result); ok {
+		if report, ok := storedVerdict(owner, repo, number, stored.Result); ok {
 			change.HeadSHA = stored.SHA
 			change.Summary = "auto-approve: " + report.Label
 		}
@@ -276,9 +278,11 @@ type AutoApproveBadge struct {
 	// Stale is set when the verdict is for an older head commit; a new one
 	// follows once the checks have run at the new head.
 	Stale bool `json:"stale"`
+	// Lowered says why Verdict isn't the decision's own, when it isn't: a
+	// check's rating, or the PR's state.
+	Lowered string `json:"lowered,omitempty"`
 	// Confidence is the decision's probability for Verdict: absent when a
-	// model's line gave it, and when a check's rating did, holding the
-	// decision's own verdict back (ai.AutoApproveReport.LoweredFrom).
+	// model's line gave it, and when the verdict isn't the decision's own.
 	Confidence *float64 `json:"confidence,omitempty"`
 	// ReviewEase is the rating the decision weighed.
 	ReviewEase string `json:"review_ease,omitempty"`
@@ -304,8 +308,8 @@ func autoApproveBadge(owner, repo string, number int, sections []string) *AutoAp
 	// nothing about it there.
 	if found && stored.InputHash != ai.NoAutoApproveDigest {
 		badge.Status = stored.Status
-		if report, ok := ai.StoredAutoApprove(stored.Result); ok && stored.Status == ai.StatusSuccess {
-			badge.Verdict, badge.Label = report.Verdict, report.Label
+		if report, ok := storedVerdict(owner, repo, number, stored.Result); ok && stored.Status == ai.StatusSuccess {
+			badge.Verdict, badge.Label, badge.Lowered = report.Verdict, report.Label, report.Lowered
 			if report.Lowered == "" {
 				badge.Confidence = report.Confidence
 			}

@@ -589,6 +589,12 @@ and only the tagged PR's headline carries it."
                   '((verdict . "yes") (label . "Yes — direct approve") (status . "success")
                     (stale . :json-false) (confidence . 0.87) (review_ease . "easy")))
                  "Auto-approve: \tYes — direct approve (87% confident), review ease easy  (S: details, and approve from there)\n"))
+  ;; A verdict held back says by what; the server leaves the confidence out.
+  (should (string-match-p
+           "\\`Auto-approve: \tNo — don't approve (CI failed: test)  (S: "
+           (crs--auto-approve-header-line
+            '((verdict . "no") (label . "No — don't approve") (status . "success")
+              (stale . :json-false) (lowered . "CI failed: test")))))
   (should (string-match-p
            "Maybe — give it a once-over — for an older commit — deciding again"
            (crs--auto-approve-header-line
@@ -4974,7 +4980,8 @@ proportional font a word to a line, and these tests read whole lines."
      \"review_ease\":\"hard\",\"created_at\":\"2026-12-10T09:00:00Z\",
      \"comment_count\":0,\"merge_conflicts\":true,\"ci_status\":\"failure\",
      \"ci_failed_checks\":[\"lint\",\"unit tests\"],\"required_teams\":[],
-     \"auto_approve\":{\"verdict\":\"no\",\"label\":\"No — needs a full review\",
+     \"auto_approve\":{\"verdict\":\"no\",\"label\":\"No — don't approve\",
+                       \"lowered\":\"CI failed: lint, unit tests\",
                        \"status\":\"success\",\"stale\":false}},
     {\"section\":\"Waiting on Author\",\"status\":\"WAITING\",\"tags\":\"widgets,draft\",
      \"title\":\"Draft: rework the frobnicator\",\"owner\":\"acme\",\"repo\":\"widgets\",
@@ -5155,6 +5162,8 @@ That is the `:align-to' of the display space before it."
     (should (eq (get-text-property (match-beginning 0) 'face) 'crs-dashboard-conflict))
     (search-forward "auto: no")
     (should (eq (get-text-property (match-beginning 0) 'face) 'crs-dashboard-auto-no))
+    (should (equal (get-text-property (match-beginning 0) 'help-echo)
+                   "No — don't approve (CI failed: lint, unit tests)"))
     (search-forward "✗")
     (should (eq (get-text-property (match-beginning 0) 'face) 'crs-dashboard-ci-failure))
     (crs-test--dashboard-goto-row 7)
@@ -5237,7 +5246,7 @@ What was folded by hand stays so as the list is read again."
     (crs-test--dashboard-goto-row 1234)
     (crs-dashboard-toggle)
     (should (save-excursion (search-forward "✗ failing: lint, unit tests" nil t)))
-    (should (save-excursion (search-forward "No — needs a full review" nil t)))))
+    (should (save-excursion (search-forward "No — don't approve (CI failed: lint, unit tests)" nil t)))))
 
 (ert-deftest crs-test-dashboard-shows-other-org-fields ()
   "Detail fields the dashboard doesn't know are shown as they are."

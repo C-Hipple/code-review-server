@@ -113,11 +113,15 @@ describe('currentAutoApproveBadge', () => {
     });
 
     test('a lowered verdict claims none of the confidence the decision had in its own', () => {
-        const report = { verdict: 'maybe', confidence: 0.9, lowered: 'rated concerns by security' };
+        const report = { verdict: 'maybe', confidence: 0.9, lowered: 'CI is still running' };
         const badge = currentAutoApproveBadge(fromMetadata, output({ report }))!;
         expect(badge.verdict).toBe('maybe');
         expect(badge.confidence).toBeUndefined();
-        expect(autoApproveDisplay(badge)!.title).not.toContain('confident');
+        const { title } = autoApproveDisplay(badge)!;
+        expect(title).not.toContain('confident');
+        // The reason is on the pill itself: a list row has no report to open.
+        expect(title).toContain('Held back: CI is still running.');
+        expect(autoApproveDisplay(yes)!.title).not.toContain('Held back');
     });
 
     test('a failed decision has no verdict to show', () => {

@@ -726,6 +726,7 @@ function autoApproveBadge(pr: PRFixture) {
         label,
         status: 'success',
         stale: false,
+        lowered,
         confidence: lowered ? undefined : 0.87,
         review_ease: pr.item.review_ease || undefined,
     };

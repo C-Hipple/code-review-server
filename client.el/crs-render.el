@@ -1488,6 +1488,16 @@ SHOW-FULL-COMMENTS determines whether to show full content or indicators."
               ;; Normal insert
               (insert content))))))))
 
+(defun crs--auto-approve-label (badge)
+  "BADGE's verdict in words, or nil when it has none yet.
+BADGE is an `auto_approve' object.  What held the verdict back, such as
+a check's rating or failing CI, follows it in parentheses."
+  (let ((label (or (cdr (assq 'label badge)) ""))
+        (lowered (or (cdr (assq 'lowered badge)) "")))
+    (cond ((string-empty-p label) nil)
+          ((string-empty-p lowered) label)
+          (t (format "%s (%s)" label lowered)))))
+
 (defun crs--auto-approve-header-line (badge)
   "The review header's line for BADGE, the metadata's `auto_approve', or nil.
 BADGE is absent outside a section that turns auto-approve on.  The line
@@ -1495,7 +1505,7 @@ names the verdict — a suggestion, never an approval — and the keys that
 open its report (S, `crs-show-auto-approve') and approve the PR."
   (when badge
     (let* ((verdict (cdr (assq 'verdict badge)))
-           (label (cdr (assq 'label badge)))
+           (label (crs--auto-approve-label badge))
            (status (cdr (assq 'status badge)))
            (stale (eq (cdr (assq 'stale badge)) t))
            (confidence (cdr (assq 'confidence badge)))

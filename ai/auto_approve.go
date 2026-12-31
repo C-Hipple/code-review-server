@@ -154,6 +154,11 @@ func (c PluginCheck) ratingAndNotes() string {
 // maybe at most. A yes therefore means every check ran and none of them held
 // it back. No rating raises the verdict.
 //
+// The PR's own state bounds it too: failed CI, a request for changes, conflicts
+// or an open thread. Those change under one commit and long after the decision,
+// so they aren't part of it: they are applied each time the verdict is read
+// (AutoApproveReport.HeldTo).
+//
 // It approves nothing: clients show the verdict as a badge beside the PR, and
 // the reviewer approves it, or not. The server runs it on the PRs of the
 // sections that turn it on (a workflow's AutoApprove) once their checks have
@@ -182,10 +187,10 @@ type AutoApproveReport struct {
 	// sure it was of LoweredFrom, when that is set.
 	Confidence    *float64           `json:"confidence,omitempty"`
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
-	// LoweredFrom is the decision's own verdict when a check held it back to
-	// Verdict, and Lowered says why: the check's rating, or that it didn't
-	// run. Reports stored before checks gave ratings have Lowered alone, and
-	// were lowered from yes.
+	// LoweredFrom is the decision's own verdict when it was held back to
+	// Verdict, and Lowered says why: a check's rating, or that it didn't run,
+	// or the PR's state (HeldTo). Reports stored before checks gave ratings
+	// have Lowered alone, and were lowered from yes.
 	LoweredFrom string `json:"lowered_from,omitempty"`
 	Lowered     string `json:"lowered,omitempty"`
 	// Reason is the model's one-line reason, when a prompt gave the verdict.
@@ -274,12 +279,11 @@ func (AutoApprove) Run(ctx context.Context, req Request) (Result, error) {
 		runLog.Parsed += fmt.Sprintf(" (confidence %.2f)", *report.Confidence)
 	}
 	capAutoApprove(&report, in.Checks)
-	report.Label = AutoApproveLabels[report.Verdict]
 	if report.LoweredFrom != "" {
 		runLog.Parsed += fmt.Sprintf(", lowered to %s: %s", report.Verdict, report.Lowered)
 	}
 	return Result{
-		Body:      Body{BodyType: BodyMarkdown, BodyContent: autoApproveBody(report)},
+		Body:      report.Body(),
 		Report:    report,
 		Truncated: diff.truncated,
 		Log:       runLog,
@@ -509,12 +513,72 @@ func capAutoApprove(report *AutoApproveReport, checks []PluginCheck) {
 			why = append(why, "not every check ran: "+strings.Join(missing, ", "))
 		}
 	}
-	// autoApproveVerdicts runs from most permissive to least.
-	if slices.Index(autoApproveVerdicts, report.Verdict) >= slices.Index(autoApproveVerdicts, allowed) {
-		return
+	report.hold(allowed, strings.Join(why, "; "))
+}
+
+// hold lowers the verdict to allowed when it is more permissive, saying why.
+// Where something else has lowered it as far already, both are why.
+func (r *AutoApproveReport) hold(allowed, why string) {
+	if r.Lowered != "" && r.LoweredFrom == "" {
+		r.LoweredFrom = VerdictYes // a report from before it was recorded
 	}
-	report.LoweredFrom, report.Verdict = report.Verdict, allowed
-	report.Lowered = strings.Join(why, "; ")
+	// autoApproveVerdicts runs from most permissive to least.
+	switch now, most := slices.Index(autoApproveVerdicts, r.Verdict), slices.Index(autoApproveVerdicts, allowed); {
+	case now < most:
+		if r.LoweredFrom == "" {
+			r.LoweredFrom = r.Verdict
+		}
+		r.Verdict, r.Lowered = allowed, why
+	case now == most && r.LoweredFrom != "" && why != "":
+		r.Lowered += "; " + why
+	}
+	r.Label = AutoApproveLabels[r.Verdict]
+}
+
+// PRState is where a PR stands on its forge, as far as it bears on approving
+// it. The zero value holds nothing back: what isn't known isn't there.
+type PRState struct {
+	// CIFailed names the checks that failed on the head commit, and CIRunning
+	// says that some haven't finished.
+	CIFailed  []string
+	CIRunning bool
+	// ChangesRequested are the reviewers whose standing review asks for
+	// changes.
+	ChangesRequested []string
+	Conflicts        bool
+	// OpenThreads counts the review threads nobody has resolved.
+	OpenThreads int
+}
+
+// HeldTo is the report with its verdict held to what the PR's state allows,
+// however clean the diff: no while CI fails or a reviewer asks for changes, and
+// maybe at most while CI is still running, the PR conflicts with its base or a
+// review thread is open. It is for the moment of reading: the stored verdict
+// stays what it was, and comes back when CI turns green.
+func (r AutoApproveReport) HeldTo(state PRState) AutoApproveReport {
+	const most = 3
+	if failed := len(state.CIFailed); failed > 0 {
+		names := strings.Join(state.CIFailed[:min(failed, most)], ", ")
+		if failed > most {
+			names += fmt.Sprintf(" and %d more", failed-most)
+		}
+		r.hold(VerdictNo, "CI failed: "+names)
+	}
+	if len(state.ChangesRequested) > 0 {
+		r.hold(VerdictNo, "changes requested by "+strings.Join(state.ChangesRequested, ", "))
+	}
+	if state.CIRunning && len(state.CIFailed) == 0 {
+		r.hold(VerdictMaybe, "CI is still running")
+	}
+	if state.Conflicts {
+		r.hold(VerdictMaybe, "it conflicts with its base branch")
+	}
+	if state.OpenThreads == 1 {
+		r.hold(VerdictMaybe, "a review thread is open")
+	} else if state.OpenThreads > 1 {
+		r.hold(VerdictMaybe, fmt.Sprintf("%d review threads are open", state.OpenThreads))
+	}
+	return r
 }
 
 func checkSummaries(checks []PluginCheck) []CheckSummary {
@@ -525,6 +589,11 @@ func checkSummaries(checks []PluginCheck) []CheckSummary {
 	return out
 }
 
+// Body is the report as a client shows it.
+func (r AutoApproveReport) Body() Body {
+	return Body{BodyType: BodyMarkdown, BodyContent: autoApproveBody(r)}
+}
+
 // autoApproveBody is the report's markdown.
 func autoApproveBody(report AutoApproveReport) string {
 	var b strings.Builder
@@ -533,7 +602,7 @@ func autoApproveBody(report AutoApproveReport) string {
 	if report.LoweredFrom != "" {
 		fmt.Fprintf(&b, "\nLowered from %s: %s.\n", report.LoweredFrom, report.Lowered)
 		// How sure the decision was, and why, are about what it said itself,
-		// not the verdict a check held it to.
+		// not the verdict it was held to.
 		confidence = "The decision's confidence in " + report.LoweredFrom + ":"
 		reason = "The decision's reason for " + report.LoweredFrom + ": "
 	}

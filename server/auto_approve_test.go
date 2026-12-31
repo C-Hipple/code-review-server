@@ -111,7 +111,7 @@ func TestAutoApproveDecidesOnceTheSectionsChecksHaveRun(t *testing.T) {
 	t.Cleanup(func() { config.SetC(config.Config{}) })
 	decider := &verdictDecider{verdict: ai.VerdictYes}
 	useAutoApproveRunner(t, decider)
-	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(true))
 	putPRInSection(t, db, "Team")
 
 	// Nothing has run at the head yet: nothing to decide.
@@ -211,7 +211,7 @@ func TestAutoApproveFollowsAChecksOwnRating(t *testing.T) {
 	t.Cleanup(func() { config.SetC(config.Config{}) })
 	decider := &verdictDecider{verdict: ai.VerdictYes}
 	useAutoApproveRunner(t, decider)
-	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(true))
 	putPRInSection(t, db, "Team")
 
 	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
@@ -418,7 +418,7 @@ func TestAutoApproveRerunsAChecksLostRun(t *testing.T) {
 	t.Cleanup(func() { config.SetC(config.Config{}) })
 	decider := &verdictDecider{verdict: ai.VerdictYes}
 	useAutoApproveRunner(t, decider)
-	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(true))
 	putPRInSection(t, db, "Team")
 
 	if _, err := db.UpsertPluginResult(aiOwner, aiRepo, aiNumber, "security", "clean", "success", "sha-1", "explicit"); err != nil {

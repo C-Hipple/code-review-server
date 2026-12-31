@@ -36,6 +36,8 @@ export interface AutoApproveBadge {
     status: string;
     /** The verdict is for an older commit (or, on the review page, older checks). */
     stale: boolean;
+    /** Why the verdict isn't the decision's own, when it isn't (see the report's). */
+    lowered?: string;
     confidence?: number;
     review_ease?: string;
 }
@@ -60,8 +62,9 @@ export interface AutoApproveReport {
     confidence?: number;
     probabilities?: Partial<Record<AutoApproveVerdict, number>>;
     /**
-     * Why the decision was lowered to the verdict: a check that didn't run, or
-     * one whose rating the decision went past.
+     * Why the decision was lowered to the verdict: a check that didn't run or
+     * whose rating it went past, or where the PR stands now (CI, conflicts,
+     * changes requested, open threads), which the server reads afresh each time.
      */
     lowered?: string;
     /** The decision's own verdict, when it was lowered. */
@@ -120,8 +123,9 @@ export function currentAutoApproveBadge(
         label: report.label,
         status: output.status,
         stale: output.stale,
+        lowered: report.lowered,
         // As the server's badge has it: how sure the decision was is of its
-        // own verdict, not of the one a check held it to.
+        // own verdict, not of the one it was held to.
         confidence: report.lowered ? undefined : report.confidence,
         review_ease: report.review_ease,
     };
@@ -159,6 +163,7 @@ export function autoApproveDisplay(
         if (typeof badge.confidence === 'number') {
             parts[0] += ` (${Math.round(badge.confidence * 100)}% confident)`;
         }
+        if (badge.lowered) parts.push(`Held back: ${badge.lowered}.`);
         if (badge.review_ease) parts.push(`Review ease: ${badge.review_ease}.`);
         if (badge.stale)
             parts.push('This verdict is for an older commit or older checks; a new one follows.');

@@ -36,6 +36,7 @@
 (declare-function crs-list--section-names "crs-list-mode")
 (declare-function crs-start-review-at-point "crs-review")
 (declare-function crs--set-pr-pinned "crs-review-actions" (owner repo number pin &optional callback))
+(declare-function crs--auto-approve-label "crs-render" (badge))
 
 ;;; --- Options ---
 
@@ -344,7 +345,8 @@ verdict is for an older head."
               (when-let ((verdict (crs-dashboard--auto-approve item)))
                 (propertize (format " auto: %s " verdict)
                             'face (intern (concat "crs-dashboard-auto-" verdict))
-                            'help-echo (or (cdr (assq 'label (crs-dashboard--get item 'auto_approve)))
+                            'help-echo (or (crs--auto-approve-label
+                                            (crs-dashboard--get item 'auto_approve))
                                            "The auto-approve verdict"))))))
 
 (defun crs-dashboard--haystack (item)
@@ -692,13 +694,12 @@ From the item's `required_teams', else the org text's FIELDS."
               (cons "Teams" teams))
             (when-let ((ci (crs-dashboard--ci-text item)))
               (cons "CI" ci))
-            (and auto (cdr (assq 'label auto))
-                 (not (string-empty-p (cdr (assq 'label auto))))
-                 (cons "Auto" (concat (cdr (assq 'label auto))
-                                      (if (crs-dashboard--true-p (cdr (assq 'stale auto)))
-                                          (propertize " (for an older commit)"
-                                                      'face 'crs-dashboard-label)
-                                        ""))))
+            (when-let ((verdict (crs--auto-approve-label auto)))
+              (cons "Auto" (concat verdict
+                                   (if (crs-dashboard--true-p (cdr (assq 'stale auto)))
+                                       (propertize " (for an older commit)"
+                                                   'face 'crs-dashboard-label)
+                                     ""))))
             (and (integerp rank) (> rank 0)
                  (cons "Rank" (format "#%d to review in %s" rank
                                       (crs-dashboard--get item 'section))))

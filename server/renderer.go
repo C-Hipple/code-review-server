@@ -448,54 +448,19 @@ func (r *OrgRenderer) commentCount(number int, repo string) int {
 // mergeConflicts reports whether GitHub last said a PR's head conflicts with
 // its base, for its row on the review list. Only an open PR (TODO) or a draft
 // (WAITING) can still be fixed, so a closed or merged one never reports
-// conflicts, whatever was recorded before it closed. Like requiredTeams it
-// never fails a render: an unreadable row just shows no conflict.
+// conflicts, whatever was recorded before it closed.
 func (r *OrgRenderer) mergeConflicts(status string, number int, repo string) bool {
-	if status != "TODO" && status != "WAITING" {
-		return false
-	}
-	state, _, err := r.db.GetPRMergeability(number, repo)
-	if err != nil {
-		slog.Warn("Error loading mergeability for review item", "pr", number, "repo", repo, "error", err)
-		return false
-	}
-	return state == git_tools.MergeabilityConflicting
+	return (status == "TODO" || status == "WAITING") && cachedConflicts(r.db, number, repo)
 }
 
 // headCI sums up the CI on an open (TODO) or draft (WAITING) PR's head commit
-// for its row on the review list, from the caches alone: the head SHA the last
-// fetch recorded, and that commit's statuses and check runs. Each workflow
-// cycle refreshes those for the open PRs it lists, drafts included, and
-// webhook deliveries patch them as checks finish. A closed or merged PR
-// has nothing left to fix, so it reports none. Like mergeConflicts it never
-// fails a render: anything unreadable just leaves the row without CI.
+// for its row on the review list. A closed or merged PR has nothing left to
+// fix, so it reports none.
 func (r *OrgRenderer) headCI(status string, number int, repo string) git_tools.CISummary {
 	if status != "TODO" && status != "WAITING" {
 		return git_tools.CISummary{}
 	}
-	sha, _, err := r.db.GetPullRequestSHAs(number, repo)
-	if err != nil {
-		slog.Warn("Error loading head SHA for review item", "pr", number, "repo", repo, "error", err)
-		return git_tools.CISummary{}
-	}
-	if sha == "" {
-		return git_tools.CISummary{}
-	}
-	raw, err := r.db.GetCIStatus(number, repo, sha)
-	if err != nil {
-		slog.Warn("Error loading CI status for review item", "pr", number, "repo", repo, "error", err)
-		return git_tools.CISummary{}
-	}
-	if raw == "" {
-		return git_tools.CISummary{}
-	}
-	var combined CombinedPRStatus
-	if err := json.Unmarshal([]byte(raw), &combined); err != nil {
-		slog.Warn("Error decoding cached CI status", "pr", number, "repo", repo, "error", err)
-		return git_tools.CISummary{}
-	}
-	// Rows cached before GetCheckRuns left out superseded runs.
-	return git_tools.SummarizeCI(combined.Status, git_tools.LatestCheckRunResults(combined.CheckRuns, nil))
+	return cachedCI(r.db, number, repo)
 }
 
 func (r *OrgRenderer) RenderFile(filename, orgFileDir string) error {

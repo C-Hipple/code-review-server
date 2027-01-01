@@ -73,9 +73,10 @@ type RawWorkflow struct {
 	// answer as a badge. See SectionAutoApprove.
 	AutoApprove bool `toml:"AutoApprove,omitempty"`
 	// AutoApprovePlugins names the plugins whose outputs the auto-approve
-	// decision reads: the checks a PR has to pass. With AutoApprove on, each
-	// runs on every PR in the section once per head SHA, as AlwaysRunPlugins
-	// do.
+	// decision reads: the checks a PR has to pass. It doesn't run them. A PR
+	// gets no verdict until each has run at its head, and clients say which
+	// hasn't. A deferred (OnlyOnDemand) one runs on every PR in the section
+	// only if AlwaysRunPlugins names it too.
 	AutoApprovePlugins []string `toml:"AutoApprovePlugins,omitempty"`
 	// AutoApprovePrompt is anything else the auto-approve decision should
 	// weigh, in your words (e.g. "Dependency bumps and docs changes are fine;
@@ -114,23 +115,17 @@ type Plugin struct {
 }
 
 // SectionPlugins maps each section title to the plugins that always run on
-// every PR in it: the AlwaysRunPlugins of each workflow writing into it, and
-// the AutoApprovePlugins of each one that turns AutoApprove on (the checks
-// its decision reads), in file order without repeats. Sections none of them
-// name are left out, so an empty map means no section always runs a plugin.
+// every PR in it: the AlwaysRunPlugins of each workflow writing into it, in
+// file order without repeats. Sections none of them name are left out, so an
+// empty map means no section always runs a plugin. A section's auto-approve
+// checks (AutoApprovePlugins) aren't among them unless they are named here too.
 func (c Config) SectionPlugins() map[string][]string {
 	sections := map[string][]string{}
-	add := func(section string, names []string) {
-		for _, name := range names {
-			if !slices.Contains(sections[section], name) {
-				sections[section] = append(sections[section], name)
-			}
-		}
-	}
 	for _, wf := range c.RawWorkflows {
-		add(wf.SectionTitle, wf.AlwaysRunPlugins)
-		if wf.AutoApprove {
-			add(wf.SectionTitle, wf.AutoApprovePlugins)
+		for _, name := range wf.AlwaysRunPlugins {
+			if !slices.Contains(sections[wf.SectionTitle], name) {
+				sections[wf.SectionTitle] = append(sections[wf.SectionTitle], name)
+			}
 		}
 	}
 	return sections

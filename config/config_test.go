@@ -448,9 +448,8 @@ AutoApprovePrompt = "Switched off, so ignored."
 		!slices.Equal(team.Sections, []string{"Team"}) {
 		t.Errorf("Team = %+v", team)
 	}
-	// Its checks run on every PR there, like AlwaysRunPlugins; a switched-off
-	// section's don't.
-	if want := map[string][]string{"Team": {"Style", "Security"}}; !maps.EqualFunc(got.SectionPlugins(), want, slices.Equal) {
+	// Naming a check doesn't have it run there: only AlwaysRunPlugins does.
+	if want := map[string][]string{"Team": {"Style"}}; !maps.EqualFunc(got.SectionPlugins(), want, slices.Equal) {
 		t.Errorf("SectionPlugins() = %v, want %v", got.SectionPlugins(), want)
 	}
 

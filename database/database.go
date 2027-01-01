@@ -907,7 +907,12 @@ type PluginResultRow struct {
 // pluginResultRowColumns reads updated_at as an expression, which the driver
 // hands back as the stored text rather than converting it to a time: Stamp
 // has to be exactly what a write compares against.
-const pluginResultRowColumns = `COALESCE(result, ''), COALESCE(status, ''), COALESCE(sha, ''), COALESCE(call_type, ''), COALESCE(updated_at, '')`
+const pluginResultRowColumns = `COALESCE(result, ''), ` + pluginResultKeyColumns
+
+// pluginResultStateColumns are the same with the result of a pending row only.
+const pluginResultStateColumns = `CASE WHEN status = 'pending' THEN COALESCE(result, '') ELSE '' END, ` + pluginResultKeyColumns
+
+const pluginResultKeyColumns = `COALESCE(status, ''), COALESCE(sha, ''), COALESCE(call_type, ''), COALESCE(updated_at, '')`
 
 func scanPluginResultRow(s interface{ Scan(...any) error }, dest ...any) (PluginResultRow, error) {
 	var row PluginResultRow
@@ -921,8 +926,23 @@ func scanPluginResultRow(s interface{ Scan(...any) error }, dest ...any) (Plugin
 // GetPluginResultRows returns every plugin's stored result for a PR, keyed by
 // plugin name, with the head SHA and call type of each.
 func (db *DB) GetPluginResultRows(owner, repo string, prNumber int) (map[string]PluginResultRow, error) {
+	return db.pluginResultRows(pluginResultRowColumns, owner, repo, prNumber)
+}
+
+// GetPluginResultStates is GetPluginResultRows for a caller that only asks
+// where each result stands: a finished one comes without its Result, which can
+// run to many kilobytes. A pending row keeps it, since that says whether the
+// row is a run's own or an intermediate response.
+func (db *DB) GetPluginResultStates(owner, repo string, prNumber int) (map[string]PluginResultRow, error) {
+	return db.pluginResultRows(pluginResultStateColumns, owner, repo, prNumber)
+}
+
+// pluginResultRows reads the rows of a PR's plugin results, as
+// scanPluginResultRow takes them: columns is pluginResultRowColumns or
+// pluginResultStateColumns.
+func (db *DB) pluginResultRows(columns, owner, repo string, prNumber int) (map[string]PluginResultRow, error) {
 	rows, err := db.conn.Query(
-		`SELECT plugin_name, `+pluginResultRowColumns+`
+		`SELECT plugin_name, `+columns+`
 		 FROM PluginResults WHERE owner = ? AND repo = ? AND pr_number = ?`,
 		owner, repo, prNumber,
 	)

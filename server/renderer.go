@@ -317,8 +317,9 @@ type ReviewItem struct {
 	// RankScore is the expected review-priority level behind Rank, from 0
 	// (can wait) to 4 (review first). Absent with Rank.
 	RankScore *float64 `json:"rank_score,omitempty"`
-	// AutoApprove is the auto-approve verdict on the PR, when its section
-	// turns auto-approve on (a workflow's AutoApprove); absent otherwise.
+	// AutoApprove is the auto-approve verdict on the PR, or what it is waiting
+	// for, when its section turns auto-approve on (a workflow's AutoApprove).
+	// Absent otherwise, and on a PR that closed without a verdict.
 	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
 	// Pinned is true when the PR is pinned in the PinnedPRs table.
 	Pinned bool `json:"pinned,omitempty"`
@@ -740,9 +741,10 @@ type PRMetadata struct {
 	// to review ("easy", "medium", or "hard"). Empty unless the feature is
 	// enabled and has rated the PR.
 	ReviewEase string `json:"review_ease"`
-	// AutoApprove is the auto-approve verdict on the PR, when a section
-	// holding it turns auto-approve on; absent otherwise. Read fresh on every
-	// request, never from the metadata cache.
+	// AutoApprove is the auto-approve verdict on the PR, or what it is waiting
+	// for, when a section holding it turns auto-approve on. Absent otherwise,
+	// and on a PR that closed without a verdict. Read fresh on every request,
+	// never from the metadata cache.
 	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
 	// The PR's size, counted from its diff wherever that is cached
 	// (PRMetadata.setSize); otherwise as the forge last gave it, which is 0

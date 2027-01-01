@@ -246,3 +246,31 @@ func TestReviewListWatchStaleTimerLeavesTheNewOneTracked(t *testing.T) {
 		t.Error("a stale timer firing dropped the pending one")
 	}
 }
+
+// listChecks stands in for the server's review list watch, rendering nothing,
+// and returns whether anything has asked for a check of the list since it was
+// last called.
+func listChecks(t *testing.T) func() bool {
+	t.Helper()
+	w := newReviewListWatch()
+	w.known = &reviewListState{}
+	w.listening = func() bool { return true }
+	w.render = func() (string, []ReviewItem, error) { return "", nil, nil }
+	savedList, savedDelay := reviewList, reviewListCheckDelay
+	reviewList, reviewListCheckDelay = w, time.Hour
+	checked := func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.timer == nil {
+			return false
+		}
+		w.timer.Stop()
+		w.timer = nil
+		return true
+	}
+	t.Cleanup(func() {
+		checked()
+		reviewList, reviewListCheckDelay = savedList, savedDelay
+	})
+	return checked
+}

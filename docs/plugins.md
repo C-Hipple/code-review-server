@@ -589,6 +589,13 @@ opened), and again after each push. Nobody is waiting on these runs, so they
 queue behind the other background plugin runs (at most four run at once). A
 run someone asked for at the same head counts: the plugin isn't run again.
 
+In Preferences this is **Auto-run plugins**, on the workflow's card.
+
+[Auto-approve](ai_features.md#auto-approve) reads the results of the plugins a
+workflow names in `AutoApprovePlugins` but runs none of them, so a deferred one
+belongs in `AlwaysRunPlugins` too. Otherwise each PR in the section says that the
+plugin hasn't run, in place of a verdict, and suggests setting it to auto-run.
+
 `AlwaysRunPlugins` belongs to the section: when several workflows write into
 one `SectionTitle`, every PR in it gets the plugins any of them name. A result
 belongs to the PR, not the section, so a PR that is also listed elsewhere shows

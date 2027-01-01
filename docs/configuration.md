@@ -136,7 +136,7 @@ The `GithubUsername` can be set at the top level of the config file. If a workfl
 
 `Forge` names the forge the workflow's PRs come from; leave it out for the config's `DefaultForge` — see [Forges](#forges).
 
-`AlwaysRunPlugins` names plugins to run on every PR in the workflow's section as though you had clicked Run on each (`--call-type explicit`): a deferred plugin (`OnlyOnDemand = true`) runs there anyway, and one that runs on its own gets an explicit run there instead of an automatic one — see [Always running a plugin in a section](plugins.md#always-running-a-plugin-in-a-section).
+`AlwaysRunPlugins` names plugins to run on every PR in the workflow's section as though you had clicked Run on each (`--call-type explicit`): a deferred plugin (`OnlyOnDemand = true`) runs there anyway, and one that runs on its own gets an explicit run there instead of an automatic one — see [Always running a plugin in a section](plugins.md#always-running-a-plugin-in-a-section). Preferences has it as **Auto-run plugins**.
 
 `RankPrompt` ranks the workflow's section in the order you should review its PRs, guided by what you write — see [Ranking a Section](#ranking-a-section).
 
@@ -231,11 +231,14 @@ WorkflowType = "MyReviewRequestsWorkflow"
 Name = "Review requests"
 SectionTitle = "Needs My Review"
 AutoApprove = true
-AutoApprovePlugins = ["Security Check", "Correctness Review", "Architecture Review"] # the Name of each [[Plugins]] entry
+AutoApprovePlugins = ["Security Check", "Correctness Review"] # the checks, by the Name of their [[Plugins]] entry
+AlwaysRunPlugins = ["Security Check", "Correctness Review"]   # have them run on every PR here
 AutoApprovePrompt = "Changes to docs and tests alone are fine; anything that touches billing is not."
 ```
 
-The verdict is decided once every plugin in `AutoApprovePlugins` — the checks — has run at the PR's head (they run on every PR in the section, as `AlwaysRunPlugins` do), and once [review-ease](ai_features.md#review-ease) has rated it when that feature is on, which the decision leans on: a PR that is hard to review is rarely a candidate. A decisions model reads the checks' outputs, the rating, `AutoApprovePrompt` and the diff. The checks then bound what it said: a plugin that rates the PR `block` in its [response](plugins.md#auto_approve-object-optional) makes the verdict no, and one that rates it `concerns`, or that didn't run, leaves it maybe at most. So does the PR's own state: failed CI or a request for changes makes the verdict no, and running CI, conflicts or an open review thread maybe at most, for as long as they last. The decision runs on the `[AI]` table's default provider unless an `[[AIFeatures]]` entry for `auto-approve` picks another — no entry is needed to switch it on. A push or a rerun check decides again.
+The verdict is decided once every plugin in `AutoApprovePlugins` — the checks — has run at the PR's head, and once [review-ease](ai_features.md#review-ease) has rated it when that feature is on, which the decision leans on: a PR that is hard to review is rarely a candidate. A decisions model reads the checks' outputs, the rating, `AutoApprovePrompt` and the diff. The checks then bound what it said: a plugin that rates the PR `block` in its [response](plugins.md#auto_approve-object-optional) makes the verdict no, and one that rates it `concerns`, or that didn't run, leaves it maybe at most. So does the PR's own state: failed CI or a request for changes makes the verdict no, and running CI, conflicts or an open review thread maybe at most, for as long as they last. The decision runs on the `[AI]` table's default provider unless an `[[AIFeatures]]` entry for `auto-approve` picks another — no entry is needed to switch it on. A push or a rerun check decides again.
+
+**Auto-approve doesn't run its checks.** `AutoApprovePlugins` only says which plugins the decision reads. Each runs as the rest of the config says: by itself on every PR, or only on demand when its `[[Plugins]]` entry has `OnlyOnDemand = true`. Name one of those in `AlwaysRunPlugins` too, and it runs on every PR in the section. Otherwise a PR has no verdict until someone runs the plugin on it. The clients say so where the verdict would be: which plugin hasn't run on the PR, with a way to run it there and a suggestion to set it to auto-run (see [When a check hasn't run](ai_features.md#when-a-check-hasnt-run)).
 
 When several workflows writing into one section turn it on, their plugins and prompts are pooled.
 

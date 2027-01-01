@@ -66,7 +66,7 @@ Only a subscribed client hears these, and only while it is subscribed: a client 
 
 ### `Server.AIOutputChanged`
 
-Sent each time an AI feature's output for a PR changes as [`GetAIOutput`](#rpchandlergetaioutput) reports it: once when a run is claimed (it reads `pending` from then on, while it waits for an automatic-run slot included), and once when its result is stored. Every run is announced, whoever started it — [`RunAIFeature`](#rpchandlerrunaifeature), opening a PR (the applied features), or a workflow cycle (the automatic ones). A request that starts nothing (`up-to-date`, `already-running`) announces nothing. A client showing a feature's result reads `GetAIOutput` again when one names that PR and feature, instead of polling it.
+Sent each time an AI feature's output for a PR changes as [`GetAIOutput`](#rpchandlergetaioutput) reports it: once when a run is claimed (it reads `pending` from then on, while it waits for an automatic-run slot included), and once when its result is stored. Every run is announced, whoever started it — [`RunAIFeature`](#rpchandlerrunaifeature), opening a PR (the applied features), or a workflow cycle (the automatic ones). A request that starts nothing (`up-to-date`, `already-running`) announces nothing. One is also sent for `auto-approve` when a plugin the PR's sections name as a check starts, lands or is cleared for a rerun, since [what the decision is waiting for](#auto-approve-object) reads differently then. A client showing a feature's result reads `GetAIOutput` again when one names that PR and feature, instead of polling it.
 
 ```json
 {"method": "Server.AIOutputChanged", "params": [{"owner": "C-Hipple", "repo": "code-review-server", "number": 303, "feature": "comments-addressed", "status": "success"}], "id": null}
@@ -78,7 +78,7 @@ Sent each time an AI feature's output for a PR changes as [`GetAIOutput`](#rpcha
 | `repo`    | string | Repository name                                                                                 |
 | `number`  | int    | Pull request number                                                                             |
 | `feature` | string | The feature ID                                                                                  |
-| `status`  | string | `pending` as a run starts; the stored result's status (`success`, `error`, `insufficient-input`) as it lands |
+| `status`  | string | `pending` as a run starts; the stored result's status (`success`, `error`, `insufficient-input`) as it lands. One sent because a check changed has the status `GetAIOutput` now reports, which can be `not-run` |
 
 As with plugins, a client that (re)subscribes reads `GetAIOutput` once to catch up. A run's in-flight state lives in the server's memory, so a run a server restart lost is never announced as landing; the new server reads the feature as its stored result, not `pending`.
 
@@ -280,11 +280,28 @@ ever starts a decision. The full report is the feature's `GetAIOutput` result.
 |---------------|--------|-------------|
 | `verdict`     | string | `yes` (approve it directly), `maybe` (give it a once-over) or `no` (don't approve it without a full review); empty until there is one |
 | `label`       | string | The verdict in words: `Yes — direct approve`, `Maybe — give it a once-over`, `No — don't approve`; empty with `verdict` |
-| `status`      | string | The stored result's status — `success`, `error` or `insufficient-input` — or `pending` while a decision is in flight, or `not-run` before the first (the section's checks are still landing at the head) |
-| `stale`       | bool   | The verdict is for an older head commit; a new one follows once the checks have run at the new head |
+| `status`      | string | The stored result's status — `success`, `error` or `insufficient-input` — or `pending` while a decision is in flight, or `not-run` before the first |
+| `stale`       | bool   | The stored result, a verdict or a failure, is for an older head commit; a new one follows once the checks have run at the new head |
+| `waiting`     | object | What the decision is waiting for, and so why there is no verdict on the head commit: see below. Absent when it waits for nothing. Present beside a `verdict` that is `stale`, and beside one someone asked for before every check had run |
 | `lowered`     | string | Why `verdict` isn't the one the decision gave: a check's rating, or a check that didn't run, or the PR's own state (failed or running CI, changes requested, conflicts, open threads), which is applied as the PR is read and changes without a new decision. Absent when the verdict is the decision's own |
 | `confidence`  | float  | The decision's probability for `verdict`; absent when a model's prompt, not a decisions API, gave it, and with `lowered` |
 | `review_ease` | string | The review-ease rating the decision weighed; absent when it had none |
+
+A PR that closed without a verdict has no such object: it won't get one.
+
+Auto-approve doesn't run its checks, the plugins a section names in
+`AutoApprovePlugins`, so one that only runs on demand can keep a PR without a verdict
+for good. `waiting` says so, in sentences for a client to show as they are:
+
+| Field        | Type   | Description |
+|--------------|--------|-------------|
+| `reason`     | string | What hasn't happened yet, and when it will: `Security Check hasn't run on this commit: it only runs on demand.` |
+| `suggestion` | string | What to do about the checks that only run on demand: `Run it on this PR, or set it to auto-run in "Needs My Review" (AlwaysRunPlugins) to have it run on every PR there.` Absent when there are none |
+| `checks`     | array  | The checks the decision can't go by yet, in the order the sections name them. Empty when only the review-ease rating is missing |
+| `checks[].name` | string | The plugin's name |
+| `checks[].status` | string | `not-run`, or `pending` while it runs or is about to run again for its section |
+| `checks[].on_demand` | bool | The plugin runs on this PR only if someone asks: it is `OnlyOnDemand`, and no section holding the PR names it in `AlwaysRunPlugins`. [`RerunPlugins`](#rpchandlerrerunplugins) with its name runs it |
+| `sections`   | []string | The sections `suggestion` names: those whose `AutoApprovePlugins` has such a check. Absent without a `suggestion` |
 
 ---
 
@@ -1231,6 +1248,7 @@ The body and annotations follow the [plugin response contract](plugins.md#plugin
 | `current_sha`    | string         | The PR's head SHA now                                                       |
 | `current_digest` | string         | The PR's inputs digest now (`code-only` for such a feature)                  |
 | `stale`          | bool           | `true` when a stored result no longer matches the PR's SHA or digest        |
+| `waiting`        | object         | `auto-approve` only: [what its decision is waiting for](#auto-approve-object). `body` says it too, at the top. Absent when it waits for nothing |
 | `truncated`      | bool           | `true` when some input was cut to fit the model's prompt                    |
 | `updated_at`     | string         | When the stored result was written (RFC 3339); empty when there is none     |
 
@@ -1539,7 +1557,7 @@ Field names match the TOML keys. See [Configuration](configuration.md) for what 
 | `AlwaysRunPlugins`     | []string  | Plugins run on every PR in the section as an explicit run, deferred (`OnlyOnDemand`) ones included (see [Plugins](plugins.md#always-running-a-plugin-in-a-section)) |
 | `RankPrompt`           | string    | How to rank the section's PRs in the order to review them; empty leaves it unranked (see [Ranking a Section](configuration.md#ranking-a-section)) |
 | `AutoApprove`          | bool      | Suggest whether each PR in the section can be approved without a full review (see [Auto-approving a Section](configuration.md#auto-approving-a-section)) |
-| `AutoApprovePlugins`   | []string  | The plugins whose outputs the auto-approve decision reads; with `AutoApprove` on they run on every PR in the section |
+| `AutoApprovePlugins`   | []string  | The plugins whose outputs the auto-approve decision reads. It doesn't make them run: a deferred one belongs in `AlwaysRunPlugins` too |
 | `AutoApprovePrompt`    | string    | Anything else the auto-approve decision should weigh |
 
 #### `WorkflowTypeInfo` Object

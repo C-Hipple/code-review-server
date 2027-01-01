@@ -421,13 +421,16 @@ func aiStanding(out AIFeatureOutput) string {
 	case ai.StatusPending:
 		status = "running"
 	case ai.StatusNotRun:
-		return "not run for this PR"
+		status = "not run for this PR"
 	}
 	if out.Stale {
 		status += ", out of date (the PR or its discussion moved on since)"
 	}
 	if out.UpdatedAt != "" {
 		status += ", updated " + out.UpdatedAt
+	}
+	if out.Waiting != nil {
+		status += ". " + out.Waiting.Reason
 	}
 	return status
 }
@@ -497,10 +500,10 @@ func (c toolPR) aiOutputTool() pluginkit.Tool {
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "%s (%s): %s\n", f.Name(), f.ID(), aiStanding(out))
-			if out.Status == ai.StatusNotRun {
+			body := strings.TrimSpace(out.Body.BodyContent)
+			if out.Status == ai.StatusNotRun && body == "" {
 				return b.String(), nil
 			}
-			body := strings.TrimSpace(out.Body.BodyContent)
 			switch {
 			case body != "":
 				b.WriteString("\nReport:\n\n" + body + "\n")

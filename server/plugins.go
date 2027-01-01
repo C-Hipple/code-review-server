@@ -237,17 +237,21 @@ func markPluginDeferred(owner, repo string, number int, plugin, sha string) {
 // the DB when no section names any.
 func sectionPlugins(owner, repo string, number int) map[string]bool {
 	cfg := config.C()
-	bySection := cfg.SectionPlugins()
-	if len(bySection) == 0 || cfg.DB == nil {
+	if cfg.DB == nil || len(cfg.SectionPlugins()) == 0 {
 		return nil
 	}
-	// The identifier the workflows give a PR's item: its base repo's full
-	// name and its number.
-	sections, err := cfg.DB.SectionsHoldingItem(fmt.Sprintf("%s/%s-%d", owner, repo, number))
+	sections, err := prSections(owner, repo, number)
 	if err != nil {
 		slog.Error("Failed to look up the sections holding a PR", "repo", repo, "pr", number, "error", err)
 		return nil
 	}
+	return alwaysRunIn(cfg, sections)
+}
+
+// alwaysRunIn returns the plugins some of the given sections always run, as a
+// set.
+func alwaysRunIn(cfg config.Config, sections []string) map[string]bool {
+	bySection := cfg.SectionPlugins()
 	plugins := map[string]bool{}
 	for _, section := range sections {
 		for _, name := range bySection[section] {
@@ -574,9 +578,6 @@ func storePluginResult(owner, repo string, number int, plugin, result, status, s
 		return written, err
 	}
 	notifyPluginOutputChanged(owner, repo, number, plugin, status)
-	// A check landing may be the last one an auto-approve decision waits for.
-	if status != pluginStatusPending {
-		go checkAutoApprove(owner, repo, number)
-	}
+	go followCheck(owner, repo, number, plugin, status)
 	return true, nil
 }

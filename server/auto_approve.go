@@ -4,6 +4,7 @@ import (
 	"context"
 	"crs/ai"
 	"crs/config"
+	"crs/database"
 	"crs/workflows"
 	"encoding/json"
 	"fmt"
@@ -14,13 +15,14 @@ import (
 // Auto-approve (ai.AutoApprove) suggests whether a PR can be approved without a
 // full review. The sections a workflow's AutoApprove names switch it on, and it
 // runs on their PRs, never on others unasked: once every check the sections
-// name (AutoApprovePlugins, which run there as AlwaysRunPlugins do) has a
-// settled result at the PR's head, and review-ease — when it is on — has rated
-// that head. checkAutoApprove is what notices: it is called as a check's
-// result lands (storePluginResult), as review-ease's lands (the runner's
-// OnChange), as a workflow writes the PR into such a section
-// (RunSectionPlugins), and whenever the post-update hooks run for the PR. Its
-// result is keyed by the head SHA and the digest of what it read
+// name (AutoApprovePlugins) has a settled result at the PR's head, and
+// review-ease — when it is on — has rated that head. It doesn't run the checks:
+// a plugin runs as its config says, and a PR one of them hasn't run on says so
+// (auto_approve_wait.go). checkAutoApprove is what notices that everything has
+// landed: it is called as a check's result lands (followCheck), as
+// review-ease's lands (the runner's OnChange), as a workflow writes the PR into
+// such a section (RunSectionPlugins), and whenever the post-update hooks run
+// for the PR. Its result is keyed by the head SHA and the digest of what it read
 // (ai.AutoApproveInput.Digest), so a new commit or a rerun check asks again and
 // nothing else does. What the PR's own state rules out — failed CI, conflicts, a
 // request for changes, an open thread — is applied as the verdict is read
@@ -37,9 +39,9 @@ const AutoApproveEvent = "auto-approve"
 type autoApproveState struct {
 	head  string
 	input ai.AutoApproveInput
-	// ready is set once every check has a settled result at the head — a run
-	// the section asked for, or a rerun — and review-ease, when it is on, has
-	// rated the head (or failed to).
+	// ready is set once every check has a settled result at the head (see
+	// checkStanding) and review-ease, when it is on, has rated the head (or
+	// failed to).
 	ready bool
 	// easeDue is set when review-ease is on and has neither a result for the
 	// head nor a run in flight.
@@ -88,51 +90,21 @@ func readAutoApproveState(owner, repo string, number int) (st autoApproveState, 
 		slog.Warn("Failed to read plugin results for auto-approve", "repo", repo, "pr", number, "error", err)
 		st.ready = false
 	}
-	for _, name := range settings.Plugins {
-		if !slices.ContainsFunc(cfg.Plugins, func(p config.Plugin) bool { return p.Name == name }) {
-			continue // validation reports it; a check that can't run is no check
+	for _, c := range checkStandings(cfg, settings.Plugins, sections, st.head, rows) {
+		check := ai.PluginCheck{Name: c.name, Status: c.status}
+		if c.ran() {
+			check = PluginCheck(c.name, c.status, rows[c.name].Result)
 		}
-		check := ai.PluginCheck{Name: name, Status: ai.CheckNotRun}
-		row, stored := rows[name]
-		if stored && st.head != "" && row.SHA == st.head {
-			switch row.Status {
-			case ai.StatusSuccess, ai.StatusError:
-				check = PluginCheck(name, row.Status, row.Result)
-				// The section replaces an automatic result with a run of its own
-				// (RunSectionPlugins); the decision waits for that one.
-				if row.CallType == string(PluginCallAutomatic) {
-					st.ready = false
-				}
-			case "pending":
-				// A run lost with its process (a restart mid-run) left this
-				// row behind: the check counts as not run, and the section
-				// runs it again (runSettled).
-				if !pendingRunLost(row) {
-					check.Status = ai.CheckPending
-				}
-			}
-		}
-		if check.Status != ai.StatusSuccess && check.Status != ai.StatusError {
+		if !c.settled() {
 			st.ready = false
 		}
 		st.input.Checks = append(st.input.Checks, check)
 	}
 
-	if entry, _ := cfg.AIFeatureSettings(ai.ReviewEaseID); entry.Enabled {
-		stored, found, err := db.GetAIResult(owner, repo, number, ai.ReviewEaseID)
-		if err != nil {
-			slog.Warn("Failed to read review-ease for auto-approve", "repo", repo, "pr", number, "error", err)
-		}
-		running := aiRunner.Running(owner, repo, number, ai.ReviewEaseID)
-		switch {
-		case found && st.head != "" && stored.SHA == st.head && !running:
-			if stored.Status == ai.StatusSuccess {
-				st.input.ReviewEase = ai.StoredReviewEase(stored.Result)
-			}
-		default:
-			st.ready = false
-			st.easeDue = !running && st.head != ""
-		}
+	ease := readEaseStanding(cfg, owner, repo, number, st.head)
+	st.input.ReviewEase, st.easeDue = ease.rating, ease.due
+	if !ease.settled {
+		st.ready = false
 	}
 	return st, true
 }
@@ -197,6 +169,44 @@ func checkAutoApprove(owner, repo string, number int) {
 	if st.ready {
 		aiRunner.Dispatch(autoApproveJob(owner, repo, number, ai.TriggerSection))
 	}
+}
+
+// followCheck is called as a plugin's result for a PR changes: a run starts or
+// lands, or a rerun clears the result (status is empty then, and plugin too
+// when it clears every plugin's). A result landing may be the last thing an
+// auto-approve decision waited for. And when the plugin is one of the PR's
+// checks, what the decision is waiting for reads differently now, so clients
+// are told to read it again: with the feature's output, and with the list.
+func followCheck(owner, repo string, number int, plugin, status string) {
+	cfg := config.C()
+	if cfg.DB == nil || !cfg.AutoApproveOn() {
+		return
+	}
+	if status == pluginStatusSuccess || status == pluginStatusError {
+		checkAutoApprove(owner, repo, number)
+	}
+	sections, err := prSections(owner, repo, number)
+	if err != nil {
+		slog.Warn("Failed to look up the sections holding a PR for auto-approve", "repo", repo, "pr", number, "error", err)
+		return
+	}
+	if settings, ok := cfg.AutoApproveFor(sections); !ok || (plugin != "" && !slices.Contains(settings.Plugins, plugin)) {
+		return
+	}
+	notifyAIOutputChanged(owner, repo, number, ai.AutoApproveID, autoApproveStatus(owner, repo, number))
+	NoteReviewListMayHaveChanged()
+}
+
+// autoApproveStatus is the feature's status for a PR some section holds, as
+// GetAIOutput and the badge report it.
+func autoApproveStatus(owner, repo string, number int) string {
+	if aiRunner.Running(owner, repo, number, ai.AutoApproveID) {
+		return ai.StatusPending
+	}
+	if stored, found, err := storedAutoApprove(owner, repo, number); err == nil && found {
+		return stored.Status
+	}
+	return ai.StatusNotRun
 }
 
 // prClosed reports whether the PR's cached metadata says it is closed or
@@ -273,11 +283,16 @@ type AutoApproveBadge struct {
 	Label   string `json:"label"`
 	// Status is the stored result's status (success, error or
 	// insufficient-input), "pending" while a decision is in flight, or
-	// "not-run" before the first one — while the checks are still landing.
+	// "not-run" before the first one.
 	Status string `json:"status"`
-	// Stale is set when the verdict is for an older head commit; a new one
-	// follows once the checks have run at the new head.
+	// Stale is set when the stored result, a verdict or a failure, is for an
+	// older head commit; a new one follows once the checks have run at the new
+	// head.
 	Stale bool `json:"stale"`
+	// Waiting is what the decision is waiting for: why there is no verdict on
+	// the head yet, or why one is only as good as the checks that had run when
+	// someone asked for it. Absent when it waits for nothing.
+	Waiting *AutoApproveWait `json:"waiting,omitempty"`
 	// Lowered says why Verdict isn't the decision's own, when it isn't: a
 	// check's rating, or the PR's state.
 	Lowered string `json:"lowered,omitempty"`
@@ -288,8 +303,9 @@ type AutoApproveBadge struct {
 	ReviewEase string `json:"review_ease,omitempty"`
 }
 
-// autoApproveBadge reads the badge for a PR held by sections, or nil when none
-// of them turns auto-approve on. It never starts a run.
+// autoApproveBadge reads the badge for a PR listed in sections, or nil when none
+// of them turns auto-approve on, or when the PR closed without a verdict: there
+// will be none. It never starts a run.
 func autoApproveBadge(owner, repo string, number int, sections []string) *AutoApproveBadge {
 	cfg := config.C()
 	if cfg.DB == nil || repo == "" || number <= 0 || !cfg.AutoApproveOn() {
@@ -298,30 +314,42 @@ func autoApproveBadge(owner, repo string, number int, sections []string) *AutoAp
 	if _, ok := cfg.AutoApproveFor(sections); !ok {
 		return nil
 	}
-	badge := &AutoApproveBadge{Status: ai.StatusNotRun}
-	stored, found, err := cfg.DB.GetAIResult(owner, repo, number, ai.AutoApproveID)
+	badge := &AutoApproveBadge{Status: ai.StatusNotRun, Waiting: autoApproveWait(owner, repo, number)}
+	stored, found, err := storedAutoApprove(owner, repo, number)
 	if err != nil {
 		slog.Warn("Error reading the stored auto-approve verdict", "repo", repo, "pr", number, "error", err)
 	}
-	// A result keyed by NoAutoApproveDigest was stored while no section held
-	// the PR, so it judged nothing; the PR is in one now, and that says
-	// nothing about it there.
-	if found && stored.InputHash != ai.NoAutoApproveDigest {
+	if found {
 		badge.Status = stored.Status
+		head, _, _ := cfg.DB.GetPullRequestSHAs(number, repo)
+		badge.Stale = head != "" && stored.SHA != head
 		if report, ok := storedVerdict(owner, repo, number, stored.Result); ok && stored.Status == ai.StatusSuccess {
 			badge.Verdict, badge.Label, badge.Lowered = report.Verdict, report.Label, report.Lowered
 			if report.Lowered == "" {
 				badge.Confidence = report.Confidence
 			}
 			badge.ReviewEase = report.ReviewEase
-			head, _, _ := cfg.DB.GetPullRequestSHAs(number, repo)
-			badge.Stale = head != "" && stored.SHA != head
 		}
 	}
 	if aiRunner.Running(owner, repo, number, ai.AutoApproveID) {
 		badge.Status = ai.StatusPending
 	}
+	if badge.Status == ai.StatusNotRun && prClosed(owner, repo, number) {
+		return nil
+	}
 	return badge
+}
+
+// storedAutoApprove reads the stored auto-approve result for a PR some section
+// holds. One keyed by ai.NoAutoApproveDigest was stored while no section held
+// the PR, so it judged nothing and says nothing about the PR now: it counts as
+// none.
+func storedAutoApprove(owner, repo string, number int) (database.AIResult, bool, error) {
+	stored, found, err := config.C().DB.GetAIResult(owner, repo, number, ai.AutoApproveID)
+	if err != nil || !found || stored.InputHash == ai.NoAutoApproveDigest {
+		return database.AIResult{}, false, err
+	}
+	return stored, true, nil
 }
 
 // prAutoApproveBadge is autoApproveBadge for a PR whose sections aren't known

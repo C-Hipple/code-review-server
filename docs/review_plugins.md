@@ -52,6 +52,9 @@ OnlyOnDemand = true
 WorkflowType = "MyReviewRequestsWorkflow"
 Name = "Review requests"
 SectionTitle = "Needs My Review"
+# Run the three reviews on every pull request here...
+AlwaysRunPlugins = ["Security Check", "Correctness Review", "Architecture Review"]
+# ...and decide by what they say.
 AutoApprove = true
 AutoApprovePlugins = ["Security Check", "Correctness Review", "Architecture Review"]
 AutoApprovePrompt = """
@@ -69,7 +72,7 @@ export GEMINI_API_KEY=...
 
 A free Gemini key [isn't enough](#model-cost-and-privacy) for the reviews.
 
-Three of these settings matter more than they look:
+Four of these settings matter more than they look:
 
 - **`IncludeHeaders`** passes the pull request's title and description, and where
   its checkout is.
@@ -80,6 +83,9 @@ Three of these settings matter more than they look:
   as it stands, which may be on another commit.
 - **`OnlyOnDemand`** keeps the cost down. The reviews run on this section's pull
   requests, once per commit, and nowhere else unless you ask.
+- **`AlwaysRunPlugins`** is what runs them there. Auto-approve only reads their
+  reports: without this line, a pull request gets no verdict until you have run
+  each review on it yourself, and its badge says so.
 
 ## What the Ratings Mean
 
@@ -112,12 +118,16 @@ pull request stands:
 | The checks | The pull request | The verdict is at most |
 |------------|------------------|------------------------|
 | All pass | Is ready to be merged | *yes*, direct approve |
-| One has concerns, failed, or hasn't run | CI is still running, it conflicts with its base, or a review thread is open | *maybe*, give it a once-over |
+| One has concerns or failed | CI is still running, it conflicts with its base, or a review thread is open | *maybe*, give it a once-over |
 | One blocks | CI failed, or a reviewer's latest review asks for changes | *no*, don't approve |
 
 The worse of the two columns counts. It is a cap and not a sum: three passes and
 green tests don't make a *yes*, since a large or unclear pull request can still
 get a *maybe* or a *no* from the decision itself.
+
+Until every check has run, a pull request has no verdict, and its badge says
+[which one it is waiting for](ai_features.md#when-a-check-hasnt-run). You can ask for
+a verdict without waiting (**Decide now**), but that one is a *maybe* at the most.
 
 Where the pull request stands is looked at each time the verdict is shown. A *yes*
 that turned into a *no* over failing tests is a *yes* again once they pass, and
@@ -134,17 +144,22 @@ and nothing is decided from them. After a week or two you will know whether a
 above. Read a *no* and a *maybe* as you would have anyway, starting with what the
 notes point at. Give a *yes* a once-over.
 
+**Only on the pull requests you pick.** Each review costs money, so you may not
+want them on everything. Leave `AlwaysRunPlugins` out, and none of them runs until
+you ask. A pull request then says **Auto-approve: 3 plugins not run** where its
+verdict would be. Click that and choose **Run them now**, and the verdict follows
+once they are done.
+
 **If it never says yes.** Each check you add makes a *yes* rarer, and the
 architecture review has something to say about most pull requests. In
 [our trial](#how-well-they-do) the three together never got to a *yes*, and
 without it 5 of the 21 pull requests with no known problem did. To do
-the same, move it from `AutoApprovePlugins` to `AlwaysRunPlugins`. A *yes* then says
-nothing about the design, so read its report too before you approve.
+the same, take it out of `AutoApprovePlugins` and leave it in `AlwaysRunPlugins`. A
+*yes* then says nothing about the design, so read its report too before you approve.
 
-**With your style guide.** Add Style Guidelines to `AutoApprovePlugins` only if
-you would hold up an approval over style, since one clear violation makes the
-verdict a *maybe*. Otherwise put it in `AlwaysRunPlugins`: you still get its report
-and its remarks in the diff.
+**With your style guide.** Add Style Guidelines to `AlwaysRunPlugins` for its report
+and its remarks in the diff. Add it to `AutoApprovePlugins` as well only if you would
+hold up an approval over style, since one clear violation makes the verdict a *maybe*.
 
 **Dependency updates.** The security check hands every dependency change to a
 person, because the code that changed isn't in the diff. So don't expect a *yes*

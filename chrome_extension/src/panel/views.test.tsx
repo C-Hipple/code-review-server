@@ -541,6 +541,24 @@ describe('AIFeatureCard', () => {
         expect(html).not.toContain('Updated');
     });
 
+    test('never run, and the server says why: that instead of the description', () => {
+        const why = "**No verdict yet.** lint hasn't run on this commit: it only runs on demand.";
+        const html = card(
+            aiOutput('feature-flags', {
+                status: 'not-run',
+                updated_at: '',
+                body: { body_type: 'markdown', body_content: `${why}\n\nRun it on this PR.\n` },
+            })
+        );
+        expect(text(html)).toContain('Not run');
+        expect(text(html)).toContain(
+            "No verdict yet. lint hasn't run on this commit: it only runs on demand."
+        );
+        expect(text(html)).not.toContain('What Behind a flag? does.');
+        // The rest, what to do about it, is in the body.
+        expect(html).toContain('aria-expanded="false"');
+    });
+
     test('outputs not loaded yet', () => {
         const html = card(undefined, { outputLoading: true });
         expect(text(html)).toContain('Loading');

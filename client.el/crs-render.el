@@ -1540,18 +1540,58 @@ a check's rating or failing CI, follows it in parentheses."
           ((string-empty-p lowered) label)
           (t (format "%s (%s)" label lowered)))))
 
+(defun crs--auto-approve-waiting (badge)
+  "Why BADGE's PR has no verdict on its latest commit, as a list of strings.
+BADGE is an `auto_approve' object, whose `waiting' the server words: the
+first string says what the decision is waiting for, and a second, when
+that includes a plugin that only runs on demand, to run it or to set it
+to auto-run.  Nil when the decision waits for nothing."
+  (let ((waiting (cdr (assq 'waiting badge))))
+    (seq-filter (lambda (text) (and (stringp text) (not (string-empty-p text))))
+                (list (cdr (assq 'reason waiting)) (cdr (assq 'suggestion waiting))))))
+
+(defun crs--auto-approve-outdated (badge)
+  "What BADGE's verdict is for, when it isn't the PR as it stands, or nil.
+That is an older commit, or older checks: a decision made without one of
+its checks is a maybe at the most, so a yes that is waiting for one is
+from before that check was asked for, or run again."
+  (cond ((eq (cdr (assq 'stale badge)) t) "for an older commit")
+        ((and (equal (cdr (assq 'verdict badge)) "yes")
+              (> (length (cdr (assq 'checks (cdr (assq 'waiting badge))))) 0))
+         "for older checks")))
+
+(defun crs--auto-approve-not-run (badge)
+  "The plugins that keep BADGE's PR from a verdict on its latest commit.
+A list of the names of the section's checks that haven't run on it and
+only run on demand, so nothing will run them unless someone asks.  Nil
+once there is a verdict on that commit, or while one is being made."
+  (let ((status (cdr (assq 'status badge))))
+    (when (and (not (equal status "pending"))
+               (or (equal status "not-run")
+                   (eq (cdr (assq 'stale badge)) t)))
+      (delq nil
+            (mapcar (lambda (check)
+                      (and (equal (cdr (assq 'status check)) "not-run")
+                           (eq (cdr (assq 'on_demand check)) t)
+                           (cdr (assq 'name check))))
+                    (cdr (assq 'checks (cdr (assq 'waiting badge)))))))))
+
 (defun crs--auto-approve-header-line (badge)
   "The review header's line for BADGE, the metadata's `auto_approve', or nil.
 BADGE is absent outside a section that turns auto-approve on.  The line
 names the verdict — a suggestion, never an approval — and the keys that
-open its report (S, `crs-show-auto-approve') and approve the PR."
+open its report (S, `crs-show-auto-approve') and approve the PR.  What
+the decision is waiting for stands under it; when that is a plugin that
+only runs on demand, the line names the key that runs one too (D,
+`crs-run-on-demand-plugin')."
   (when badge
     (let* ((verdict (cdr (assq 'verdict badge)))
            (label (crs--auto-approve-label badge))
            (status (cdr (assq 'status badge)))
-           (stale (eq (cdr (assq 'stale badge)) t))
+           (outdated (crs--auto-approve-outdated badge))
            (confidence (cdr (assq 'confidence badge)))
            (ease (cdr (assq 'review_ease badge)))
+           (waiting (crs--auto-approve-waiting badge))
            (text
             (cond
              ((and (stringp verdict) (not (string-empty-p verdict)))
@@ -1562,13 +1602,20 @@ open its report (S, `crs-show-auto-approve') and approve the PR."
                       (if (and (stringp ease) (not (string-empty-p ease)))
                           (format ", review ease %s" ease)
                         "")
-                      (if stale " — for an older commit" "")
+                      (if outdated (concat " — " outdated) "")
                       (if (equal status "pending") " — deciding again" "")))
              ((equal status "pending") "deciding...")
+             ;; A decision that came to nothing on an older commit says
+             ;; nothing about this one.
+             ((and outdated waiting) "no verdict on this commit yet")
              ((equal status "error") "the decision failed")
              ((equal status "insufficient-input") "not enough to decide on")
-             (t "waiting for the section's checks to run"))))
-      (format "Auto-approve: \t%s  (S: details, and approve from there)\n" text))))
+             (t "no verdict yet"))))
+      (concat (format "Auto-approve: \t%s  (%sS: details, and approve from there)\n"
+                      text
+                      ;; Past the reason, the suggestion is to run a plugin.
+                      (if (cdr waiting) "D: run a plugin, " ""))
+              (mapconcat (lambda (line) (format "  - %s\n" line)) waiting "")))))
 
 (defun crs--render-header-from-metadata (metadata)
   "Render the PR header from METADATA alist."

@@ -600,9 +600,8 @@ and only the tagged PR's headline carries it."
            (crs--auto-approve-header-line
             '((verdict . "maybe") (label . "Maybe — give it a once-over") (status . "pending")
               (stale . t)))))
-  (should (string-match-p
-           "waiting for the section's checks"
-           (crs--auto-approve-header-line '((verdict . "") (status . "not-run")))))
+  (should (equal (crs--auto-approve-header-line '((verdict . "") (status . "not-run")))
+                 "Auto-approve: \tno verdict yet  (S: details, and approve from there)\n"))
   (should (string-match-p
            "the decision failed"
            (crs--auto-approve-header-line '((verdict . "") (status . "error")))))
@@ -616,6 +615,69 @@ and only the tagged PR's headline carries it."
            (crs--render-header-from-metadata
             '((number . 42) (title . "T") (ci_status . "success")
               (auto_approve . ((verdict . "no") (label . "No — don't approve") (status . "success"))))))))
+
+(defconst crs-test--auto-approve-on-demand
+  '((reason . "security hasn't run on this commit: it only runs on demand.")
+    (suggestion . "Run it on this PR, or set it to auto-run in \"Team\" (AlwaysRunPlugins) to have it run on every PR there.")
+    (checks . [((name . "security") (status . "not-run") (on_demand . t))])
+    (sections . ["Team"]))
+  "A badge's `waiting' when a check only runs on demand and nobody ran it.")
+
+(defconst crs-test--auto-approve-running
+  '((reason . "security is still running.")
+    (checks . [((name . "security") (status . "pending") (on_demand . t))]))
+  "A badge's `waiting' while a check runs.")
+
+(ert-deftest crs-test-auto-approve-header-says-what-it-waits-for ()
+  "Under its line the header says why there is no verdict, and what to do about it."
+  (should (equal (crs--auto-approve-header-line
+                  `((verdict . "") (status . "not-run") (stale . :json-false)
+                    (waiting . ,crs-test--auto-approve-on-demand)))
+                 (concat "Auto-approve: \tno verdict yet  (D: run a plugin, S: details, and approve from there)\n"
+                         "  - security hasn't run on this commit: it only runs on demand.\n"
+                         "  - Run it on this PR, or set it to auto-run in \"Team\" (AlwaysRunPlugins) to have it run on every PR there.\n")))
+  ;; With nothing to do but wait, no suggestion and no key.
+  (should (equal (crs--auto-approve-header-line
+                  `((verdict . "") (status . "not-run") (stale . :json-false)
+                    (waiting . ,crs-test--auto-approve-running)))
+                 (concat "Auto-approve: \tno verdict yet  (S: details, and approve from there)\n"
+                         "  - security is still running.\n")))
+  ;; An older commit's verdict, and its failure, which says nothing about
+  ;; this commit.
+  (should (string-match-p
+           "\\`Auto-approve: \tNo — don't approve — for an older commit  (D: .*\n  - security hasn't run"
+           (crs--auto-approve-header-line
+            `((verdict . "no") (label . "No — don't approve") (status . "success") (stale . t)
+              (waiting . ,crs-test--auto-approve-on-demand)))))
+  (should (string-match-p
+           "\\`Auto-approve: \tno verdict on this commit yet  (D: .*\n  - security hasn't run"
+           (crs--auto-approve-header-line
+            `((verdict . "") (status . "error") (stale . t)
+              (waiting . ,crs-test--auto-approve-on-demand)))))
+  ;; A yes that waits for a check was given before the check was run again.
+  (should (string-match-p
+           "\\`Auto-approve: \tYes — direct approve — for older checks  (S: .*\n  - security is still running"
+           (crs--auto-approve-header-line
+            `((verdict . "yes") (label . "Yes — direct approve") (status . "success")
+              (stale . :json-false) (waiting . ,crs-test--auto-approve-running)))))
+  ;; A maybe may have been decided without it, when someone asked.
+  (should (string-match-p
+           "\\`Auto-approve: \tMaybe — give it a once-over  (S: .*\n  - security is still running"
+           (crs--auto-approve-header-line
+            `((verdict . "maybe") (label . "Maybe — give it a once-over") (status . "success")
+              (stale . :json-false) (waiting . ,crs-test--auto-approve-running))))))
+
+(ert-deftest crs-test-auto-approve-report-says-what-it-waits-for ()
+  "The report of a PR with no verdict is why there is none, as the server words it."
+  (with-temp-buffer
+    (crs--insert-ai-output
+     '((feature . "auto-approve") (name . "Auto-approve") (status . "not-run")
+       (body . ((body_type . "markdown")
+                (body_content . "**No verdict yet.** security hasn't run on this commit: it only runs on demand.\n\nRun it on this PR, or set it to auto-run.\n")))
+       (annotations . []) (stale . :json-false)))
+    (should (string-match-p "No verdict yet.*security hasn't run on this commit" (buffer-string)))
+    (should (string-match-p "set it to auto-run" (buffer-string)))
+    (should-not (string-match-p "Not run for this PR yet" (buffer-string)))))
 
 (ert-deftest crs-test-auto-approve-opens-its-report ()
   "S opens the auto-approve report for the review's PR without asking for a run.
@@ -671,7 +733,18 @@ what is stored."
             ;; Accepted: the review buffer submits the approval.
             (crs-auto-approve-approve)
             (should (equal submitted
-                           (list (list "APPROVE" (crs--review-buffer-name "acme" "widgets" 42))))))
+                           (list (list "APPROVE" (crs--review-buffer-name "acme" "widgets" 42)))))
+            ;; Asked while a check runs again, it says what the yes went by.
+            (with-current-buffer review
+              (setq crs--buffer-metadata
+                    `((auto_approve . ((verdict . "yes") (label . "Yes — direct approve")
+                                       (status . "success") (stale . :json-false)
+                                       (waiting . ,crs-test--auto-approve-running))))))
+            (crs-auto-approve-approve)
+            (should (string-prefix-p
+                     "Auto-approve says: Yes — direct approve (for older checks).  Approve"
+                     (car asked)))
+            (should (= (length submitted) 1)))
           ;; Any other feature's report has nothing to approve with.
           (with-temp-buffer
             (setq crs--ai-owner "acme" crs--ai-repo "widgets" crs--ai-number 42
@@ -5344,6 +5417,77 @@ That is the `:align-to' of the display space before it."
     (crs-test--dashboard-goto-row 7)
     (should (eq (crs-test--face-at "○") 'crs-dashboard-draft))
     (should (eq (crs-test--face-at "Draft: rework") 'crs-dashboard-inactive-title))))
+
+(defun crs-test--dashboard-item (auto-approve)
+  "An open PR's item whose `auto_approve' badge is AUTO-APPROVE, an alist."
+  `((section . "Team") (status . "TODO") (title . "Add a cache") (owner . "acme")
+    (repo . "widgets") (number . 42) (author . "alice")
+    (url . "https://github.com/acme/widgets/pull/42") (auto_approve . ,auto-approve)))
+
+(ert-deftest crs-test-dashboard-says-a-plugin-has-not-run ()
+  "A PR that gets no verdict as a plugin hasn't run says so, and what to do."
+  (let* ((item (crs-test--dashboard-item
+                `((verdict . "") (label . "") (status . "not-run") (stale . :json-false)
+                  (waiting . ,crs-test--auto-approve-on-demand))))
+         (buffer (generate-new-buffer " *crs-dashboard-test*"))
+         (width 100))
+    (unwind-protect
+        (cl-letf (((symbol-function 'crs-dashboard--window-width) (lambda () width)))
+          (crs-dashboard-show (list (cons 'items (vector item)) (cons 'content "")) buffer)
+          (with-current-buffer buffer
+            (crs-test--dashboard-goto-row 42)
+            (save-excursion
+              (search-forward "auto: not run")
+              (should (eq (get-text-property (match-beginning 0) 'face)
+                          'crs-dashboard-auto-not-run))
+              (should (equal (get-text-property (match-beginning 0) 'help-echo)
+                             (concat "No auto-approve verdict on this commit.\n"
+                                     "security hasn't run on this commit: it only runs on demand.\n"
+                                     "Run it on this PR, or set it to auto-run in \"Team\" (AlwaysRunPlugins) to have it run on every PR there."))))
+            ;; The details say it in full, on lines that fit in the window.
+            (crs-dashboard-toggle)
+            (let ((lines (split-string (buffer-substring-no-properties
+                                        (point) (point-max))
+                                       "\n" t)))
+              (should (cl-every (lambda (line) (< (string-width line) width)) lines))
+              (let ((details (replace-regexp-in-string " +" " " (string-join lines " "))))
+                (should (string-match-p
+                         (concat "Auto No verdict yet security hasn't run on this commit: it only runs on demand\\. "
+                                 "Run it on this PR, or set it to auto-run in \"Team\" (AlwaysRunPlugins) "
+                                 "to have it run on every PR there\\.")
+                         details))))
+            ;; Every one of those lines is the PR's.
+            (forward-line 4)
+            (should (equal (crs-dashboard-pr-at-point) '("acme" "widgets" 42)))
+            ;; The filter finds such PRs.
+            (should (crs-dashboard--matches-p item "auto-not-run"))
+            (should-not (crs-dashboard--matches-p item "auto-yes"))))
+      (kill-buffer buffer))))
+
+(ert-deftest crs-test-dashboard-auto-approve-badges ()
+  "Which badge a PR's row has, for where its decision stands."
+  (cl-flet ((badge (auto-approve)
+              (mapconcat #'substring-no-properties
+                         (crs-dashboard--badges (crs-test--dashboard-item auto-approve)) "")))
+    (should (equal (badge '((verdict . "yes") (status . "success") (stale . :json-false)))
+                   " auto: yes "))
+    ;; Nothing to do but wait: no badge, as the verdict will come by itself.
+    (should (equal (badge `((verdict . "") (status . "not-run") (stale . :json-false)
+                            (waiting . ,crs-test--auto-approve-running)))
+                   ""))
+    ;; An older commit's verdict isn't this one's.
+    (should (equal (badge '((verdict . "yes") (status . "success") (stale . t))) ""))
+    (should (equal (badge `((verdict . "yes") (status . "success") (stale . t)
+                            (waiting . ,crs-test--auto-approve-on-demand)))
+                   " auto: not run "))
+    ;; A yes from before a check was run again isn't one to go by.
+    (should (equal (badge `((verdict . "yes") (status . "success") (stale . :json-false)
+                            (waiting . ,crs-test--auto-approve-running)))
+                   ""))
+    ;; A verdict someone asked for without the plugin is shown, not hidden.
+    (should (equal (badge `((verdict . "maybe") (status . "success") (stale . :json-false)
+                            (waiting . ,crs-test--auto-approve-on-demand)))
+                   " auto: maybe "))))
 
 (ert-deftest crs-test-dashboard-leaves-out-empty-columns ()
   "A column no PR has anything for isn't drawn."

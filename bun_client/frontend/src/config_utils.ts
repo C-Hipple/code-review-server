@@ -33,10 +33,16 @@ export interface WorkflowEntry {
      */
     RankPrompt?: string;
     /**
+     * The plugins set to auto-run: each runs by itself on every PR in the
+     * section, even one that otherwise only runs on demand.
+     */
+    AlwaysRunPlugins?: string[] | null;
+    /**
      * Suggest whether each PR in the section can be approved without a full
      * review (a badge; nothing is approved on GitHub), from the outputs of
-     * AutoApprovePlugins — which then run on every PR there — the review-ease
-     * rating and AutoApprovePrompt.
+     * AutoApprovePlugins, the review-ease rating and AutoApprovePrompt. It
+     * waits for each of those plugins to have run on the PR, and runs none of
+     * them itself.
      */
     AutoApprove?: boolean;
     AutoApprovePlugins?: string[] | null;
@@ -367,13 +373,26 @@ export function joinFilter(name: string, arg: string): string {
 }
 
 /**
- * A workflow's auto-approve checks after `name` is ticked (`on`) or unticked.
- * Ticked checks keep the order `offered` lists them in (the configured
- * plugins'), so unticking and ticking one again saves the list it started as:
- * the order is part of what a decision is keyed by, and a new order would
- * decide every PR in the section again.
+ * The plugins a workflow's list (its auto-run plugins, its auto-approve
+ * checks) can pick from: every configured one, and any it names that is gone
+ * from the config, so that it can still be taken off.
  */
-export function toggleAutoApproveCheck(
+export function offeredPlugins(
+    plugins: readonly PluginEntry[],
+    selected: readonly string[]
+): string[] {
+    const names = cleanList(plugins.map(plugin => plugin.Name));
+    return [...names, ...selected.filter(name => !names.includes(name))];
+}
+
+/**
+ * A workflow's list of plugins after `name` is ticked (`on`) or unticked.
+ * Ticked plugins keep the order `offered` lists them in (the configured
+ * plugins'), so unticking and ticking one again saves the list it started as:
+ * for auto-approve's checks the order is part of what a decision is keyed by,
+ * and a new order would decide every PR in the section again.
+ */
+export function togglePlugin(
     selected: readonly string[],
     offered: readonly string[],
     name: string,
@@ -381,6 +400,82 @@ export function toggleAutoApproveCheck(
 ): string[] {
     if (!on) return selected.filter(n => n !== name);
     return offered.filter(n => n === name || selected.includes(n));
+}
+
+/**
+ * The auto-approve checks of `workflow` that no PR in its section gets by
+ * itself: they only run on demand, and none of the workflows writing into the
+ * section sets them to auto-run. A PR there has no verdict until someone runs
+ * them on it.
+ */
+export function checksNotAutoRun(
+    workflow: WorkflowEntry,
+    workflows: readonly WorkflowEntry[],
+    plugins: readonly PluginEntry[]
+): string[] {
+    const section = workflow.SectionTitle?.trim() ?? '';
+    const autoRun = new Set(
+        workflows
+            .filter(other => (other.SectionTitle?.trim() ?? '') === section)
+            .flatMap(other => cleanList(other.AlwaysRunPlugins))
+    );
+    const onDemand = new Set(
+        plugins.filter(plugin => plugin.OnlyOnDemand).map(plugin => plugin.Name.trim())
+    );
+    return cleanList(workflow.AutoApprovePlugins).filter(
+        name => onDemand.has(name) && !autoRun.has(name)
+    );
+}
+
+/** `workflow` with these of the configured plugins set to auto-run in its section too. */
+export function withAutoRun(
+    workflow: WorkflowEntry,
+    plugins: readonly PluginEntry[],
+    names: readonly string[]
+): WorkflowEntry {
+    const selected = workflow.AlwaysRunPlugins ?? [];
+    const offered = offeredPlugins(plugins, selected);
+    return {
+        ...workflow,
+        AlwaysRunPlugins: offered.filter(name => selected.includes(name) || names.includes(name)),
+    };
+}
+
+/**
+ * Plugins to set to auto-run in sections: what a PR's auto-approve badge asks
+ * for when its decision is waiting for checks that only run on demand.
+ */
+export interface AutoRunRequest {
+    sections: string[];
+    plugins: string[];
+}
+
+/**
+ * The workflows with `request` carried out, and the indices of those that
+ * changed: in each section, the workflow whose auto-approve checks name a
+ * plugin gets it. Nothing changes for a plugin that isn't a check there any
+ * more, or that runs there by itself already.
+ */
+export function applyAutoRunRequest(
+    workflows: readonly WorkflowEntry[],
+    plugins: readonly PluginEntry[],
+    request: AutoRunRequest
+): { workflows: WorkflowEntry[]; changed: number[] } {
+    const next = [...workflows];
+    const changed: number[] = [];
+    next.forEach((workflow, index) => {
+        if (!workflow.AutoApprove) return;
+        if (!request.sections.some(title => title.trim() === workflow.SectionTitle?.trim())) return;
+        // Asked of the workflows as changed so far: one auto-run per section
+        // is enough.
+        const names = checksNotAutoRun(workflow, next, plugins).filter(name =>
+            request.plugins.includes(name)
+        );
+        if (names.length === 0) return;
+        next[index] = withAutoRun(workflow, plugins, names);
+        changed.push(index);
+    });
+    return { workflows: next, changed };
 }
 
 /**
@@ -415,6 +510,7 @@ export function cleanDraft(draft: ConfigDraft): ConfigDraft {
             Repo: workflow.Repo?.trim(),
             JiraEpics: cleanList(workflow.JiraEpics),
             RankPrompt: workflow.RankPrompt?.trim(),
+            AlwaysRunPlugins: cleanList(workflow.AlwaysRunPlugins),
             AutoApprovePrompt: workflow.AutoApprovePrompt?.trim(),
             AutoApprovePlugins: cleanList(workflow.AutoApprovePlugins),
             Repos: cleanList(workflow.Repos),
@@ -580,16 +676,18 @@ export function validateDraft(
         }
 
         const pluginNames = new Set(draft.Plugins.map(p => p.Name));
-        (workflow.AutoApprovePlugins ?? []).forEach(plugin => {
-            if (!pluginNames.has(plugin)) {
-                problems.push(
-                    workflowError(
-                        index,
-                        'AutoApprovePlugins',
-                        `"${plugin}" is not the name of a configured plugin`
-                    )
-                );
-            }
+        (['AlwaysRunPlugins', 'AutoApprovePlugins'] as const).forEach(field => {
+            (workflow[field] ?? []).forEach(plugin => {
+                if (!pluginNames.has(plugin)) {
+                    problems.push(
+                        workflowError(
+                            index,
+                            field,
+                            `"${plugin}" is not the name of a configured plugin`
+                        )
+                    );
+                }
+            });
         });
 
         if (

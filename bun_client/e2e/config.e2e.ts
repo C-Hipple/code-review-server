@@ -106,6 +106,35 @@ test.describe('server configuration', () => {
         ]);
     });
 
+    test('a workflow’s plugins can be set to auto-run, and its checks that need it say so', async ({
+        page,
+        backend,
+    }) => {
+        await backend.setAutoApprove(true, ['security']);
+        const dialog = await openServerConfig(page);
+        await dialog.getByText('Team reviews', { exact: true }).click();
+        const autoRun = dialog.getByRole('group', { name: 'Auto-run plugins' });
+        const security = autoRun.getByRole('checkbox', { name: 'security' });
+        await expect(security).not.toBeChecked();
+
+        // The decision reads a plugin that only runs on demand, which the
+        // editor points out, with the way to have it run.
+        const note = dialog.getByText(
+            'security only runs on demand, so a PR here has no verdict until someone runs it on it.'
+        );
+        await expect(note).toBeVisible();
+        await dialog.getByRole('button', { name: 'Set it to auto-run' }).click();
+        await expect(security).toBeChecked();
+        await expect(note).toHaveCount(0);
+
+        // Any plugin can be set to auto-run, whatever auto-approve reads.
+        await autoRun.getByRole('checkbox', { name: 'summarize' }).check();
+        await dialog.getByRole('button', { name: 'Save configuration' }).click();
+        await expect(dialog.getByText(/Configuration saved to/)).toBeVisible();
+        const [update] = await backend.calls('UpdateConfig');
+        expect(update.params.Workflows[0].AlwaysRunPlugins).toEqual(['summarize', 'security']);
+    });
+
     test('switching a feature on and back off leaves nothing to save', async ({ page }) => {
         const dialog = await openServerConfig(page);
         const toggle = dialog.getByRole('checkbox', { name: 'Enable Change diagram' });

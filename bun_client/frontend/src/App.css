@@ -542,6 +542,7 @@ details[open] > summary.crs-sidebar-label::after {
     top: calc(100% + 6px);
     left: 0;
     z-index: 30;
+    scroll-margin: 12px;
     width: min(340px, calc(100vw - 32px));
     padding: 12px;
     background: var(--bg-primary);
@@ -565,6 +566,19 @@ details[open] > summary.crs-sidebar-label::after {
     color: var(--text-secondary);
     font-weight: 400;
     font-size: 12px;
+}
+
+/* What the decision is waiting for, with the ways to get on with it. */
+.crs-auto-approve-waiting {
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.crs-auto-approve-waiting > :last-child {
+    margin-bottom: 0;
 }
 
 .crs-auto-approve-checks {
@@ -827,6 +841,17 @@ details[open] > summary.crs-sidebar-label::after {
     .crs-row {
         align-items: stretch;
         flex-direction: column;
+    }
+
+    /* Opened low in the window, clear of the review's bottom bar. */
+    .crs-auto-approve-popover {
+        scroll-margin-bottom: 84px;
+    }
+
+    /* The pills drop below a title they would leave no room for. */
+    .crs-row-title-line {
+        flex-wrap: wrap;
+        row-gap: 4px;
     }
 
     .crs-row-actions {

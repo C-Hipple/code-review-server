@@ -64,6 +64,9 @@ export default function AIReportView({
     // doesn't hand the diagram new sources, which would hide a shown node's code.
     const diagram = useMemo(() => changeDiagram(output), [output]);
     const stored = hasResult(output);
+    // Without a result yet, auto-approve's body says what its decision is
+    // waiting for.
+    const hasBody = stored || !!output?.body?.body_content?.trim();
     const grow: React.CSSProperties = fill ? { flex: 1, minHeight: 0 } : {};
 
     return (
@@ -77,7 +80,9 @@ export default function AIReportView({
             {notice && <Callout variant="warning">{notice}</Callout>}
             {output?.stale && !pending && (
                 <Callout variant="warning">
-                    The PR has changed since this report was made. Re-run it for a current answer.
+                    The PR has changed since this report was made.
+                    {/* A decision waiting for a check says so itself, above its report. */}
+                    {!output.waiting && ' Re-run it for a current answer.'}
                 </Callout>
             )}
 
@@ -111,7 +116,7 @@ export default function AIReportView({
                         onJumpToSource={onJumpToSource}
                     />
                 ) : (
-                    stored &&
+                    hasBody &&
                     output && (
                         <div className="markdown-content">
                             <PluginBodyView body={output.body} emptyLabel="No output." />

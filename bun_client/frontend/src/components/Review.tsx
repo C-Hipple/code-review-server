@@ -25,6 +25,7 @@ import {
     currentAutoApproveBadge,
     parseAutoApproveReport,
 } from '../auto_approve_utils';
+import type { AutoRunRequest } from '../config_utils';
 import { Button, Select, Theme, StatusVariant } from '../design';
 import {
     commentsOnFilteredDiff,
@@ -157,6 +158,11 @@ interface ReviewProps {
     onNavigatePR?: (previous: boolean) => void;
     onBackToList?: () => void;
     navigating?: boolean;
+    // Opens the server configuration with plugins ticked to auto-run, as the
+    // auto-approve badge suggests for a check that only runs on demand.
+    onAutoRun?: (request: AutoRunRequest) => void;
+    // Goes up each time the server configuration is saved.
+    configVersion?: number;
 }
 
 export default function Review({
@@ -169,6 +175,8 @@ export default function Review({
     onNavigatePR,
     onBackToList,
     navigating = false,
+    onAutoRun,
+    configVersion = 0,
 }: ReviewProps) {
     const [content, setContent] = useState<string>('');
     // The diff on screen: the PR's full diff, or a filtered one (see
@@ -233,6 +241,7 @@ export default function Review({
     // A fresh auto-approve decision asked for from its badge, until the
     // server's reply says it started.
     const [rerunningAutoApprove, setRerunningAutoApprove] = useState(false);
+    const [autoApproveOpen, setAutoApproveOpen] = useState(false);
     // The PR the view shows now, and blank once the view is gone. Work that
     // lands after a wait — AI loads, a review submit — checks it before
     // applying its results, so a reply for the PR just navigated away from
@@ -398,6 +407,7 @@ export default function Review({
         prKey.current = prRef;
         deferredUpdates.current = null;
         setOpenAIFeature(null);
+        setAutoApproveOpen(false);
         setAIOutputs({});
         // The tray stays open from one PR to the next; its selection doesn't.
         setSelectedThreadId(null);
@@ -756,6 +766,15 @@ export default function Review({
         update => isChangeFor(update, { owner, repo, number }) && changesPR(update),
         updates => refreshLive(updates)
     );
+
+    // What the auto-approve badge says the PR is waiting for depends on the
+    // configuration, so a saved change to it is read too.
+    const seenConfigVersion = useRef(configVersion);
+    useEffect(() => {
+        if (seenConfigVersion.current === configVersion) return;
+        seenConfigVersion.current = configVersion;
+        refreshLive([]);
+    }, [configVersion]);
 
     // Take in what was held back once the comment is posted or cancelled.
     useEffect(() => {
@@ -1700,11 +1719,18 @@ export default function Review({
             {autoApproveBadge && (
                 <AutoApproveBadge
                     badge={autoApproveBadge}
+                    open={autoApproveOpen}
+                    onOpenChange={setAutoApproveOpen}
                     report={parseAutoApproveReport(aiOutputs[AUTO_APPROVE]?.report)}
                     onOpenReport={openAutoApproveReport}
                     onApprove={() => openSubmitModal('APPROVE')}
                     onRerun={rerunAutoApprove}
                     rerunning={rerunningAutoApprove}
+                    onRunChecks={plugins => plugins.forEach(executePlugin)}
+                    isRunning={plugin =>
+                        executingPlugins.has(plugin) || pluginOutputs[plugin]?.status === 'pending'
+                    }
+                    onAutoRun={onAutoRun}
                 />
             )}
             <Button

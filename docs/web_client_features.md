@@ -564,6 +564,14 @@ Behavior worth reproducing:
   the rating as it came when it is none of these) with what it means as a tooltip,
   and the notes above the body. The notes are Markdown, and count toward what makes
   an output long enough to fold.
+- **Auto-approve** (`AutoApproveBadge.tsx`, `auto_approve_utils.ts`) — in a section
+  that turns [auto-approve](ai_features.md#auto-approve) on, the PR's `auto_approve`
+  is a pill on its list row and a badge beside **Submit Review**. Its `waiting` says
+  why there is no verdict, in the server's words. When that is a plugin that only runs
+  on demand, both read **Auto-approve: 1 plugin not run**, and the badge's details
+  offer **▶ Run it now** (`RerunPlugins` with its name) and **Set it to auto-run…**
+  (Preferences, §3.13). They do so over an older commit's verdict too, which would
+  hide that this commit isn't getting one.
 - **Status handling** — `pending`, `success`, `error`, `deferred`. A `deferred` plugin
   has never run and gets an **Execute** button; a `pending` one is in flight and gets
   neither; everything else gets **Re-run**. Unknown future statuses are treated as
@@ -675,7 +683,14 @@ Configuration tab. Built on `GetConfig` / `UpdateConfig`.
 - **Defaults banner** — when the reply's `using_defaults` is true there is no config file
   yet and the editor is showing the server's built-in defaults; the usual "editing
   `<path>`" line is replaced by one saying that saving is what creates the file.
-- Workflow list: collapsible cards, add / delete (with confirmation) / reorder.
+- Workflow list: collapsible cards, add / delete (with confirmation) / reorder. Each
+  card has the plugins to auto-run on the section's PRs (`AlwaysRunPlugins`) and the
+  [auto-approve](ai_features.md#auto-approve) settings. When a check only runs on
+  demand there, the card says that PRs will have no verdict until someone runs it,
+  with a button that ticks it to auto-run.
+- A PR's **Set it to auto-run…** (§3.9) opens the editor with that change made to the
+  draft: the workflow's card expanded, the plugin ticked, and a note that it applies
+  once saved. Nothing is saved for the user.
 - Plugin list (`[[Plugins]]`): the same cards, with the command, which PR data it is
   passed (`--diff`, `--headers`, `--comments`, `--branch`), on-demand only, and the LLM
   provider and model it receives as `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL`.

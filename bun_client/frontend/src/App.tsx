@@ -11,6 +11,7 @@ import { rpcCall } from './api';
 import { handOffPR } from './pr_handoff';
 import { useIsMobile } from './hooks/useMediaQuery';
 import { useServerHeartbeat } from './hooks/useServerHeartbeat';
+import type { AutoRunRequest } from './config_utils';
 import {
     Modal,
     Select,
@@ -61,6 +62,20 @@ function App() {
     const [prefsTab, setPrefsTab] = useState<'appearance' | 'server' | 'ratelimit' | 'devices'>(
         'appearance'
     );
+    // Plugins a review asked to have set to auto-run, for the server
+    // configuration to open with; and how often that has been saved, which the
+    // review reads its PR again on.
+    const [autoRunRequest, setAutoRunRequest] = useState<AutoRunRequest | null>(null);
+    const [configVersion, setConfigVersion] = useState(0);
+    const openAutoRun = (request: AutoRunRequest) => {
+        setAutoRunRequest(request);
+        setPrefsTab('server');
+        setShowPrefs(true);
+    };
+    const closePrefs = () => {
+        setShowPrefs(false);
+        setAutoRunRequest(null);
+    };
     const [navigating, setNavigating] = useState(false);
     const isMobile = useIsMobile();
     const serverHeartbeat = useServerHeartbeat();
@@ -375,6 +390,8 @@ function App() {
                         onNavigatePR={handleNavigatePR}
                         onBackToList={handleBack}
                         navigating={navigating}
+                        onAutoRun={openAutoRun}
+                        configVersion={configVersion}
                     />
                 )}
                 {view === 'PLUGIN_OUTPUT' && currentPR && (
@@ -398,12 +415,7 @@ function App() {
                 )}
             </main>
 
-            <Modal
-                isOpen={showPrefs}
-                onClose={() => setShowPrefs(false)}
-                title="Preferences"
-                size="lg"
-            >
+            <Modal isOpen={showPrefs} onClose={closePrefs} title="Preferences" size="lg">
                 <div
                     style={{
                         display: 'flex',
@@ -424,7 +436,10 @@ function App() {
                     ).map(([tab, label]) => (
                         <button
                             key={tab}
-                            onClick={() => setPrefsTab(tab)}
+                            onClick={() => {
+                                setPrefsTab(tab);
+                                setAutoRunRequest(null);
+                            }}
                             style={{
                                 background: 'transparent',
                                 border: 'none',
@@ -448,7 +463,12 @@ function App() {
                     ))}
                 </div>
 
-                {prefsTab === 'server' && <ConfigManager />}
+                {prefsTab === 'server' && (
+                    <ConfigManager
+                        autoRun={autoRunRequest}
+                        onSaved={() => setConfigVersion(version => version + 1)}
+                    />
+                )}
 
                 {prefsTab === 'ratelimit' && <RateLimitHistory />}
 
@@ -556,7 +576,7 @@ function App() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
                     <button
-                        onClick={() => setShowPrefs(false)}
+                        onClick={closePrefs}
                         style={{
                             padding: '8px 16px',
                             background: 'var(--accent)',

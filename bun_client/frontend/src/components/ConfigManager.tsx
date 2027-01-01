@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { MouseEvent, ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, MouseEvent, ReactNode } from 'react';
 import { getConfig, updateConfig } from '../api';
 import { AUTO_APPROVE } from '../auto_approve_utils';
 import {
+    applyAutoRunRequest,
     autoApproveSections,
+    checksNotAutoRun,
     cleanDraft,
     draftFromConfig,
     emptyPlugin,
@@ -12,12 +14,14 @@ import {
     isBlankAIFeature,
     joinFilter,
     joinList,
+    offeredPlugins,
     resolveAIProvider,
     seedAIFeature,
     splitFilter,
     splitList,
-    toggleAutoApproveCheck,
+    togglePlugin,
     validateDraft,
+    withAutoRun,
     AI_DEFAULT_PROVIDER_OPTIONS,
     AI_FEATURE_PROVIDER_OPTIONS,
     AI_MODE_LABELS,
@@ -32,6 +36,7 @@ import type {
     AIFeatureEntry,
     AIFeatureTypeInfo,
     AISettings,
+    AutoRunRequest,
     ConfigDraft,
     ConfigValidationError,
     FilterInfo,
@@ -50,6 +55,16 @@ import {
     fontSize,
 } from '../design';
 
+interface ConfigManagerProps {
+    /**
+     * Plugins to set to auto-run, as a PR's auto-approve badge asks for. They
+     * are ticked as the config loads, for the user to look over and save.
+     */
+    autoRun?: AutoRunRequest | null;
+    /** Called once a changed configuration has been saved. */
+    onSaved?: () => void;
+}
+
 /**
  * Editor for the server's TOML configuration (~/.config/codereviewserver.toml):
  * the global settings, the workflows, the plugins, and the AI features.
@@ -60,7 +75,7 @@ import {
  * feedback, and again on the server, which refuses to write a config it can't
  * run.
  */
-export default function ConfigManager() {
+export default function ConfigManager({ autoRun, onSaved }: ConfigManagerProps = {}) {
     const [draft, setDraft] = useState<ConfigDraft | null>(null);
     const [saved, setSaved] = useState<ConfigDraft | null>(null);
     const [workflowTypes, setWorkflowTypes] = useState<WorkflowTypeInfo[]>([]);
@@ -74,24 +89,43 @@ export default function ConfigManager() {
     const [saving, setSaving] = useState(false);
     const [loadError, setLoadError] = useState('');
     const [serverProblems, setServerProblems] = useState<ConfigValidationError[]>([]);
-    const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+    const [status, setStatus] = useState<ConfigStatus | null>(null);
     // Validation messages stay hidden until the first save attempt, so a
     // half-filled new workflow isn't shouting at the user while they type.
     const [showProblems, setShowProblems] = useState(false);
     const [expanded, setExpanded] = useState<number | null>(null);
+    // The workflow whose auto-run plugins are to be looked over: they were
+    // ticked for the user, who is taken to them.
+    const [autoRunAt, setAutoRunAt] = useState<number | null>(null);
     const [expandedPlugin, setExpandedPlugin] = useState<number | null>(null);
     // AI feature cards are keyed by feature ID; an entry naming no registered
     // feature by `#<index>`.
     const [expandedAI, setExpandedAI] = useState<string | null>(null);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (request?: AutoRunRequest | null) => {
         setLoading(true);
         setLoadError('');
         try {
             const reply = await getConfig();
             const loaded = draftFromConfig(reply.config);
-            setDraft(loaded);
             setSaved(loaded);
+            setAutoRunAt(null);
+            let next = loaded;
+            let nextStatus: ConfigStatus | null = null;
+            if (request) {
+                const { workflows, changed } = applyAutoRunRequest(
+                    loaded.Workflows,
+                    loaded.Plugins,
+                    request
+                );
+                next = { ...loaded, Workflows: workflows };
+                nextStatus = autoRunStatus(request, changed.length > 0);
+                if (changed.length > 0) {
+                    setExpanded(changed[0]);
+                    setAutoRunAt(changed[0]);
+                }
+            }
+            setDraft(next);
             setWorkflowTypes(reply.workflow_types ?? []);
             setFilters(reply.filters ?? []);
             setAIFeatureTypes(reply.ai_features ?? []);
@@ -99,7 +133,7 @@ export default function ConfigManager() {
             setUsingDefaults(reply.using_defaults ?? false);
             setServerProblems([]);
             setShowProblems(false);
-            setStatus(reply.okay ? null : { kind: 'error', text: reply.message });
+            setStatus(reply.okay ? nextStatus : { kind: 'error', text: reply.message });
         } catch (e: unknown) {
             setLoadError(errorMessage(e));
         } finally {
@@ -108,7 +142,7 @@ export default function ConfigManager() {
     }, []);
 
     useEffect(() => {
-        load();
+        load(autoRun);
     }, [load]);
 
     const clientProblems = useMemo(
@@ -306,6 +340,7 @@ export default function ConfigManager() {
                 kind: 'ok',
                 text: `${reply.message}. Workflow changes take effect on the next sync; plugin and AI feature changes apply from their next run.`,
             });
+            onSaved?.();
         } catch (e: unknown) {
             setStatus({ kind: 'error', text: errorMessage(e) });
         } finally {
@@ -323,7 +358,7 @@ export default function ConfigManager() {
                     Could not load the configuration: {loadError}
                 </div>
                 <div>
-                    <Button variant="secondary" size="sm" onClick={load}>
+                    <Button variant="secondary" size="sm" onClick={() => load(autoRun)}>
                         Retry
                     </Button>
                 </div>
@@ -437,12 +472,17 @@ export default function ConfigManager() {
                     <WorkflowCard
                         key={index}
                         workflow={workflow}
+                        workflows={draft.Workflows}
                         workflowTypes={workflowTypes}
                         filters={filters}
-                        pluginNames={draft.Plugins.map(p => p.Name.trim()).filter(Boolean)}
+                        plugins={draft.Plugins}
                         expanded={expanded === index}
+                        showAutoRun={autoRunAt === index}
                         problems={showProblems ? (grouped.workflows.get(index) ?? []) : []}
-                        onToggle={() => setExpanded(expanded === index ? null : index)}
+                        onToggle={() => {
+                            setExpanded(expanded === index ? null : index);
+                            setAutoRunAt(null);
+                        }}
                         onChange={change => updateWorkflow(index, change)}
                         onRemove={() => removeWorkflow(index)}
                         onMove={delta => moveWorkflow(index, delta)}
@@ -556,54 +596,114 @@ export default function ConfigManager() {
                 )}
             </section>
 
-            {status && (
-                <div
-                    style={{
-                        fontSize: fontSize.sm,
-                        color: status.kind === 'ok' ? colors.textSuccess : colors.textDanger,
-                        background: status.kind === 'ok' ? colors.bgSuccessDim : colors.bgDangerDim,
-                        border: `1px solid ${
-                            status.kind === 'ok' ? colors.borderSuccessDim : colors.borderDangerDim
-                        }`,
-                        borderRadius: borderRadius.md,
-                        padding: spacing.md,
-                    }}
-                >
-                    {status.text}
-                </div>
-            )}
-
+            {/* Stays in view however long the form is, so a change can be saved
+                from wherever it was made. */}
             <div
                 style={{
+                    position: 'sticky',
+                    // Down to the edge of the dialog's body, over its padding.
+                    bottom: `-${spacing.xl}`,
+                    zIndex: 1,
                     display: 'flex',
+                    flexDirection: 'column',
                     gap: spacing.md,
-                    alignItems: 'center',
-                    justifyContent: 'flex-end',
+                    padding: `${spacing.md} 0`,
+                    background: colors.bgSecondary,
+                    borderTop: `1px solid ${colors.border}`,
                 }}
             >
-                {dirty && (
-                    <span style={{ fontSize: fontSize.sm, color: colors.textTertiary }}>
-                        Unsaved changes
-                    </span>
+                {status && (
+                    <div
+                        role="status"
+                        style={{
+                            fontSize: fontSize.sm,
+                            ...STATUS_STYLES[status.kind],
+                            borderRadius: borderRadius.md,
+                            padding: spacing.md,
+                        }}
+                    >
+                        {status.text}
+                    </div>
                 )}
-                <Button variant="secondary" size="sm" onClick={load} disabled={saving}>
-                    Reload
-                </Button>
-                <Button size="sm" onClick={save} loading={saving} disabled={saving || !dirty}>
-                    Save configuration
-                </Button>
+
+                <div
+                    style={{
+                        display: 'flex',
+                        gap: spacing.md,
+                        alignItems: 'center',
+                        justifyContent: 'flex-end',
+                    }}
+                >
+                    {dirty && (
+                        <span style={{ fontSize: fontSize.sm, color: colors.textTertiary }}>
+                            Unsaved changes
+                        </span>
+                    )}
+                    <Button variant="secondary" size="sm" onClick={() => load()} disabled={saving}>
+                        Reload
+                    </Button>
+                    <Button size="sm" onClick={save} loading={saving} disabled={saving || !dirty}>
+                        Save configuration
+                    </Button>
+                </div>
             </div>
         </div>
     );
 }
 
+interface ConfigStatus {
+    kind: 'ok' | 'info' | 'error';
+    text: string;
+}
+
+const STATUS_STYLES: Record<ConfigStatus['kind'], CSSProperties> = {
+    ok: {
+        color: colors.textSuccess,
+        background: colors.bgSuccessDim,
+        border: `1px solid ${colors.borderSuccessDim}`,
+    },
+    info: {
+        color: colors.textPrimary,
+        background: colors.bgInfoDim,
+        border: `1px solid ${colors.borderInfoDim}`,
+    },
+    error: {
+        color: colors.textDanger,
+        background: colors.bgDangerDim,
+        border: `1px solid ${colors.borderDangerDim}`,
+    },
+};
+
+/** What came of a request to set plugins to auto-run, once the config has loaded. */
+function autoRunStatus({ plugins, sections }: AutoRunRequest, changed: boolean): ConfigStatus {
+    if (!changed) {
+        return {
+            kind: 'info',
+            text: 'Nothing to set to auto-run: the configuration has changed since the PR was loaded.',
+        };
+    }
+    const where = joinWords(sections.map(section => `"${section}"`));
+    return {
+        kind: 'info',
+        text: `${joinWords(plugins)} ${plugins.length === 1 ? 'is' : 'are'} ticked to auto-run on every PR in ${where}. Save the configuration to apply it.`,
+    };
+}
+
+/** Lists words as a sentence does: "a", "a and b", "a, b and c". */
+function joinWords(words: string[]): string {
+    if (words.length < 2) return words.join('');
+    return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
+
 /** One workflow entry, collapsed to a summary row until it's opened. */
 function WorkflowCard({
     workflow,
+    workflows,
     workflowTypes,
     filters,
-    pluginNames,
+    plugins,
     expanded,
+    showAutoRun,
     problems,
     onToggle,
     onChange,
@@ -613,11 +713,15 @@ function WorkflowCard({
     canMoveDown,
 }: {
     workflow: WorkflowEntry;
+    /** Every workflow: those writing into the same section set plugins to auto-run there too. */
+    workflows: WorkflowEntry[];
     workflowTypes: WorkflowTypeInfo[];
     filters: FilterInfo[];
-    /** The configured plugins, for the auto-approve checks. */
-    pluginNames: string[];
+    /** The configured plugins, for the auto-run list and the auto-approve checks. */
+    plugins: PluginEntry[];
     expanded: boolean;
+    /** Takes the user to the auto-run list, where plugins were ticked for them. */
+    showAutoRun: boolean;
     problems: ConfigValidationError[];
     onToggle: () => void;
     onChange: (change: Partial<WorkflowEntry>) => void;
@@ -779,10 +883,23 @@ function WorkflowCard({
                 />
             )}
 
+            {shows('AlwaysRunPlugins') && (
+                <PluginChecklist
+                    label="Auto-run plugins"
+                    hint="Each runs by itself on every PR in the section, once per commit, even one that otherwise only runs on demand."
+                    plugins={plugins}
+                    selected={workflow.AlwaysRunPlugins ?? []}
+                    onChange={next => onChange({ AlwaysRunPlugins: next })}
+                    empty="No plugins are configured."
+                    show={showAutoRun}
+                />
+            )}
+
             {shows('AutoApprove') && (
                 <AutoApproveEditor
                     workflow={workflow}
-                    pluginNames={pluginNames}
+                    workflows={workflows}
+                    plugins={plugins}
                     onChange={onChange}
                 />
             )}
@@ -800,26 +917,87 @@ function WorkflowCard({
     );
 }
 
+/** Picks some of the configured plugins for one of a workflow's lists. */
+function PluginChecklist({
+    label,
+    hint,
+    plugins,
+    selected,
+    onChange,
+    empty,
+    show = false,
+}: {
+    label: string;
+    hint?: ReactNode;
+    plugins: PluginEntry[];
+    selected: string[];
+    onChange: (selected: string[]) => void;
+    /** What to say when there is no plugin to pick. */
+    empty: string;
+    /** Scrolls the list into view and marks it. */
+    show?: boolean;
+}) {
+    const ref = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+        if (show) ref.current?.scrollIntoView({ block: 'center' });
+    }, [show]);
+    const offered = offeredPlugins(plugins, selected);
+
+    return (
+        <div
+            ref={ref}
+            role="group"
+            aria-label={label}
+            style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: spacing.xs,
+                ...(show && {
+                    padding: spacing.sm,
+                    border: `1px solid ${colors.accent}`,
+                    borderRadius: borderRadius.md,
+                }),
+            }}
+        >
+            <FieldLabel>{label}</FieldLabel>
+            {offered.length === 0 ? (
+                <em style={{ fontSize: fontSize.sm, color: colors.textSecondary }}>{empty}</em>
+            ) : (
+                <div style={{ display: 'flex', gap: spacing.lg, flexWrap: 'wrap' }}>
+                    {offered.map(name => (
+                        <Checkbox
+                            key={name}
+                            label={name}
+                            checked={selected.includes(name)}
+                            onChange={on => onChange(togglePlugin(selected, offered, name, on))}
+                        />
+                    ))}
+                </div>
+            )}
+            {hint && offered.length > 0 && <Hint>{hint}</Hint>}
+        </div>
+    );
+}
+
 /**
  * A workflow's auto-approve settings: whether its section gets an auto-approve
  * verdict on each PR, the plugins (checks) the decision reads, and anything
- * else it should weigh.
+ * else it should weigh. The checks run as they would anyway, so one that only
+ * runs on demand is pointed out, with a button that sets it to auto-run.
  */
 function AutoApproveEditor({
     workflow,
-    pluginNames,
+    workflows,
+    plugins,
     onChange,
 }: {
     workflow: WorkflowEntry;
-    pluginNames: string[];
+    workflows: WorkflowEntry[];
+    plugins: PluginEntry[];
     onChange: (change: Partial<WorkflowEntry>) => void;
 }) {
-    const selected = workflow.AutoApprovePlugins ?? [];
-    // A check named here whose plugin is gone stays listed, so it can be
-    // unticked.
-    const offered = [...pluginNames, ...selected.filter(name => !pluginNames.includes(name))];
-    const toggle = (name: string, on: boolean) =>
-        onChange({ AutoApprovePlugins: toggleAutoApproveCheck(selected, offered, name, on) });
+    const idle = checksNotAutoRun(workflow, workflows, plugins);
+    const them = idle.length === 1 ? 'it' : 'them';
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.sm }}>
@@ -830,28 +1008,37 @@ function AutoApproveEditor({
             />
             {workflow.AutoApprove && (
                 <>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.xs }}>
-                        <FieldLabel>
-                            Checks the decision reads (each runs on every PR in the section)
-                        </FieldLabel>
-                        {offered.length === 0 ? (
-                            <em style={{ fontSize: fontSize.sm, color: colors.textSecondary }}>
-                                No plugins are configured; the decision reads the diff, the
-                                review-ease rating and the prompt alone.
-                            </em>
-                        ) : (
-                            <div style={{ display: 'flex', gap: spacing.lg, flexWrap: 'wrap' }}>
-                                {offered.map(name => (
-                                    <Checkbox
-                                        key={name}
-                                        label={name}
-                                        checked={selected.includes(name)}
-                                        onChange={value => toggle(name, value)}
-                                    />
-                                ))}
+                    <PluginChecklist
+                        label="Checks the decision reads"
+                        hint="A PR gets a verdict once each has run on its latest commit."
+                        plugins={plugins}
+                        selected={workflow.AutoApprovePlugins ?? []}
+                        onChange={next => onChange({ AutoApprovePlugins: next })}
+                        empty="No plugins are configured; the decision reads the diff, the review-ease rating and the prompt alone."
+                    />
+                    {idle.length > 0 && (
+                        <Notice>
+                            <div>
+                                {joinWords(idle)} only {idle.length === 1 ? 'runs' : 'run'} on
+                                demand, so a PR here has no verdict until someone runs {them} on it.
                             </div>
-                        )}
-                    </div>
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                style={{ marginTop: spacing.sm }}
+                                onClick={() => {
+                                    const { AlwaysRunPlugins } = withAutoRun(
+                                        workflow,
+                                        plugins,
+                                        idle
+                                    );
+                                    onChange({ AlwaysRunPlugins });
+                                }}
+                            >
+                                Set {them} to auto-run
+                            </Button>
+                        </Notice>
+                    )}
                     <TextArea
                         label="Auto-approve prompt (anything else the decision should weigh)"
                         rows={3}
@@ -966,8 +1153,9 @@ function PluginCard({
                     onChange={value => onChange({ OnlyOnDemand: value })}
                 />
                 <Hint>
-                    An on-demand plugin never runs by itself; run it from the review&apos;s plugin
-                    panel. Worth it for plugins that cost money per run.
+                    An on-demand plugin doesn&apos;t run by itself: run it from the review&apos;s
+                    plugin panel, or set it to auto-run for a section, in a workflow above. Worth it
+                    for plugins that cost money per run.
                 </Hint>
             </div>
 

@@ -1199,6 +1199,9 @@ type AIFeatureOutput struct {
 	// UpdatedAt is when the stored result was written (RFC 3339), empty when
 	// there is none.
 	UpdatedAt string `json:"updated_at"`
+	// Waiting is what auto-approve's decision is waiting for, which Body says
+	// too: absent when it waits for nothing, and for every other feature.
+	Waiting *AutoApproveWait `json:"waiting,omitempty"`
 }
 
 // GetAIOutput returns stored AI feature results for a PR. It is a pure read:
@@ -1244,13 +1247,19 @@ func aiFeatureOutput(owner, repo string, number int, f ai.Feature) (AIFeatureOut
 	}
 	sha, digest := currentAIInputs(repo, number)
 	out.CurrentSHA, out.CurrentDigest = sha, ai.KeyDigest(f, digest)
-	if f.ID() == ai.AutoApproveID {
-		out.CurrentDigest = autoApproveDigest(owner, repo, number)
-	}
 
 	stored, ok, err := config.C().DB.GetAIResult(owner, repo, number, f.ID())
 	if err != nil {
 		return out, fmt.Errorf("reading the stored %s result: %w", f.ID(), err)
+	}
+	if f.ID() == ai.AutoApproveID {
+		out.CurrentDigest = autoApproveDigest(owner, repo, number)
+		out.Waiting = autoApproveWait(owner, repo, number)
+		// What was stored while no section held the PR says nothing about it
+		// now that one does (storedAutoApprove).
+		if stored.InputHash == ai.NoAutoApproveDigest && out.CurrentDigest != ai.NoAutoApproveDigest {
+			ok = false
+		}
 	}
 	if ok {
 		parsed := ParsePluginOutput(stored.Result)
@@ -1261,6 +1270,14 @@ func aiFeatureOutput(owner, repo string, number int, f ai.Feature) (AIFeatureOut
 			out.Annotations = append(out.Annotations, PRAnnotation{PluginAnnotation: a, Source: AnnotationSourceAI, Feature: f.ID()})
 		}
 		out.Report = doc.Report
+		if f.ID() == ai.AutoApproveID {
+			if report, ok := storedVerdict(owner, repo, number, stored.Result); ok {
+				if held, err := json.Marshal(report); err == nil {
+					body := report.Body()
+					out.Report, out.Body = held, PluginBody{BodyType: body.BodyType, BodyContent: body.BodyContent}
+				}
+			}
+		}
 		out.Outstanding = doc.Outstanding
 		out.Truncated = doc.Truncated
 		out.CoversSHA = stored.SHA
@@ -1269,6 +1286,9 @@ func aiFeatureOutput(owner, repo string, number int, f ai.Feature) (AIFeatureOut
 		if !stored.UpdatedAt.IsZero() {
 			out.UpdatedAt = stored.UpdatedAt.Format(time.RFC3339)
 		}
+	}
+	if out.Waiting != nil {
+		out.Body = out.Waiting.body(out.Body)
 	}
 	if aiRunner.Running(owner, repo, number, f.ID()) {
 		out.Status = ai.StatusPending
@@ -1476,6 +1496,9 @@ func (h *RPCHandler) UpdateConfig(args *UpdateConfigArgs, reply *UpdateConfigRep
 		reply.Message = fmt.Sprintf("Configuration not saved: found %s", pluralize(len(problems), "problem", "problems"))
 		return nil
 	}
+	// What a row says can depend on the config alone: whether its section turns
+	// auto-approve on, and which checks run there by themselves.
+	NoteReviewListMayHaveChanged()
 	reply.Message = fmt.Sprintf("Configuration saved to %s", reply.Path)
 	return nil
 }
@@ -2033,6 +2056,7 @@ func (h *RPCHandler) RerunPlugins(args *RerunPluginsArgs, reply *RerunPluginsRep
 			return err
 		}
 		notifyPluginOutputChanged(args.Owner, args.Repo, args.Number, "", "")
+		go followCheck(args.Owner, args.Repo, args.Number, "", "")
 		slog.Info("Cleared all plugin results for PR, triggering rerun", "repo", args.Repo, "pr", args.Number)
 	} else {
 		// Clear only specified plugin results
@@ -2043,6 +2067,7 @@ func (h *RPCHandler) RerunPlugins(args *RerunPluginsArgs, reply *RerunPluginsRep
 				return err
 			}
 			notifyPluginOutputChanged(args.Owner, args.Repo, args.Number, pluginName, "")
+			go followCheck(args.Owner, args.Repo, args.Number, pluginName, "")
 		}
 		slog.Info("Cleared specific plugin results for PR, triggering rerun", "repo", args.Repo, "pr", args.Number, "plugins", args.Plugins)
 	}

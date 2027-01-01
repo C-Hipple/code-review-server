@@ -17,6 +17,7 @@
  * The helpers here are the client's single interpretation of those replies.
  */
 
+import type { AutoApproveWait } from './auto_approve_utils';
 import { parseDiagramSources, type DiagramSources } from './diagram_sources';
 import type { StatusVariant } from './design';
 import type { PluginBody, PRAnnotation } from './plugin_utils';
@@ -80,6 +81,11 @@ export interface AIFeatureOutput {
     /** Some input was cut to fit what the model was sent. */
     truncated: boolean;
     updated_at: string;
+    /**
+     * What auto-approve's decision is waiting for, which the body says too.
+     * Absent when it waits for nothing, and for every other feature.
+     */
+    waiting?: AutoApproveWait;
 }
 
 export interface RunAIFeatureReply {

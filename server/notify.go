@@ -126,7 +126,10 @@ type AIOutputChanged struct {
 	Feature string `json:"feature"`
 	// Status is the feature's status as GetAIOutput now reports it: pending
 	// once a run is claimed (queued for a slot included), then the stored
-	// result's (success, error or insufficient-input) once it lands.
+	// result's (success, error or insufficient-input) once it lands. For
+	// auto-approve it is also sent as one of the PR's checks starts, lands or
+	// is cleared, which changes what the decision is waiting for (followCheck):
+	// with the status as it stands, so possibly not-run.
 	Status string `json:"status"`
 }
 

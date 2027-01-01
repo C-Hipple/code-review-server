@@ -10,6 +10,7 @@ import {
 import PluginAnnotations from '../PluginAnnotations';
 import PluginBodyView from '../PluginBodyView';
 import PluginCollapseToggle from '../PluginCollapseToggle';
+import { PluginRatingNotes, PluginRatingPill } from '../PluginRating';
 import type { PluginResult } from './types';
 
 interface PluginsPanelProps {
@@ -143,6 +144,7 @@ export default function PluginsPanel({
                                                     gap: '8px',
                                                 }}
                                             >
+                                                <PluginRatingPill autoApprove={data.auto_approve} />
                                                 {canRerunPlugin(data) && (
                                                     <Button
                                                         onClick={() => onExecutePlugin(name)}
@@ -191,6 +193,9 @@ export default function PluginsPanel({
                                         </div>
                                         {!collapsed && (
                                             <>
+                                                <PluginRatingNotes
+                                                    autoApprove={data.auto_approve}
+                                                />
                                                 <div
                                                     className="plugin-output markdown-content"
                                                     style={{

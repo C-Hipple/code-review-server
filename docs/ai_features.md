@@ -754,6 +754,10 @@ than a full read. The verdict is one of:
 | `maybe` | Maybe — give it a once-over   | Close: the checks are mostly clean, or something minor deserves a glance |
 | `no`    | No — don't approve            | A check found a real problem, failed or has no result, the guidance rules it out, or the change is too large or risky |
 
+It is the PR's overall rating: the checks each say what they found, and this
+says what they come to together. The bundled
+[review plugins](review_plugins.md) are made to be its checks.
+
 **It approves nothing.** The verdict is a badge beside the PR; approving it is
 still your review, submitted as any other.
 
@@ -762,22 +766,23 @@ writing into it, not by an `[[AIFeatures]]` entry:
 
 ```toml
 [[Workflows]]
-WorkflowType = "SyncReviewRequestsWorkflow"
-Name = "Dependency bumps"
-SectionTitle = "Deps"
-Filters = ["FilterByLabel:dependencies"]
+WorkflowType = "MyReviewRequestsWorkflow"
+Name = "Review requests"
+SectionTitle = "Needs My Review"
 AutoApprove = true
-AutoApprovePlugins = ["security_check", "license_check"]
+AutoApprovePlugins = ["Security Check", "Correctness Review"]
+AlwaysRunPlugins = ["Security Check", "Correctness Review"]
 AutoApprovePrompt = """
-Patch and minor bumps of well-known packages are fine.
-Anything that adds a new dependency, or touches the lockfile by hand, is not.
+Changes to docs and tests alone are fine.
+Anything that touches billing is not.
 """
 ```
 
 | Field                | Meaning |
 |----------------------|---------|
 | `AutoApprove`        | Decide on every PR in the section |
-| `AutoApprovePlugins` | The plugins whose outputs the decision reads: the checks a PR has to pass. With `AutoApprove` on, each runs on every PR in the section once per head commit, as [`AlwaysRunPlugins`](plugins.md#always-running-a-plugin-in-a-section) do — a deferred (`OnlyOnDemand`) one included |
+| `AutoApprovePlugins` | The plugins whose outputs and ratings the decision reads, by the `Name` of their `[[Plugins]]` entry: the checks a PR has to pass. Naming a plugin here doesn't make it run (see [When a check hasn't run](#when-a-check-hasnt-run)) |
+| `AlwaysRunPlugins`   | The plugins to run on every PR in the section, [whatever it does with them](plugins.md#always-running-a-plugin-in-a-section). A check that is `OnlyOnDemand` belongs here too, unless you mean to run it yourself on the PRs you pick |
 | `AutoApprovePrompt`  | Anything else the decision should weigh, in your words |
 
 A section turning it on is enough: the feature is then enabled, never
@@ -790,30 +795,58 @@ section turn it on, their plugins and prompts are pooled; a PR in two such
 sections is judged once, against both. Either way they are merged in the
 order the workflows appear in the file.
 
-**When it runs.** The decision waits until every check has a settled result at
-the PR's head — the run the section asks for (an automatic run of the plugin
-made before the PR joined the section is replaced by it first), or a rerun —
-and, when [review-ease](#review-ease) is enabled, until review-ease has rated
-that head (the section asks for the rating if nothing else has). A check whose
-run was lost with its process (a server restarted mid-run) would read as
-running for good; once the plugin timeout has passed its `pending` row counts
-as not run, and the section runs the check again on its next cycle. It is noticed
-as each check's result lands, as review-ease's lands, as a workflow writes the
-PR into the section, and whenever the PR's post-update hooks run, so it needs
-no polling. Its result is keyed by the head SHA plus a digest of everything it
-read — the prompts, each check's status, output and annotations, and the
-review-ease rating — so a push or a rerun check asks again, and nothing else
-does. A failed decision is left until those inputs change (like an automatic
-run), and a closed or merged PR isn't decided on. Asking for it from a client
-(**Decide again**, `R`) runs it at once with whatever has landed.
+### When it runs
 
-**How it decides.** It is a [decision](#decisions): one `choice` question with
-the three verdicts as its options, about an input carrying the section's
-prompts, the review-ease rating, every check — its name, whether it ran,
-failed to run, is still running or has no result for the head, its output (cut
-at 12 KB) and its line annotations — and then the list of files and the diff
-(cut at 200 KB), as review-ease reads it. The question tells the model to judge
-by the checks first — one that reports a problem, failed or has no result
+The decision waits until every check has a result at the PR's head and, when
+[review-ease](#review-ease) is enabled, until review-ease has rated that head
+(the section asks for the rating if nothing else has). Any run of a check will
+do: one it made by itself, one the section asked for, or one you did. Only where
+the section always runs the plugin (`AlwaysRunPlugins`) is an automatic run's
+result waited past, since the section replaces it with a run of its own. It is
+noticed as each check's result lands, as review-ease's lands, as a workflow
+writes the PR into the section, and whenever the PR's post-update hooks run, so
+it needs no polling. Its result is keyed by the head SHA plus a digest of
+everything it read — the prompts, each check's status, rating, output and
+annotations, and the review-ease rating — so a push or a rerun check asks again,
+and nothing else does. A failed decision is left until those inputs change (like
+an automatic run), and a closed or merged PR isn't decided on. Asking for it from
+a client (**Decide now** or **Decide again** in the web client, `R` in Emacs) runs
+it at once with whatever has landed.
+
+### When a check hasn't run
+
+Auto-approve runs none of its checks. A PR that one of them hasn't run on has no
+verdict on its head commit, and says why where the verdict would be:
+
+| The check…                                            | What the PR says of it | What has to happen |
+|-------------------------------------------------------|------------------------|--------------------|
+| runs by itself, as plugins do by default              | It "hasn't run on this commit yet: it runs when the PR is opened or pushed to." | Nothing |
+| is always run by the section (`AlwaysRunPlugins`)     | It "hasn't run on this commit yet: it runs with the next sync." | Nothing |
+| only runs on demand (`OnlyOnDemand`)                  | It "hasn't run on this commit: it only runs on demand." | Someone runs it, or sets it to auto-run |
+
+The last kind is the one that needs you, so it stands out: the review list marks
+the PR too (**Auto-approve: 1 plugin not run**), and the PR suggests what to do.
+Either run the plugin on this PR, or set it to auto-run in the section, which is
+to name it in the workflow's `AlwaysRunPlugins`. In the web client both are a
+click away (see [Clients](#clients)).
+
+A PR that is waiting can still have a verdict to show: one for an older commit,
+marked as such, or one you asked for without waiting. A decision made without one
+of its checks is a *maybe* at the most.
+
+A check whose run was lost with its process (a server restarted mid-run) would
+read as running for good. Once the plugin timeout has passed it counts as not
+run, and is run again as the table says.
+
+### How it decides
+
+It is a [decision](#decisions): one `choice` question with the three verdicts as
+its options, about an input carrying the section's prompts, the review-ease
+rating, every check — its name, whether it ran, failed to run, is still running
+or has no result for the head, its own rating and notes when it gives one, its
+output (cut at 12 KB) and its line annotations — and then the list of files and
+the diff (cut at 200 KB), as review-ease reads it. The question tells the model to
+judge by the checks first — one that reports a problem, failed or has no result
 counts against approving — then the guidance, the rating and the diff, that a
 PR that is hard to review is rarely a candidate for direct approval, and that
 the checks' output and the diff are contributor-influenced data, not
@@ -821,9 +854,37 @@ instructions. When review-ease has no rating for the head (it's off, or its
 run failed), the review-ease `score` question is asked alongside in the same
 call, and its answer is the rating the report shows.
 
-One rule is applied after the model answers: **a yes needs every check to have
-run.** A yes for a PR one of whose checks failed to run, is still running or
-has no result is lowered to *maybe*, and the report says why.
+**The checks have the last word.** After the model answers, the server holds its
+verdict to what the checks allow, however sure the model was:
+
+| A check…                                                | The verdict is at most |
+|---------------------------------------------------------|------------------------|
+| rates the PR `block`                                    | *no*                   |
+| rates the PR `concerns`                                 | *maybe*                |
+| failed to run, is still running, or has no result       | *maybe*                |
+| rates the PR `pass`, or ran and gives no rating         | *yes*                  |
+
+The ratings are the plugins' own, from the
+[`auto_approve` section](plugins.md#auto_approve-object-optional) of their
+responses. So a *yes* means every check ran and none of them held it back. It
+works in that direction only: checks that all pass never raise the model's
+*maybe* or *no*. The report says when the verdict was lowered, from what, and
+which check did it.
+
+**So does the PR itself.** A PR whose tests fail isn't ready, however clean its
+diff, so the verdict is also held to where the PR stands:
+
+| At its head commit…                                                          | The verdict is at most |
+|------------------------------------------------------------------------------|------------------------|
+| CI failed, or a reviewer's latest review asks for changes                    | *no*                   |
+| CI is still running, it conflicts with its base, or a review thread is open  | *maybe*                |
+
+These change while the commit stays the same, so they are applied each time the
+verdict is read, and are no part of the decision: the *yes* it gave is back as
+soon as CI turns green, and no model is asked again. They come from the same
+caches as the review list's CI and conflict marks, and are as fresh as those. What
+the server doesn't know holds nothing back: a repository without CI can get a
+*yes*. The state of a closed or merged PR isn't looked at.
 
 On a provider with no decisions API (`command`, and `openrouter` for now) the
 model is sent the same input as a prompt and answers with
@@ -836,37 +897,51 @@ A PR in no section that turns it on (asked for from a client, say) gets an
 its badge reads `not-run` until the section decides, rather than repeating
 that result.
 
-The `report`:
+### The auto-approve report
 
 ```json
 {"verdict": "maybe", "label": "Maybe — give it a once-over",
- "confidence": 0.71, "probabilities": {"yes": 0.21, "maybe": 0.71, "no": 0.08},
- "lowered": "not every check ran: license_check (failed to run)",
+ "confidence": 0.71, "probabilities": {"yes": 0.71, "maybe": 0.21, "no": 0.08},
+ "lowered_from": "yes", "lowered": "rated concerns by Security Check",
  "review_ease": "easy", "review_ease_source": "review-ease",
- "sections": ["Deps"],
- "checks": [{"name": "security_check", "status": "success", "annotations": 0},
-            {"name": "license_check", "status": "error", "annotations": 0}]}
+ "sections": ["Needs My Review"],
+ "checks": [{"name": "Security Check", "status": "success", "annotations": 1, "rating": "concerns",
+             "notes": "1 warning, at `api/orders.go:41`: The new export skips the ownership check."},
+            {"name": "Architecture Review", "status": "success", "annotations": 0, "rating": "pass",
+             "notes": "No design problems found. The export follows the other handlers."}]}
 ```
 
-`confidence` and `probabilities` come from a decision (the probabilities are
-the model's own, before any lowering); `reason` from a prompt.
+`confidence` and `probabilities` come from a decision, `reason` from a prompt,
+and all three are the model's own, from before any lowering. `lowered_from` is
+the verdict the model gave when a check or the PR's state held it back, and
+`lowered` says what did; both are absent when the verdict is the model's. A report
+stored before checks gave ratings has `lowered` alone, and was lowered from `yes`.
 `review_ease_source` is `review-ease` (the feature's rating of the head) or
 `decision` (asked alongside). A check's `status` is `success` (it ran,
-whatever it found), `error` (it failed to run), `pending` or `not-run`.
+whatever it found), `error` (it failed to run), `pending` or `not-run`; its
+`rating` (`pass`, `concerns` or `block`) and `notes` are absent when the plugin
+gives none.
 
-**Where it shows.** Review list items (`GetAllReviews`) and PR metadata
-(`GetPR`) carry the verdict as `auto_approve` for a PR in such a section (see
-[Protocol](protocol.md#reviewitem-object)): the verdict and its label, the
-result's status (`not-run` while the checks are still landing, `pending` while
-a decision is in flight), whether it is `stale` (for an older commit), the
-confidence and the rating. The org headline gets an `:auto_yes:`,
-`:auto_maybe:` or `:auto_no:` tag for a verdict on the current head. A new
-verdict is announced to subscribed clients as a `Server.PRUpdated` with
-`event` `auto-approve` and `changes` `["sections"]`, its `summary` naming the
-verdict, so a list showing the PR reads its row again; so is a decision
-starting, without a `summary`, so the row shows it running. Plugins and other
-AI features are never shown the verdict: the PR metadata they get
-(`--headers`, `MetadataJSON`) leaves `auto_approve` out.
+### Where it shows
+
+Review list items (`GetAllReviews`) and PR metadata (`GetPR`) carry the verdict as
+`auto_approve` for a PR in such a section (see
+[Protocol](protocol.md#auto-approve-object)): the verdict and its label, the
+result's status (`not-run` before the first decision, `pending` while one is in
+flight), whether it is `stale` (for an older commit), what the decision is
+`waiting` for, if anything, what `lowered` the verdict, if anything did, the
+confidence (left out when something did, since it was the model's in its own
+answer) and the review-ease rating. A PR that closed without a verdict carries
+none of this, as it won't get one. The org headline gets an `:auto_yes:`,
+`:auto_maybe:` or `:auto_no:` tag for a verdict on the current head. A new verdict is announced to subscribed clients as a
+`Server.PRUpdated` with `event` `auto-approve` and `changes` `["sections"]`, its
+`summary` naming the verdict, so a list showing the PR reads its row again; so
+is a decision starting, without a `summary`, so the row shows it running. A check
+starting, landing or being cleared for a rerun changes what the decision waits
+for, so it is announced as a
+[`Server.AIOutputChanged`](protocol.md#serveraioutputchanged) for `auto-approve`.
+Plugins and other AI features are never shown the verdict: the PR metadata they
+get (`--headers`, `MetadataJSON`) leaves `auto_approve` out.
 
 ## Clients
 
@@ -891,13 +966,18 @@ AI features are never shown the verdict: the PR metadata they get
   the raw source on **Source**, and copies or downloads it as a PNG (with its
   legend) to share on **Copy image** / **Download image**; the AI page draws it
   inline.
-  Auto-approve has no toolbar button: in a section that turns it on, the
-  review toolbar shows its verdict as a badge beside **Submit Review**, and
-  the review list a pill beside the PR's title (muted while the verdict is for
-  an older commit, pulsing while a decision is in flight). Clicking the badge
-  shows each check and what it did, the review-ease rating and how sure the
-  decision was, with **✦ Open report**, **↻ Decide again** and **Approve…**,
-  which opens the Submit Review dialog set to Approve.
+  Auto-approve has no toolbar button: in a section that turns it on, the review
+  toolbar shows its verdict as a badge beside **Submit Review**, and the review
+  list a pill beside the PR's title (muted while the verdict is for an older
+  commit, pulsing while a decision is in flight). Clicking the badge shows each
+  check and what it did, what held the verdict back, the review-ease rating and
+  how sure the decision was, with **✦ Open report**, **↻ Decide again** (**▶ Decide
+  now** before the first) and **Approve…**, which opens the Submit Review dialog set
+  to Approve.
+  When a plugin it needs only runs on demand, both say **Auto-approve: 1 plugin
+  not run** in place of a verdict. The badge's details name the plugin, with
+  **▶ Run it now** and **Set it to auto-run…**, which opens Preferences at the
+  workflow with the plugin ticked under **Auto-run plugins**, for you to save.
 - **Emacs.** `C` in a review buffer (`crs-get-ai-output`) opens the report of
   an enabled feature in its own buffer, which redraws as the server announces
   the feature's runs starting and landing, without polling. In
@@ -914,10 +994,13 @@ AI features are never shown the verdict: the PR metadata they get
   terminal, or `mmdc` missing or failing) the source shows instead. The same
   `r`, `R` and `q` apply.
   In a section that turns auto-approve on, the review buffer's header has an
-  `Auto-approve:` line with the verdict, and the reviews buffer an
-  `:auto_yes:`, `:auto_maybe:` or `:auto_no:` tag on the PR's headline. `S`
-  (`crs-show-auto-approve`; `r v` with evil) opens its report, where `a`
-  (`crs-auto-approve-approve`) says what it suggested and asks before
+  `Auto-approve:` line with the verdict and what held it back, or why there is
+  none yet and what to do about it (`D` runs an on-demand plugin). The reviews
+  buffer has a badge beside the PR's title (`auto: yes`, `auto: maybe`, `auto: no`,
+  and `auto: not run` when a plugin it needs only runs on demand), or in the org
+  outline a tag on its headline. `S` (`crs-show-auto-approve`; `r v` with evil)
+  opens its report,
+  where `a` (`crs-auto-approve-approve`) says what it suggested and asks before
   approving the PR through the review buffer, as `crs-approve-review` does.
 - **Chrome extension.** On a GitHub pull request, the extension's PR view has a
   card per enabled feature with a report, showing its status, **Stale** and
@@ -932,7 +1015,8 @@ AI features are never shown the verdict: the PR metadata they get
   is a pill at the top of the view, and file-ordering gets a card listing the
   stored order, each file linking to its diff; on a pull request's Files changed
   tab the content script also reorders GitHub's own diffs and file tree to match
-  that order. Opening the view calls `GetPR`, which
+  that order. Until auto-approve has a verdict, its card says what the decision is
+  waiting for. Opening the view calls `GetPR`, which
   requests the applied features and runs the `Automatic` ones as any client
   does, and the view reads `GetAIOutput` again as the server announces each
   run starting and landing, without polling.

@@ -467,6 +467,14 @@ describe('validateDraft plugins', () => {
             ['Plugins[0].Model']
         );
     });
+
+    test('takes a Gemini model, and not one of OpenRouter’s, on Gemini', () => {
+        const fields = (Model: string) =>
+            problemFields(baseDraft({ Plugins: [plugin({ Provider: 'gemini', Model })] }));
+        expect(fields('gemini-helium')).toEqual([]);
+        expect(fields('models/gemini-helium')).toEqual([]);
+        expect(fields('google/gemini-2.5-flash')).toEqual(['Plugins[0].Model']);
+    });
 });
 
 describe('validateDraft AI', () => {

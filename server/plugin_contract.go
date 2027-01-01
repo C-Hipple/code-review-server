@@ -3,7 +3,10 @@ package server
 import (
 	"crs/config"
 	"crs/database"
+	"crs/internal/pluginkit"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -12,8 +15,9 @@ import (
 //
 // Plugins historically wrote free-form text to stdout and clients rendered it
 // verbatim. A plugin may now instead emit a JSON document matching the
-// contract below, which lets it declare how its body should be rendered and
-// attach line-level annotations to the PR diff:
+// contract below, which lets it declare how its body should be rendered,
+// attach line-level annotations to the PR diff, and say how ready the PR is to
+// be approved without a full review:
 //
 //	{
 //	  "body": {
@@ -22,13 +26,19 @@ import (
 //	  },
 //	  "annotations": [
 //	    {"filename": "test.py", "line": 75, "severity": "warning", "content": "this line looks wrong"}
-//	  ]
+//	  ],
+//	  "auto_approve": {"rating": "concerns", "notes": "Have a look at the new endpoint."}
 //	}
 //
 // Output that does not match the contract — non-JSON output, JSON without a
 // body object, or an unknown body_type — is treated as legacy output and
 // wrapped as {"body_type": "markdown", "body_content": <raw output>} with no
 // annotations, so existing plugins keep working unchanged.
+//
+// auto_approve is optional: a plugin that leaves it out says nothing about
+// approving the PR. One that is there without a rating the contract knows
+// (pluginkit.Ratings) reads as concerns, since dropping it would let a typo
+// pass a PR (readAutoApprove).
 //
 // A plugin that starts a long external job can answer before it finishes with
 // an intermediate response, "result_state": "intermediate", optionally with a
@@ -67,10 +77,23 @@ type PluginAnnotation struct {
 	Content  string `json:"content"`
 }
 
+// PluginAutoApprove is a plugin's own say on how ready the PR is to be
+// approved without a full review, going by what it checks.
+type PluginAutoApprove struct {
+	// Rating is pass, concerns or block (pluginkit.Ratings), and nothing else
+	// once parsed.
+	Rating string `json:"rating"`
+	// Notes say why, in markdown; they can be empty.
+	Notes string `json:"notes"`
+}
+
 // PluginResponse is the parsed form of a plugin's stdout.
 type PluginResponse struct {
 	Body        PluginBody         `json:"body"`
 	Annotations []PluginAnnotation `json:"annotations"`
+	// AutoApprove is nil when the plugin says nothing about approving the PR,
+	// and on an intermediate response, whose work isn't done.
+	AutoApprove *PluginAutoApprove `json:"auto_approve,omitempty"`
 	// ResultState is ResultStateIntermediate for an intermediate response,
 	// and ResultStateFinal for anything else.
 	ResultState string `json:"result_state"`
@@ -90,8 +113,11 @@ func (r PluginResponse) Intermediate() bool {
 type rawPluginResponse struct {
 	Body        *PluginBody        `json:"body"`
 	Annotations []PluginAnnotation `json:"annotations"`
-	ResultState string             `json:"result_state"`
-	PollToken   string             `json:"poll_token"`
+	// AutoApprove is read on its own (readAutoApprove), so that one of the
+	// wrong shape doesn't cost the plugin its body.
+	AutoApprove json.RawMessage `json:"auto_approve"`
+	ResultState string          `json:"result_state"`
+	PollToken   string          `json:"poll_token"`
 }
 
 // ParsePluginOutput parses raw plugin stdout against the response contract.
@@ -137,7 +163,46 @@ func ParsePluginOutput(raw string) PluginResponse {
 		}
 		response.Annotations = append(response.Annotations, a)
 	}
+	if !response.Intermediate() {
+		response.AutoApprove = readAutoApprove(parsed.AutoApprove)
+	}
 	return response
+}
+
+// readAutoApprove reads a response's auto_approve section, nil when there is
+// none. A section without a rating the contract knows — a typo, another
+// vocabulary, the wrong shape — reads as concerns, its notes saying so: the
+// plugin meant to judge the PR, and what it said can't be taken for a pass.
+func readAutoApprove(raw json.RawMessage) *PluginAutoApprove {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var section PluginAutoApprove
+	// A field of the wrong type leaves the others read, and its own empty.
+	_ = json.Unmarshal(raw, &section)
+	section.Notes = strings.TrimSpace(section.Notes)
+	given := strings.TrimSpace(section.Rating)
+	section.Rating = strings.ToLower(given)
+	if slices.Contains(pluginkit.Ratings, section.Rating) {
+		return &section
+	}
+	why := "The plugin gave no rating"
+	if given != "" {
+		why = fmt.Sprintf("The plugin rated it %q, which isn't one of %s", given, strings.Join(pluginkit.Ratings, ", "))
+	}
+	section.Rating = pluginkit.RatingConcerns
+	section.Notes = strings.TrimSpace(why + ", so it counts as " + section.Rating + ". " + section.Notes)
+	return &section
+}
+
+// pluginRating is what a stored result says about approving the PR: its
+// auto_approve section, nil unless the run succeeded. One that failed may have
+// printed a rating on its way, for work it didn't finish.
+func pluginRating(status string, parsed PluginResponse) *PluginAutoApprove {
+	if status != pluginStatusSuccess {
+		return nil
+	}
+	return parsed.AutoApprove
 }
 
 // PluginOutput is the client-facing view of a stored plugin result: the raw
@@ -148,6 +213,10 @@ type PluginOutput struct {
 	Status      string             `json:"status"`
 	Body        PluginBody         `json:"body"`
 	Annotations []PluginAnnotation `json:"annotations"`
+	// AutoApprove is how ready the plugin says the PR is to be approved
+	// without a full review; absent when it doesn't say, and unless its run
+	// succeeded.
+	AutoApprove *PluginAutoApprove `json:"auto_approve,omitempty"`
 	// ResultState is "intermediate" while the stored result is an
 	// intermediate response the server polls the plugin about (its status is
 	// pending), and empty otherwise.
@@ -165,6 +234,7 @@ func parsePluginOutputs(results map[string]database.PluginResult) map[string]Plu
 			Status:      res.Status,
 			Body:        parsed.Body,
 			Annotations: parsed.Annotations,
+			AutoApprove: pluginRating(res.Status, parsed),
 		}
 		if res.Status == pluginStatusPending && parsed.Intermediate() {
 			out.ResultState = ResultStateIntermediate

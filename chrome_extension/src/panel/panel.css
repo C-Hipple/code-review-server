@@ -1209,6 +1209,31 @@ h4 {
     }
 }
 
+/* --- A plugin's rating ------------------------------------------------------------- */
+
+/* Why the plugin rated the PR as it did, above its report. */
+.rating-notes {
+    margin: 0 0 16px;
+    padding: 0 0 0 12px;
+    border-left: 3px solid var(--neutral-border);
+}
+
+.rating-notes-success {
+    border-left-color: var(--success);
+}
+
+.rating-notes-attention {
+    border-left-color: var(--attention);
+}
+
+.rating-notes-danger {
+    border-left-color: var(--danger);
+}
+
+.rating-notes .markdown {
+    font-size: 13px;
+}
+
 /* --- Annotations ------------------------------------------------------------------- */
 
 .annotations-title {

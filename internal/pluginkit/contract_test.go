@@ -30,6 +30,25 @@ func TestSanitizeAnnotationsIsNeverNil(t *testing.T) {
 	}
 }
 
+func TestWorseRating(t *testing.T) {
+	for _, tc := range []struct{ a, b, want string }{
+		{RatingPass, RatingPass, RatingPass},
+		{RatingPass, RatingConcerns, RatingConcerns},
+		{RatingBlock, RatingConcerns, RatingBlock},
+		{RatingBlock, RatingPass, RatingBlock},
+		// What isn't a rating never reads as a pass, nor hides a block.
+		{"", RatingPass, RatingConcerns},
+		{"great", RatingBlock, RatingBlock},
+	} {
+		if got := WorseRating(tc.a, tc.b); got != tc.want {
+			t.Errorf("WorseRating(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
+		}
+		if got := WorseRating(tc.b, tc.a); got != tc.want {
+			t.Errorf("WorseRating(%q, %q) = %q, want %q", tc.b, tc.a, got, tc.want)
+		}
+	}
+}
+
 func TestTrimCodeFence(t *testing.T) {
 	tests := map[string]string{
 		"```json\n{\"a\":1}\n```": `{"a":1}`,

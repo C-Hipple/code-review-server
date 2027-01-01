@@ -1,0 +1,82 @@
+diff --git a/server/chat_tools.go b/server/chat_tools.go
+index 7b8c9e1..fa890a9 100644
+--- a/server/chat_tools.go
++++ b/server/chat_tools.go
+@@ -11,6 +11,8 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"os"
++	"path/filepath"
+ 	"slices"
+ 	"sort"
+ 	"strings"
+@@ -48,7 +50,7 @@ func chatReviewTools(_ context.Context, pr chat.PRContext) []pluginkit.Tool {
+ 	c := toolPR{owner: pr.Owner, repo: pr.Repo, number: pr.Number, diff: pr.Diff,
+ 		event: ChatLocalCommentEvent, actor: "The chat agent"}
+ 	return []pluginkit.Tool{
+-		c.listPluginsTool(), c.pluginOutputTool(), c.runPluginTool(false),
++		c.listPluginsTool(), c.pluginOutputTool(), c.runPluginTool(false), c.readLogTool(),
+ 		c.listAIFeaturesTool(), c.aiOutputTool(),
+ 		c.listCommentsTool(), c.addCommentTool(),
+ 	}
+@@ -166,6 +168,46 @@ func pluginStanding(row database.PluginResultRow, ok bool, head string) string {
+ 	return status
+ }
+ 
++// logTail is how much of a log's end read_log returns.
++const logTail = 20000
++
++// readLogTool reads the logs the server and its plugins keep under $CRS_HOME, so
++// that the agent can say why a run failed.
++func (c toolPR) readLogTool() pluginkit.Tool {
++	return pluginkit.Tool{
++		ChatTool: pluginkit.ChatTool{
++			Name: "read_log",
++			Description: "Read the end of one of the server's logs: llm_calls.log, which has each AI feature's calls and why they failed, " +
++				"or logs/<plugin>.log for a plugin that writes one.",
++			Parameters: &pluginkit.Schema{
++				Type:       "OBJECT",
++				Properties: map[string]*pluginkit.Schema{"name": {Type: "STRING", Description: "The log, as a path under the server's directory."}},
++				Required:   []string{"name"},
++			},
++		},
++		Run: func(_ context.Context, args json.RawMessage) (string, error) {
++			in, err := argsOf[struct {
++				Name string `json:"name"`
++			}](args)
++			if err != nil {
++				return "", err
++			}
++			home, err := config.GetCRSHome()
++			if err != nil {
++				return "", err
++			}
++			data, err := os.ReadFile(filepath.Join(home, in.Name))
++			if err != nil {
++				return "", fmt.Errorf("reading the log: %v", err)
++			}
++			if len(data) > logTail {
++				data = data[len(data)-logTail:]
++			}
++			return string(data), nil
++		},
++	}
++}
++
+ func (c toolPR) listPluginsTool() pluginkit.Tool {
+ 	return pluginkit.Tool{
+ 		ChatTool: pluginkit.ChatTool{
+diff --git a/server/chat_tools_test.go b/server/chat_tools_test.go
+index 50ca5a5..49d7512 100644
+--- a/server/chat_tools_test.go
++++ b/server/chat_tools_test.go
+@@ -53,7 +53,7 @@ func TestTheBuiltinChatAgentGetsTheReviewTools(t *testing.T) {
+ 	}
+ 	slices.Sort(names)
+ 	want := []string{"add_local_comment", "get_ai_feature_output", "get_plugin_output", "list_ai_features",
+-		"list_local_comments", "list_plugins", "run_plugin"}
++		"list_local_comments", "list_plugins", "read_log", "run_plugin"}
+ 	if !slices.Equal(names, want) {
+ 		t.Errorf("tools = %v, want %v", names, want)
+ 	}

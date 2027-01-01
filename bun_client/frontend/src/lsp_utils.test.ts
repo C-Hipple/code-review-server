@@ -5,6 +5,7 @@ import {
     canGoBack,
     canGoForward,
     currentEntry,
+    diffForDiffLsp,
     displayPath,
     filterOutline,
     goBack,
@@ -40,6 +41,33 @@ describe('hasHoverContent', () => {
         expect(hasHoverContent({ contents: { language: 'go', value: '' } })).toBe(false);
         expect(hasHoverContent({ contents: { language: 'go', value: 'func f()' } })).toBe(true);
         expect(hasHoverContent({ contents: ['doc'] })).toBe(true);
+    });
+});
+
+describe('diffForDiffLsp', () => {
+    test("blanks the lines diff-lsp would read a file's name off, and keeps every other", () => {
+        const diff = (created: string, deleted: string) =>
+            [
+                'diff --git a/run.sh b/run.sh',
+                created,
+                'index 0000000..1111111',
+                '--- /dev/null',
+                '+++ b/run.sh',
+                '',
+                '@@ -0,0 +1,2 @@',
+                '+ new file mode 100644',
+                '+ deleted file mode 100644',
+                'diff --git a/old.go b/old.go',
+                deleted,
+                'index 1111111..0000000',
+                'diff --git a/tool.sh b/tool.sh',
+                'old mode 100644',
+                'new mode 100755',
+                '',
+            ].join('\n');
+        expect(diffForDiffLsp(diff('new file mode 100755', 'deleted file mode 100644'))).toBe(
+            diff('', '')
+        );
     });
 });
 

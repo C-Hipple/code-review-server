@@ -71,6 +71,104 @@ index 0000000..e69de29
     });
 });
 
+// The server sends git's whole header (formatDiff), its names unescaped.
+describe('parseDiff on every kind of file header', () => {
+    const edit = (before: string, after: string) => [
+        `--- a/${before}`,
+        `+++ b/${after}`,
+        '',
+        '@@ -1,1 +1,1 @@',
+        '- one',
+        '+ two',
+    ];
+    const files: { header: string[]; name: string; status: string; origName?: string }[] = [
+        {
+            header: [
+                'old mode 100644',
+                'new mode 100755',
+                'index 1..2',
+                ...edit('run.sh', 'run.sh'),
+            ],
+            name: 'run.sh',
+            status: 'modified',
+        },
+        { header: ['old mode 100644', 'new mode 100755'], name: 'tool.sh', status: 'modified' },
+        {
+            header: ['old mode 100644', 'new mode 100755', 'index 1..2', ...edit('x b/y', 'x b/y')],
+            name: 'x b/y',
+            status: 'modified',
+        },
+        {
+            header: ['index 1..2 100644', ...edit('café one.go', 'café one.go')],
+            name: 'café one.go',
+            status: 'modified',
+        },
+        {
+            header: [
+                'similarity index 90%',
+                'rename from old.go',
+                'rename to say "hi".go',
+                'index 1..2 100644',
+                ...edit('old.go', 'say "hi".go'),
+            ],
+            name: 'say "hi".go',
+            status: 'renamed',
+            origName: 'old.go',
+        },
+        {
+            header: ['similarity index 100%', 'rename from a.go', 'rename to café.go'],
+            name: 'café.go',
+            status: 'renamed',
+            origName: 'a.go',
+        },
+        {
+            header: [
+                'new file mode 100644',
+                'index 0..1',
+                'Binary files /dev/null and b/logo.png differ',
+            ],
+            name: 'logo.png',
+            status: 'new',
+        },
+        { header: ['new file mode 100644', 'index 0..1'], name: 'empty', status: 'new' },
+        {
+            header: [
+                'deleted file mode 100644',
+                'index 1..0',
+                'Binary files a/x and /dev/null differ',
+            ],
+            name: 'x',
+            status: 'deleted',
+        },
+    ];
+
+    test('each file is listed once, with its own lines', () => {
+        const diff = files
+            .flatMap(f => [`diff --git a/${f.origName ?? f.name} b/${f.name}`, ...f.header, ''])
+            .join('\n');
+        const got: typeof files = [];
+        const rows: Record<string, string[]> = {};
+        for (const line of parseDiff(diff)) {
+            if (line.lineType === 'file-header') {
+                got.push({
+                    header: [],
+                    name: line.file!,
+                    status: line.fileStatus!,
+                    origName: line.origName,
+                });
+                rows[line.file!] = [];
+            } else if (line.lineType !== 'hunk') {
+                rows[line.file!].push(`${line.pos}: ${line.text}`);
+            }
+        }
+        expect(got).toEqual(files.map(f => ({ ...f, header: [] })));
+        for (const f of files) {
+            const changed = f.header.some(l => l.startsWith('@@'));
+            expect(rows[f.name], f.name).toEqual(changed ? ['1: - one', '2: + two'] : []);
+        }
+    });
+});
+
 describe('parseHunkHeader', () => {
     test('reads both ranges and the text after them', () => {
         expect(parseHunkHeader('@@ -10,3 +12,4 @@ func f() {')).toEqual({

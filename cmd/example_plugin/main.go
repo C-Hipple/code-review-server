@@ -4,42 +4,41 @@ import (
 	"crs/internal/pluginkit"
 	"flag"
 	"fmt"
+	"os"
 )
 
 func main() {
-	owner := flag.String("owner", "", "PR owner")
-	repo := flag.String("repo", "", "PR repo")
-	number := flag.Int("number", 0, "PR number")
-	diff := flag.String("diff", "", "PR diff content")
-	comments := flag.String("comments", "", "PR comments JSON")
-	headers := flag.String("headers", "", "PR metadata JSON")
-	branch := flag.String("branch", "", "PR head branch name")
-	callType := pluginkit.RegisterCallTypeFlag()
-
+	inputFlags := pluginkit.RegisterInputFlags()
 	flag.Parse()
 
-	if *owner != "" {
-		fmt.Printf("Owner: %s\n", *owner)
+	in, err := inputFlags()
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
 	}
-	if *repo != "" {
-		fmt.Printf("Repo: %s\n", *repo)
+
+	if in.Owner != "" {
+		fmt.Printf("Owner: %s\n", in.Owner)
 	}
-	if *number != 0 {
-		fmt.Printf("Number: %d\n", *number)
+	if in.Repo != "" {
+		fmt.Printf("Repo: %s\n", in.Repo)
+	}
+	if in.Number != 0 {
+		fmt.Printf("Number: %d\n", in.Number)
 	}
 	// The server always passes --call-type, so a plugin can tell an automatic
 	// run apart from one a reviewer asked for.
-	fmt.Printf("Call Type: %s\n", callType())
-	if *branch != "" {
-		fmt.Printf("Branch: %s\n", *branch)
+	fmt.Printf("Call Type: %s\n", in.CallType)
+	if in.Branch != "" {
+		fmt.Printf("Branch: %s\n", in.Branch)
 	}
-	if *diff != "" {
-		fmt.Printf("Diff Content Length: %d\n", len(*diff))
+	if in.Diff != "" {
+		fmt.Printf("Diff Content Length: %d\n", len(in.Diff))
 	}
-	if *comments != "" {
-		fmt.Printf("Comments Content Length: %d\n", len(*comments))
+	if in.Comments != "" {
+		fmt.Printf("Comments Content Length: %d\n", len(in.Comments))
 	}
-	if *headers != "" {
-		fmt.Printf("Headers Content Length: %d\n", len(*headers))
+	if in.Headers != "" {
+		fmt.Printf("Headers Content Length: %d\n", len(in.Headers))
 	}
 }

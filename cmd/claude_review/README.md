@@ -55,8 +55,8 @@ claude_review --owner <owner> --repo <repo> --number <number>
   Set to `opus` for deeper reviews.
 - `CRS_CLAUDE_REVIEW_TIMEOUT_SEC` — soft timeout in seconds before the
   plugin kills the `claude` subprocess and returns whatever has been
-  captured so far. Default: `270` (just under the server's 5-minute
-  plugin timeout).
+  captured so far. Default: `270`. The server stops a plugin after ten
+  minutes, so stay below `600`.
 - `CRS_HOME` / `HOME` — used to locate the per-PR cache directory.
 
 ### Caching

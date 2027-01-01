@@ -1,0 +1,61 @@
+diff --git a/.github/workflows/preview.yml b/.github/workflows/preview.yml
+new file mode 100644
+index 0000000..589c2dd
+--- /dev/null
++++ b/.github/workflows/preview.yml
+@@ -0,0 +1,55 @@
++# Builds the web client of each pull request, so a reviewer can try it without
++# checking the branch out: the build is attached to the run, and a comment on the
++# pull request links to it.
++name: Preview
++
++on:
++  # Not pull_request: that one can't comment on a pull request from a fork.
++  pull_request_target:
++    types: [opened, synchronize, reopened]
++    paths:
++      - 'bun_client/**'
++
++permissions:
++  contents: read
++  pull-requests: write
++
++concurrency:
++  group: preview-${{ github.event.pull_request.number }}
++  cancel-in-progress: true
++
++jobs:
++  preview:
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    defaults:
++      run:
++        working-directory: bun_client
++    steps:
++      - uses: actions/checkout@v7
++        with:
++          ref: ${{ github.event.pull_request.head.sha }}
++
++      - name: Setup Bun
++        uses: oven-sh/setup-bun@v2
++        with:
++          bun-version: latest
++
++      - name: Build
++        run: |
++          bun install
++          bun run build
++
++      - uses: actions/upload-artifact@v6
++        with:
++          name: web-client-${{ github.event.pull_request.number }}
++          path: bun_client/frontend/dist
++          retention-days: 7
++
++      - name: Link to it
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          gh pr comment "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" \
++            --edit-last --create-if-none \
++            --body "The web client of this pull request is attached to [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."

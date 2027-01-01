@@ -69,6 +69,7 @@ export interface ReviewData {
 // that interpret it; re-exported here so review components have one import.
 export type {
     PluginAnnotation,
+    PluginAutoApprove,
     PluginBody,
     PluginBodyType,
     PluginResult,

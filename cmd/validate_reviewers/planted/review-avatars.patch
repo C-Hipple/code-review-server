@@ -1,0 +1,91 @@
+diff --git a/bun_client/frontend/src/components/review/PROverview.tsx b/bun_client/frontend/src/components/review/PROverview.tsx
+index 643ad77..ccdd34e 100644
+--- a/bun_client/frontend/src/components/review/PROverview.tsx
++++ b/bun_client/frontend/src/components/review/PROverview.tsx
+@@ -104,8 +104,11 @@ function Time({ iso }: { iso: string }) {
+     );
+ }
+ 
+-function Avatar({ login, size = 32 }: { login: string; size?: number }) {
++function Avatar({ login, url, size = 32 }: { login: string; url?: string; size?: number }) {
+     const local = login === 'local';
++    if (url) {
++        return <img className="tl-avatar" src={url} width={size} height={size} alt="" />;
++    }
+     return (
+         <span
+             className={'ct-avatar tl-avatar' + (local ? ' is-you' : '')}
+@@ -634,7 +637,7 @@ function ReviewItem({
+             </span>
+             <div className="tl-event-main">
+                 <div className="tl-event-line">
+-                    <Avatar login={event.author} size={20} />
++                    <Avatar login={event.author} url={event.avatarUrl} size={20} />
+                     <span className="tl-author">{event.author}</span> {v.verb}
+                     <Time iso={event.timestamp} />
+                     {event.htmlUrl && (
+diff --git a/bun_client/frontend/src/components/review/types.ts b/bun_client/frontend/src/components/review/types.ts
+index 2d0976d..8d7e3cc 100644
+--- a/bun_client/frontend/src/components/review/types.ts
++++ b/bun_client/frontend/src/components/review/types.ts
+@@ -57,6 +57,8 @@ export interface Comment {
+ export interface ReviewData {
+     id: number;
+     user: string;
++    // The reviewer's picture; absent for a review cached before it was recorded.
++    avatar_url?: string;
+     body: string;
+     state: string;
+     submitted_at: string;
+diff --git a/bun_client/frontend/src/pr_timeline.ts b/bun_client/frontend/src/pr_timeline.ts
+index 2b782ff..66f3c36 100644
+--- a/bun_client/frontend/src/pr_timeline.ts
++++ b/bun_client/frontend/src/pr_timeline.ts
+@@ -47,6 +47,7 @@ export interface CommentEvent extends EventBase {
+ export interface ReviewEvent extends EventBase {
+     kind: 'review';
+     author: string;
++    avatarUrl?: string;
+     /** APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | PENDING */
+     state: string;
+     body: string;
+@@ -143,6 +144,7 @@ export function buildPRTimeline({
+             kind: 'review',
+             key: `review-${r.id}`,
+             author: r.user,
++            avatarUrl: r.avatar_url,
+             timestamp: usable(r.submitted_at),
+             state: r.state || 'COMMENTED',
+             body: r.body || '',
+diff --git a/docs/protocol.md b/docs/protocol.md
+index dbd8967..220e68d 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -529,6 +529,7 @@ Represents a submitted review (e.g. APPROVED, CHANGES_REQUESTED).
+ |----------------|------------|--------------------------------------------------|
+ | `id`           | int64      | Review ID                                        |
+ | `user`         | string     | GitHub login of the reviewer                     |
++| `avatar_url`   | string     | The reviewer's picture. Absent for a review cached before it was recorded |
+ | `body`         | string     | Main body text of the review                     |
+ | `state`        | string     | Review state (APPROVED, CHANGES_REQUESTED, etc.) |
+ | `submitted_at` | Time       | Timestamp when the review was submitted          |
+diff --git a/server/renderer.go b/server/renderer.go
+index 595e8de..69ed167 100644
+--- a/server/renderer.go
++++ b/server/renderer.go
+@@ -721,6 +721,7 @@ type CommentJSON struct {
+ type ReviewJSON struct {
+ 	ID          int64     `json:"id"`
+ 	User        string    `json:"user"`
++	AvatarURL   string    `json:"avatar_url"` // the reviewer's picture
+ 	Body        string    `json:"body"`
+ 	State       string    `json:"state"`
+ 	SubmittedAt time.Time `json:"submitted_at"`
+@@ -2760,6 +2761,7 @@ func GetPRReviews(owner, repo string, number int, skipCache bool) ([]ReviewJSON,
+ 		reviews = append(reviews, ReviewJSON{
+ 			ID:          r.GetID(),
+ 			User:        r.User.GetLogin(),
++			AvatarURL:   *r.User.AvatarURL,
+ 			Body:        r.GetBody(),
+ 			State:       r.GetState(),
+ 			SubmittedAt: submittedAt,

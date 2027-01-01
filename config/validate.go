@@ -391,9 +391,10 @@ func validateLegacyLLM(cfg *Config) []ValidationError {
 }
 
 // validatePlugins checks each [[Plugins]] entry: a name to show and key its
-// results by, a command to run, and its LLM backend — a known provider, and a
-// model wherever it names OpenRouter, which has no default. Duplicate names are
-// rejected earlier, when the file is parsed.
+// results by, a command to run, and its LLM backend — a known provider, a model
+// wherever it names OpenRouter, which has no default, and none of OpenRouter's
+// where it names Gemini, which would run its default instead. Duplicate names
+// are rejected earlier, when the file is parsed.
 func validatePlugins(cfg *Config) []ValidationError {
 	var problems []ValidationError
 	for i, p := range cfg.Plugins {
@@ -411,6 +412,10 @@ func validatePlugins(cfg *Config) []ValidationError {
 		if p.Provider == PluginProviderOpenRouter && strings.TrimSpace(p.Model) == "" {
 			problems = append(problems, rootError(field("Model"),
 				"the openrouter provider needs a model, e.g. \"anthropic/claude-sonnet-4.5\""))
+		}
+		if p.Provider == PluginProviderGemini && strings.Contains(strings.TrimPrefix(strings.TrimSpace(p.Model), "models/"), "/") {
+			problems = append(problems, rootError(field("Model"),
+				"%q is a model as OpenRouter names it; Gemini's own names have no vendor, e.g. \"gemini-flash-latest\"", p.Model))
 		}
 	}
 	return problems

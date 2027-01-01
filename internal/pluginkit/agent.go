@@ -84,9 +84,10 @@ type Task struct {
 	// its diff or a part of it), and what the answer should look like.
 	Prompt string
 	// Submit, when set, is how the model answers: only an accepted call to it
-	// ends the run, and on the last turn the model is made to call it. Nil
-	// takes the model's first turn that calls no tool as the answer, its text
-	// in Result.Answer; on the last turn the model is made to answer in text.
+	// ends the run, and on the last turn the model is made to call it. It is
+	// told when few turns are left, and which is the last. Nil takes the
+	// model's first turn that calls no tool as the answer, its text in
+	// Result.Answer; on the last turn the model is made to answer in text.
 	Submit *Submit
 	// Images are shown to the model with the Prompt (a screenshot, say). The
 	// conversation has to take them (ImageConversation, as a *Chat does).
@@ -122,6 +123,12 @@ type Agent struct {
 	// deadline less the reserve, so the answer always has it. Zero means
 	// DefaultFinishReserve.
 	FinishReserve time.Duration
+	// RetryWaits has a turn the model failed to give asked for again, after
+	// each of these waits in turn, when the failure may pass (Transient). A run
+	// is many requests, and without it one that meets a rate limit or an
+	// overloaded server ends them all. None is for a run somebody is watching,
+	// who can ask again.
+	RetryWaits []time.Duration
 	// Log, when set, gets a line per turn and per tool call — os.Stderr,
 	// which the server logs, is the usual place. Stdout is the plugin's
 	// answer, so never that.
@@ -284,14 +291,22 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 
 	var res Result
 	var rejected error
-	for turn := 1; turn <= maxTurns; turn++ {
+	started, warned := time.Now(), false
+	// extra is a turn past the last one, for a Submit whose answer was no good:
+	// that is once more, rather than have the whole run be for nothing.
+	extra := false
+	for turn := 1; turn <= maxTurns || extra; turn++ {
 		res.Turns = turn
-		last := turn == maxTurns
+		last := turn >= maxTurns
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < reserve {
 			last = true
 		}
 
-		reply, last, err := a.next(ctx, conv, task, last, reserve)
+		reply, last, err := a.next(ctx, conv, task, last || extra, reserve)
+		if err != nil && extra {
+			a.logf("turn %d: %v", turn, err)
+			break // what was wrong with the answer there was says more
+		}
 		if err != nil {
 			return res, fmt.Errorf("turn %d: %w", turn, err)
 		}
@@ -307,11 +322,13 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 			if task.Submit == nil {
 				return res, nil
 			}
-			if last {
+			if extra {
 				break
 			}
-			conv.AddUser(fmt.Sprintf("Only a call to %s is read as your answer. Keep working with the tools, or call %s now.",
-				task.Submit.Name, task.Submit.Name))
+			if extra = last; !extra {
+				conv.AddUser(fmt.Sprintf("Only a call to %s is read as your answer. Keep working with the tools, or call %s now.",
+					task.Submit.Name, task.Submit.Name))
+			}
 			continue
 		}
 
@@ -344,10 +361,18 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 			a.step(Step{Kind: StepToolResult, Turn: turn, CallID: callID, Call: call, Result: content, Err: record.Err})
 			results = append(results, ToolResult{Call: call, Content: content})
 		}
-		if last {
+		if last && (extra || task.Submit == nil) {
 			break
 		}
 		conv.AddToolResults(results)
+		if extra = last; extra {
+			continue
+		}
+		if left := turnsLeft(ctx, started, turn, maxTurns, reserve); task.Submit != nil && !warned && left > 1 && left <= fewTurns {
+			warned = true
+			conv.AddUser(fmt.Sprintf("You have about %d turns left, and the last is for your answer. "+
+				"Use them for what matters most, and call %s before they run out.", left, task.Submit.Name))
+		}
 	}
 
 	switch {
@@ -360,6 +385,23 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 	}
 }
 
+// fewTurns is how many turns before the end of a run with a Submit the model is
+// told that it is near. One that isn't told goes on reading until it is cut off,
+// and then has nothing ready to submit.
+const fewTurns = 4
+
+// turnsLeft is about how many turns the run has after this one: as many as
+// maxTurns leaves or, when that is fewer, as there is time for if they take as
+// long as the ones so far did.
+func turnsLeft(ctx context.Context, started time.Time, turn, maxTurns int, reserve time.Duration) int {
+	left := maxTurns - turn
+	if deadline, ok := ctx.Deadline(); ok {
+		pace := max(time.Since(started)/time.Duration(turn), time.Millisecond)
+		left = min(left, int((time.Until(deadline)-reserve)/pace)+1) // the last is on the reserve
+	}
+	return max(left, 1)
+}
+
 // next asks the model for a turn, the last one when last is set: one that
 // must answer, by calling the submit tool, or in text. Any other turn runs
 // only until the deadline less the reserve; a model still thinking then is
@@ -368,7 +410,7 @@ func (a Agent) run(ctx context.Context, conv Conversation, task Task) (Result, e
 func (a Agent) next(ctx context.Context, conv Conversation, task Task, last bool, reserve time.Duration) (ChatTurn, bool, error) {
 	if !last {
 		turnCtx, cancel := untilReserve(ctx, reserve)
-		reply, err := conv.Next(turnCtx, "")
+		reply, err := a.ask(turnCtx, conv, "")
 		// Read before cancel, which would end turnCtx whatever happened: only
 		// a turn the reserve cut short is asked again.
 		cutShort := turnCtx.Err() != nil
@@ -381,9 +423,28 @@ func (a Agent) next(ctx context.Context, conv Conversation, task Task, last bool
 	require := NoTool
 	if task.Submit != nil {
 		require = task.Submit.Name
+		conv.AddUser(fmt.Sprintf("This is your last turn: call %s now, with everything you have so far.", require))
 	}
-	reply, err := conv.Next(ctx, require)
+	reply, err := a.ask(ctx, conv, require)
 	return reply, true, err
+}
+
+// ask is conv.Next, asked again after a failure that may pass, as RetryWaits
+// says.
+func (a Agent) ask(ctx context.Context, conv Conversation, require string) (ChatTurn, error) {
+	for _, wait := range a.RetryWaits {
+		reply, err := conv.Next(ctx, require)
+		if err == nil || ctx.Err() != nil || !Transient(err) {
+			return reply, err
+		}
+		a.logf("asking again in %s: %v", wait, err)
+		select {
+		case <-ctx.Done():
+			return ChatTurn{}, err
+		case <-time.After(wait):
+		}
+	}
+	return conv.Next(ctx, require)
 }
 
 // untilReserve is ctx ending reserve before its deadline, when it has one.
@@ -446,7 +507,7 @@ func (a Agent) runTool(ctx context.Context, byName map[string]Tool, call ToolCal
 		return "Error: " + err.Error(), record
 	}
 	a.logf("  %s %s: %d bytes in %s", call.Name, clip(string(call.Args), 200), len(out), record.Duration.Round(time.Millisecond))
-	return truncateOutput(out, orDefault(a.MaxToolOutput, DefaultMaxToolOutput)), record
+	return truncateOutput(ShowHidden(out), orDefault(a.MaxToolOutput, DefaultMaxToolOutput)), record
 }
 
 // runSafely runs a tool, turning a panic into an error the model sees rather

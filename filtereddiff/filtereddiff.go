@@ -6,8 +6,9 @@
 // baseline against the PR's head (server/filtered_diffs.go), keeps the diff in
 // the PRFilteredDiffs table keyed by the two SHAs, and serves it from there.
 //
-// The package imports nothing from the module, so the ai package can hand
-// features a Result without pulling in the server.
+// The package imports nothing from the module but utils, which imports none of
+// it, so the ai package can hand features a Result without pulling in the
+// server.
 package filtereddiff
 
 import (

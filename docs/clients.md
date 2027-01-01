@@ -27,6 +27,8 @@ The gear icon next to the header opens Preferences, which has two tabs:
 
 In the Server Configuration tab, each workflow is a collapsible card you can expand to edit, reorder with the arrow buttons, or delete. **+ Add workflow** appends a new one. The workflow type and filter dropdowns are populated from the registries the server sends with the config, so they always offer what the running server supports; filters that need an argument (`FilterByLabel` and friends) get an extra input for it, and fields that don't apply to the selected workflow type are hidden.
 
+Two settings of a workflow's card go together. **Auto-run plugins** ticks the plugins that run on every PR in its section, on-demand ones included. **Auto-approve** has the section [suggest a verdict](ai_features.md#auto-approve) on each PR, going by the plugins ticked under it. It doesn't run them, so when one only runs on demand and isn't ticked to auto-run, the card says so and offers to tick it. The **Set it to auto-run…** button on a PR without a verdict brings you here with that already done: save, and the plugin runs on the section's PRs from the next sync on.
+
 Plugins are cards in the same style: the command to run, which PR data it is passed (`--diff`, `--headers`, `--comments`, `--branch`), whether it runs only on demand, and the LLM provider and model it is handed through `CRS_LLM_PROVIDER` / `CRS_LLM_MODEL`.
 
 Under **AI Features**, the defaults every feature inherits (`[AI]`: provider, command, model) sit above one card per feature the server has registered. The checkbox on a card switches the feature on; expanding it sets whether it runs automatically, its mode (for features with more than one), and a provider, command or model of its own. Each card says which provider the feature would run on, worked out from the settings as they stand, the same way the server does. A feature that a legacy key such as `ExperimentalLLMReviewEase` still switches on shows as on, with a note; changing it writes an `[[AIFeatures]]` entry, which takes precedence over the key.
@@ -98,8 +100,9 @@ Each row starts with where the PR stands (`●` open, `○` draft, `◆` merged,
 closed) and its number and title. After the title comes a `conflict` badge when
 GitHub reports that the branch conflicts with its base, and the
 [auto-approve](ai_features.md#auto-approve) verdict (`auto: yes`, `auto: maybe`,
-`auto: no`) in a section that decides one. The columns the header line names come
-next: the repository, the author, how long ago the PR was opened, its CI (`✓`
+`auto: no`) in a section that decides one. `auto: not run` there means that a plugin
+the verdict needs only runs on demand, and hasn't on this PR. The columns the header
+line names come next: the repository, the author, how long ago the PR was opened, its CI (`✓`
 passing, `…` running, `✗` failing), how many comments it has, and its
 [review-ease](ai_features.md#review-ease) rating. A column no PR has anything for
 is left out. Drafts and merged or closed PRs have their titles dimmed. A section
@@ -108,7 +111,7 @@ whose PRs are all merged or closed starts folded (`crs-dashboard-folded-sections
 `TAB` on a row shows the PR's details under it: its link, branch, when it was
 opened, who approved, asked for changes, commented or is asked to review, each
 team asked to review and where its review stands (`(yours)` marks your teams),
-the failing checks, and the auto-approve verdict.
+the failing checks, and the auto-approve verdict, or why there is none yet.
 
 | Key | Command | |
 |-----|---------|-|
@@ -128,8 +131,8 @@ the failing checks, and the auto-approve verdict.
 
 The filter's words are looked for in each PR's title, repository, author,
 section, number (`#123`), state (`open`, `draft`, `merged`, `closed`), review ease
-and teams, and `conflict`, `failing` and `auto-yes` / `auto-maybe` / `auto-no`
-match the PRs they apply to: `f hooks failing` shows the failing PRs in the
+and teams, and `conflict`, `failing`, `auto-yes` / `auto-maybe` / `auto-no` and
+`auto-not-run` match the PRs they apply to: `f hooks failing` shows the failing PRs in the
 `hooks-gateway` repository.
 
 With evil, the same keys work in normal and motion state, except that `gj` / `gk`
@@ -167,7 +170,8 @@ With the threads drawn in full (`H`):
 
 Plugins show up in a review buffer two ways. `p` (`crs-get-plugin-output`) opens
 every plugin's output for the PR in a buffer beside the review (`P` picks one
-plugin, `R` re-runs one and `D` runs one that only runs on demand):
+plugin, `R` re-runs one and `D` runs one that only runs on demand). A plugin that
+[rates the PR](review_plugins.md) has its rating and notes above its output:
 
 ![Plugin output beside an Emacs review](img/emacs-plugins.png)
 
@@ -541,7 +545,7 @@ An extension can't start processes, so the extension starts the server through a
 
 Press the toolbar button or `Alt+Shift+R`:
 
-- **On a pull request**, a modal opens over the page on that PR's tools: a summary with the review-ease rating and **Sync**, a card per enabled AI feature with a report (the [change diagram](ai_features.md#change-diagram) drawn inline), a card for [file-ordering](ai_features.md#file-ordering) listing the suggested order, and a card per plugin with **Re-run all**. Results are read again as the server announces each run starting and landing; nothing is polled. Annotations link to their line in GitHub's Files changed tab.
+- **On a pull request**, a modal opens over the page on that PR's tools: a summary with the review-ease rating and **Sync**, a card per enabled AI feature with a report (the [change diagram](ai_features.md#change-diagram) drawn inline), a card for [file-ordering](ai_features.md#file-ordering) listing the suggested order, and a card per plugin, with its [rating](review_plugins.md) of the PR when it gives one, and **Re-run all**. Results are read again as the server announces each run starting and landing; nothing is polled. Annotations link to their line in GitHub's Files changed tab.
 - **Anywhere else on github.com**, the modal opens on the review list, grouped by section, with a filter. Clicking a PR takes the tab to it on GitHub; its **Tools** button opens the PR's tools in the modal instead, and **Back** returns to the list.
 - **Off GitHub**, the same panel opens in a popup window, where PR links open in a new tab.
 

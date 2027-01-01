@@ -7,6 +7,9 @@ import (
 	"crs/database"
 	"crs/decisions"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +44,8 @@ func (d *verdictDecider) asked() []string {
 }
 
 // autoApproveConfig turns auto-approve on for the "Team" section, reading the
-// plugins "security" and "lint", and leaves "Mine" alone.
+// plugins "security", which runs on its own, and "lint", which only runs on
+// demand, and leaves "Mine" alone.
 func autoApproveConfig(db *database.DB, security, lint string, features ...config.AIFeature) config.Config {
 	return config.Config{
 		DB:            db,
@@ -59,6 +63,13 @@ func autoApproveConfig(db *database.DB, security, lint string, features ...confi
 	}
 }
 
+// alwaysRunningChecks is cfg with the Team section always running its checks.
+func alwaysRunningChecks(cfg config.Config) config.Config {
+	cfg.RawWorkflows = slices.Clone(cfg.RawWorkflows)
+	cfg.RawWorkflows[0].AlwaysRunPlugins = cfg.RawWorkflows[0].AutoApprovePlugins
+	return cfg
+}
+
 // useAutoApproveRunner swaps in a runner with the real auto-approve and
 // review-ease features, answered by decider.
 func useAutoApproveRunner(t *testing.T, decider ai.Decider) *ai.Runner {
@@ -67,6 +78,20 @@ func useAutoApproveRunner(t *testing.T, decider ai.Decider) *ai.Runner {
 	r.NewDecider = func(config.AIProviderChoice) (ai.Decider, error) { return decider, nil }
 	r.NewProvider = func(config.AIProviderChoice) (ai.Provider, error) { return &recordingProvider{}, nil }
 	return r
+}
+
+// writePluginScript writes a plugin that prints output whatever it is given.
+func writePluginScript(t *testing.T, output string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "output"), []byte(output), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "plugin.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat '"+filepath.Join(dir, "output")+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
 }
 
 func waitForAutoApprove(t *testing.T, db *database.DB) database.AIResult {
@@ -90,11 +115,11 @@ func TestAutoApproveDecidesOnceTheSectionsChecksHaveRun(t *testing.T) {
 	db := setupTestDB(t)
 	security, securityLog := runLogScript(t, "security")
 	lint, lintLog := runLogScript(t, "lint")
-	config.SetC(autoApproveConfig(db, security, lint))
+	config.SetC(alwaysRunningChecks(autoApproveConfig(db, security, lint)))
 	t.Cleanup(func() { config.SetC(config.Config{}) })
 	decider := &verdictDecider{verdict: ai.VerdictYes}
 	useAutoApproveRunner(t, decider)
-	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(true))
 	putPRInSection(t, db, "Team")
 
 	// Nothing has run at the head yet: nothing to decide.
@@ -106,8 +131,8 @@ func TestAutoApproveDecidesOnceTheSectionsChecksHaveRun(t *testing.T) {
 		t.Errorf("badge before any verdict = %+v", badge)
 	}
 
-	// The workflow writes the PR into the section: its checks run — the
-	// deferred one included — and the decision follows them.
+	// The workflow writes the PR into the section: it always runs the checks,
+	// the deferred one included, and the decision follows them.
 	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
 	if len(runs(t, securityLog)) != 1 || len(runs(t, lintLog)) != 1 {
 		t.Fatalf("checks ran %q and %q", runs(t, securityLog), runs(t, lintLog))
@@ -179,6 +204,64 @@ func TestAutoApproveDecidesOnceTheSectionsChecksHaveRun(t *testing.T) {
 	}
 }
 
+// TestAutoApproveFollowsAChecksOwnRating runs a check that rates the PR block
+// against a decision that would approve it: the verdict is no everywhere it
+// shows, without the decision's confidence, and a rerun that passes the PR
+// asks again.
+func TestAutoApproveFollowsAChecksOwnRating(t *testing.T) {
+	t.Setenv("CRS_HOME", t.TempDir())
+	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
+	db := setupTestDB(t)
+	security := writePluginScript(t, `{"body": {"body_type": "markdown", "body_content": "Report"},
+		"auto_approve": {"rating": "block", "notes": "GET /admin has no guard."}}`)
+	lint, _ := runLogScript(t, "lint")
+	config.SetC(alwaysRunningChecks(autoApproveConfig(db, security, lint)))
+	t.Cleanup(func() { config.SetC(config.Config{}) })
+	decider := &verdictDecider{verdict: ai.VerdictYes}
+	useAutoApproveRunner(t, decider)
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(true))
+	putPRInSection(t, db, "Team")
+
+	RunSectionPlugins(aiOwner, aiRepo, aiNumber)
+	stored := waitForAutoApprove(t, db)
+	report, ok := ai.StoredAutoApprove(stored.Result)
+	if !ok || report.Verdict != ai.VerdictNo || report.LoweredFrom != ai.VerdictYes || report.Lowered != "rated block by security" {
+		t.Fatalf("report = %+v", report)
+	}
+	want := []ai.CheckSummary{
+		{Name: "security", Status: ai.StatusSuccess, Rating: "block", Notes: "GET /admin has no guard."},
+		{Name: "lint", Status: ai.StatusSuccess},
+	}
+	if !slices.Equal(report.Checks, want) {
+		t.Errorf("checks = %+v, want %+v", report.Checks, want)
+	}
+	if asked := decider.asked(); len(asked) != 1 || !strings.Contains(asked[0], "Its own rating: block — GET /admin has no guard.") {
+		t.Errorf("the decision read %q", asked)
+	}
+	badge := prAutoApproveBadge(aiOwner, aiRepo, aiNumber)
+	if badge == nil || badge.Verdict != ai.VerdictNo || badge.Label != "No — don't approve" || badge.Confidence != nil {
+		t.Errorf("badge = %+v, want a no without the confidence in a yes", badge)
+	}
+	if org, _, _ := NewOrgRenderer(db).RenderAndGetItems(RenderOptions{}); !strings.Contains(org, ":auto_no:") {
+		t.Errorf("org headline:\n%s", org)
+	}
+
+	// The same report with another rating is another input: decided again.
+	if _, err := db.UpsertPluginResult(aiOwner, aiRepo, aiNumber, "security", `{"body": {"body_type": "markdown", "body_content": "Report"},
+		"auto_approve": {"rating": "pass", "notes": "The route is behind the admin guard."}}`, "success", "sha-1", "rerun"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := aiFeatureOutput(aiOwner, aiRepo, aiNumber, ai.AutoApprove{}); !out.Stale {
+		t.Error("a check's new rating should make the verdict stale")
+	}
+	checkAutoApprove(aiOwner, aiRepo, aiNumber)
+	waitForAutoApprove(t, db)
+	badge = prAutoApproveBadge(aiOwner, aiRepo, aiNumber)
+	if badge == nil || badge.Verdict != ai.VerdictYes || badge.Confidence == nil {
+		t.Errorf("badge once the check passes = %+v", badge)
+	}
+}
+
 func TestAutoApproveReadinessFollowsTheChecksAtTheHead(t *testing.T) {
 	db := aiTestSetup(t, nil)
 	config.SetC(autoApproveConfig(db, "true", "true"))
@@ -222,12 +305,24 @@ func TestAutoApproveReadinessFollowsTheChecksAtTheHead(t *testing.T) {
 	if st := state(); st.ready || statuses(st) != "security=not-run,lint=not-run" || st.input.Sections[0] != "Team" {
 		t.Errorf("nothing run: ready %v, %s", st.ready, statuses(st))
 	}
-	store("security", "clean", "success", "sha-1", "explicit")
-	// An automatic result is replaced by the section's own run: wait for it.
-	store("lint", "clean", "success", "sha-1", "automatic")
-	if st := state(); st.ready || statuses(st) != "security=success,lint=success" {
-		t.Errorf("automatic result: ready %v, %s", st.ready, statuses(st))
+	// An automatic result is as good as one someone asked for.
+	store("security", "clean", "success", "sha-1", "automatic")
+	store("lint", "clean", "success", "sha-1", "explicit")
+	if st := state(); !st.ready || statuses(st) != "security=success,lint=success" {
+		t.Errorf("both clean: ready %v, %s", st.ready, statuses(st))
 	}
+	// Unless the section always runs the plugin: its own run replaces the
+	// automatic one, so the decision waits for that.
+	checksOnly := config.C()
+	config.SetC(alwaysRunningChecks(checksOnly))
+	if st := state(); st.ready || statuses(st) != "security=success,lint=success" {
+		t.Errorf("automatic result the section replaces: ready %v, %s", st.ready, statuses(st))
+	}
+	store("security", "clean", "success", "sha-1", "explicit")
+	if st := state(); !st.ready {
+		t.Error("the section's own run should settle the check")
+	}
+	config.SetC(checksOnly)
 	store("lint", "", "pending", "sha-1", "explicit")
 	if st := state(); st.ready || statuses(st) != "security=success,lint=pending" {
 		t.Errorf("one running: ready %v, %s", st.ready, statuses(st))
@@ -331,19 +426,19 @@ func putPRInSection(t *testing.T, db *database.DB, section string) {
 
 // A check whose run was lost with its process (a restart mid-run) leaves its
 // row "pending" for good. Once the plugin timeout has passed, the row settles
-// nothing: the check reads as not run, and the section runs it again, so the
-// decision isn't held up until the next push.
+// nothing: the check reads as not run, and a section that always runs it does
+// so again, so the decision isn't held up until the next push.
 func TestAutoApproveRerunsAChecksLostRun(t *testing.T) {
 	t.Setenv("CRS_HOME", t.TempDir())
 	t.Setenv("CRS_GITHUB_TOKEN", "test-token")
 	db := setupTestDB(t)
 	security, securityLog := runLogScript(t, "security")
 	lint, lintLog := runLogScript(t, "lint")
-	config.SetC(autoApproveConfig(db, security, lint))
+	config.SetC(alwaysRunningChecks(autoApproveConfig(db, security, lint)))
 	t.Cleanup(func() { config.SetC(config.Config{}) })
 	decider := &verdictDecider{verdict: ai.VerdictYes}
 	useAutoApproveRunner(t, decider)
-	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(false))
+	seedAIPR(t, db, aiTestComments(), aiThreadsJSON(true))
 	putPRInSection(t, db, "Team")
 
 	if _, err := db.UpsertPluginResult(aiOwner, aiRepo, aiNumber, "security", "clean", "success", "sha-1", "explicit"); err != nil {

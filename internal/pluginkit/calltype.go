@@ -61,9 +61,12 @@ func (c CallType) Poll() bool {
 // RegisterCallTypeFlag declares --call-type on the default flag set and returns
 // a resolver to call after flag.Parse. Every plugin has to accept the flag,
 // since the server always passes it, so plugins that don't act on the value can
-// call this and discard the resolver.
-func RegisterCallTypeFlag() func() CallType {
-	raw := flag.String("call-type", string(CallTypeAutomatic), "why this run was triggered: automatic, explicit, rerun or poll")
+// call this and discard the resolver. RegisterInputFlags declares it along with
+// the rest of what the server passes.
+func RegisterCallTypeFlag() func() CallType { return registerCallTypeFlag(flag.CommandLine) }
+
+func registerCallTypeFlag(fs *flag.FlagSet) func() CallType {
+	raw := fs.String("call-type", string(CallTypeAutomatic), "why this run was triggered: automatic, explicit, rerun or poll")
 	return func() CallType { return ParseCallType(*raw) }
 }
 

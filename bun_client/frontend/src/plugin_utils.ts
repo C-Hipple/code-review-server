@@ -24,6 +24,17 @@ export interface PluginAnnotation {
     content: string;
 }
 
+/**
+ * How ready a plugin says the PR is to be approved without a full review,
+ * going by what it checks.
+ */
+export interface PluginAutoApprove {
+    /** pass, concerns or block. */
+    rating: string;
+    /** Why, in markdown; can be empty. */
+    notes: string;
+}
+
 export interface PluginResult {
     /** Raw captured stdout of the plugin, unchanged. */
     result: string;
@@ -32,6 +43,8 @@ export interface PluginResult {
     body?: PluginBody;
     /** Diff annotations declared by the plugin; absent or empty for plain output. */
     annotations?: PluginAnnotation[];
+    /** Absent when the plugin doesn't rate the PR, and unless its run succeeded. */
+    auto_approve?: PluginAutoApprove;
 }
 
 /**
@@ -96,6 +109,44 @@ export function annotationSeverityVariant(severity: string): StatusVariant {
     }
 }
 
+/** How a plugin's rating of a PR is drawn: its short text, what it says, its tone. */
+export interface RatingDisplay {
+    text: string;
+    meaning: string;
+    variant: StatusVariant;
+}
+
+/**
+ * How to draw a plugin's rating; null when it gave none. The server serves only
+ * the three it knows, so another is a newer server's, shown as it is.
+ */
+export function ratingDisplay(rating = ''): RatingDisplay | null {
+    switch (rating) {
+        case '':
+            return null;
+        case 'pass':
+            return {
+                text: '✓ Pass',
+                meaning: 'Nothing this plugin checks stands in the way.',
+                variant: 'success',
+            };
+        case 'concerns':
+            return {
+                text: '~ Concerns',
+                meaning: 'A person should look before this PR is approved.',
+                variant: 'warning',
+            };
+        case 'block':
+            return {
+                text: '✗ Block',
+                meaning: "This PR shouldn't be approved as it stands.",
+                variant: 'danger',
+            };
+        default:
+            return { text: rating, meaning: `The plugin says: ${rating}.`, variant: 'neutral' };
+    }
+}
+
 /**
  * Whether a plugin can be re-run from the UI.
  *
@@ -116,10 +167,10 @@ export function isPluginPending(plugin: PluginResult | undefined): boolean {
 
 /**
  * Stop standing in for a re-run's result after this long without one: the
- * server stops a plugin after five minutes, so a re-run that hasn't landed by
+ * server stops a plugin after ten minutes, so a re-run that hasn't landed by
  * then was lost (a server restart) or never started.
  */
-export const MAX_RERUN_WAIT_MS = 6 * 60 * 1000;
+export const MAX_RERUN_WAIT_MS = 11 * 60 * 1000;
 
 /**
  * The output to show while re-runs are awaited. A re-run deletes the plugin's
@@ -163,14 +214,22 @@ export function totalAnnotationCount(plugins: Record<string, PluginResult>): num
  */
 export const COLLAPSE_PLUGINS_OVER_LINES = 300;
 
+/** A text's lines; a trailing newline adds none. */
+function lineCount(text: string): number {
+    const content = text.replace(/\n+$/, '');
+    return content === '' ? 0 : content.split('\n').length;
+}
+
 /**
- * Lines a plugin's card shows when expanded: its body's lines (the source, for
- * an HTML body) plus one per annotation. A trailing newline adds no line.
+ * Lines a plugin's card shows when expanded: its rating's notes, its body's
+ * lines (the source, for an HTML body) and one per annotation.
  */
 export function pluginOutputLineCount(plugin: PluginResult): number {
-    const content = resolvePluginBody(plugin).body_content.replace(/\n+$/, '');
-    const bodyLines = content === '' ? 0 : content.split('\n').length;
-    return bodyLines + (plugin.annotations?.length ?? 0);
+    return (
+        lineCount(plugin.auto_approve?.notes ?? '') +
+        lineCount(resolvePluginBody(plugin).body_content) +
+        (plugin.annotations?.length ?? 0)
+    );
 }
 
 /** Whether every plugin starts collapsed: their output together is over the limit. */

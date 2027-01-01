@@ -75,9 +75,14 @@ class Backend {
         return this.rpc('E2E.SetReviewEase', { enabled });
     }
 
-    /** Turn auto-approve on or off, as a workflow's AutoApprove does for its section. */
-    setAutoApprove(enabled: boolean) {
-        return this.rpc('E2E.SetAutoApprove', { enabled });
+    /**
+     * Turn auto-approve on or off, as a workflow's AutoApprove does for its
+     * section. `checks` are plugins its decision reads, each of which only
+     * runs on demand: a PR in "Needs Review" one of them hasn't run on waits
+     * for it, and the config has the workflow and the plugins.
+     */
+    setAutoApprove(enabled: boolean, checks: string[] = []) {
+        return this.rpc('E2E.SetAutoApprove', { enabled, checks });
     }
 
     /**

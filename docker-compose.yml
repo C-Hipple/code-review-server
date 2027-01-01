@@ -7,7 +7,7 @@ services:
     environment:
       # Required: your GitHub personal access token
       CRS_GITHUB_TOKEN: "${CRS_GITHUB_TOKEN}"
-      # Optional: for summarize_diff and security_check plugins
+      # Optional: for AI features and plugins on the gemini provider
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       # Optional: for AI features and plugins on the openrouter provider
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"

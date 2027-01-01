@@ -223,3 +223,36 @@ func TestPendingPluginResultsListsEveryPendingResult(t *testing.T) {
 		t.Errorf("pending = %q, want %q", got, want)
 	}
 }
+
+func TestGetPluginResultStatesLeavesOutWhatAFinishedRunSaid(t *testing.T) {
+	db := newTestDB(t)
+	db.UpsertPluginResult("owner", "repo", 1, "done", "a long report", "success", "sha-1", "automatic")
+	db.UpsertPluginResult("owner", "repo", 1, "failed", "a stack trace", "error", "sha-1", "explicit")
+	db.UpsertPluginResult("owner", "repo", 1, "polled", `{"result_state": "intermediate"}`, "pending", "sha-2", "rerun")
+	db.MarkPluginDeferred("owner", "repo", 1, "later", "sha-2")
+	db.UpsertPluginResult("owner", "repo", 2, "elsewhere", "another PR's", "success", "sha-9", "automatic")
+
+	states, err := db.GetPluginResultStates("owner", "repo", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.GetPluginResultRows("owner", "repo", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 4 || len(rows) != 4 {
+		t.Fatalf("%d states and %d rows, want 4 of each", len(states), len(rows))
+	}
+	for name, row := range rows {
+		want := row
+		if name != "polled" {
+			want.Result = ""
+		}
+		if states[name] != want {
+			t.Errorf("%s = %+v, want %+v", name, states[name], want)
+		}
+	}
+	if rows["done"].Result != "a long report" || states["polled"].Result == "" {
+		t.Errorf("rows = %+v, states = %+v", rows, states)
+	}
+}

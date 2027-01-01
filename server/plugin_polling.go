@@ -243,9 +243,9 @@ func (p *pluginPoll) store(result, status string) (bool, error) {
 	p.result, p.stamp = result, stamp
 	if changed {
 		notifyPluginOutputChanged(p.owner, p.repo, p.number, p.plugin.Name, status)
-		// A check landing may be the last one an auto-approve decision waits for.
+		// Another intermediate response leaves a check running, as it was.
 		if status != pluginStatusPending {
-			go checkAutoApprove(p.owner, p.repo, p.number)
+			go followCheck(p.owner, p.repo, p.number, p.plugin.Name, status)
 		}
 	}
 	return true, nil

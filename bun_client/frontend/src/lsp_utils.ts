@@ -34,6 +34,16 @@ export function toLocationList(
     return list.length > 0 ? list : null;
 }
 
+/**
+ * The review's diff as diff-lsp gets it. diff-lsp takes a line that starts
+ * "new file" or "deleted" for a file's name, as Magit writes one, so git's
+ * "new file mode 100644" would be a file called "mode 100644". Such a line is
+ * left blank, not out: a position in the diff goes by its line number.
+ */
+export function diffForDiffLsp(diff: string): string {
+    return diff.replace(/^(?:new|deleted) file mode .*$/gm, '');
+}
+
 /** A file:// URI's path, decoded. */
 export function uriToPath(uri: string): string {
     const path = uri.replace(/^file:\/\//, '');

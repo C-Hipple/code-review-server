@@ -1,0 +1,122 @@
+diff --git a/client.el/crs-discussion.el b/client.el/crs-discussion.el
+index a8f967b..9a764ce 100644
+--- a/client.el/crs-discussion.el
++++ b/client.el/crs-discussion.el
+@@ -147,11 +147,13 @@ server sent their first comments."
+                                 (?- 'diff-removed)
+                                 (_ 'diff-context))))
+ 
+-(defun crs--discussion-location-line (key label notes)
++(defun crs--discussion-location-line (key label notes &optional resolved)
+   "The line opening the thread KEY names: LABEL, then NOTES after \" · \".
+-It carries KEY as its `crs-discussion-location' property."
++It carries KEY as its `crs-discussion-location' property, and RESOLVED,
++non-nil for a resolved thread, as its `crs-discussion-resolved'."
+   (propertize (string-join (cons label notes) " · ")
+               'crs-discussion-location key
++              'crs-discussion-resolved resolved
+               'crs-body t
+               'font-lock-face 'crs-discussion-location))
+ 
+@@ -170,7 +172,9 @@ DIFF is the PR's full diff, which its position counts rows of."
+          (notes (delq nil (list (when (null position) "on the file")
+                                 (when (eq (cdr (assq 'resolved (car comments))) t)
+                                   "resolved")))))
+-    (concat (crs--discussion-location-line key label notes) "\n"
++    (concat (crs--discussion-location-line key label notes
++                                           (cdr (assq 'resolved (car comments))))
++            "\n"
+             (when row
+               (concat (crs--discussion-code-line (plist-get row :marker) (plist-get row :text))
+                       "\n"))
+@@ -186,7 +190,9 @@ context it was written against (`diff_hunk')."
+          (row (unless (string-empty-p hunk)
+                 (car (last (split-string hunk "\n")))))
+          (notes (when (eq (cdr (assq 'resolved root)) t) (list "resolved"))))
+-    (concat (crs--discussion-location-line (list :file file :outdated t) file notes) "\n"
++    (concat (crs--discussion-location-line (list :file file :outdated t) file notes
++                                           (cdr (assq 'resolved root)))
++            "\n"
+             (when (and row (not (string-prefix-p "@@" row)))
+               (concat (crs--discussion-code-line (and (> (length row) 0) (aref row 0)) row)
+                       "\n"))
+@@ -483,12 +489,15 @@ review buffer moves only in a window already showing it."
+     (crs--show-thread-line key t)))
+ 
+ (defun crs--discussion-thread-starts ()
+-  "Return where each review thread opens, in the order the buffer shows them."
++  "Return where each review thread opens, in the order the buffer shows them.
++Without the resolved ones, when `crs-discussion-skip-resolved' is set."
+   (save-excursion
+     (goto-char (point-min))
+     (let ((starts nil))
+       (while (not (eobp))
+-        (when (get-text-property (point) 'crs-discussion-location)
++        (when (and (get-text-property (point) 'crs-discussion-location)
++                   (not (and crs-discussion-skip-resolved
++                             (get-text-property (point) 'crs-discussion-resolved))))
+           (push (point) starts))
+         (forward-line 1))
+       (nreverse starts))))
+diff --git a/client.el/crs-tests.el b/client.el/crs-tests.el
+index a880bf3..cf1b748 100644
+--- a/client.el/crs-tests.el
++++ b/client.el/crs-tests.el
+@@ -4829,7 +4829,12 @@ proportional font a word to a line, and these tests read whole lines."
+       (crs-discussion-previous-thread)
+       (should (looking-at "a\\.txt:2"))
+       (crs-discussion-next-thread)
++      (should (looking-at "b\\.txt · on the file"))
++      ;; The thread on b.txt:3 is resolved: the next open one is in c.txt.
+       (crs-discussion-next-thread)
++      (should (looking-at "c\\.txt"))
++      (let ((crs-discussion-skip-resolved nil))
++        (crs-discussion-previous-thread))
+       (should (looking-at "b\\.txt:3"))
+       ;; RET from anywhere in a thread goes to its line.
+       (re-search-forward "│ extra-nit")
+diff --git a/client.el/crs-vars.el b/client.el/crs-vars.el
+index edbe32a..6fd07fa 100644
+--- a/client.el/crs-vars.el
++++ b/client.el/crs-vars.el
+@@ -139,6 +139,13 @@ a fraction of the frame's width, or a whole number of columns."
+                  (integer :tag "Columns"))
+   :group 'crs)
+ 
++(defcustom crs-discussion-skip-resolved t
++  "Whether stepping through a discussion's threads passes over the resolved ones.
++`crs-discussion-next-thread' and `crs-discussion-previous-thread' then
++stop only at the ones still open."
++  :type 'boolean
++  :group 'crs)
++
+ (defcustom crs-comment-fill-column 80
+   "Widest a comment's text is filled to inside its block, in columns.
+ A narrower window fills it narrower still, so that it fits beside the
+diff --git a/docs/clients.md b/docs/clients.md
+index cd51601..0683a34 100644
+--- a/docs/clients.md
++++ b/docs/clients.md
+@@ -195,7 +195,7 @@ there is one. The buffer holds:
+ | Key | Command | |
+ |-----|---------|-|
+ | `RET` | `crs-discussion-visit-thread` | Go to the line the thread at point is about, in the review buffer |
+-| `n` / `p` (also `]` / `[`) | `crs-discussion-next-thread` / `crs-discussion-previous-thread` | Step to the next / previous thread; the review window follows to its line, and focus stays in the discussion |
++| `n` / `p` (also `]` / `[`) | `crs-discussion-next-thread` / `crs-discussion-previous-thread` | Step to the next / previous thread that isn't resolved; the review window follows to its line, and focus stays in the discussion |
+ | `TAB` | `crs-toggle-section` | Fold or unfold the section whose heading is at point |
+ | `g` | `crs-discussion-sync` | Sync the PR (`crs-sync-pr`) |
+ | `q` | `quit-window` | Close the discussion window |
+@@ -446,6 +446,13 @@ unfolded:
+ How much of the frame's width the discussion buffer's window takes: a fraction, or
+ a number of columns.
+ 
++#### `crs-discussion-skip-resolved`
++
++**Default:** `t`
++
++Whether `n` / `p` in the discussion buffer pass over the resolved threads. Set it to
++`nil` to stop at every thread.
++
+ ## TUI Client
+ 
+ The TUI client (`tui_client/`) is a fast, keyboard-driven terminal interface built in Rust. It's well-suited for quick access to your review queue from any terminal.

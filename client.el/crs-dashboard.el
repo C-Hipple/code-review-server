@@ -36,6 +36,10 @@
 (declare-function crs-list--section-names "crs-list-mode")
 (declare-function crs-start-review-at-point "crs-review")
 (declare-function crs--set-pr-pinned "crs-review-actions" (owner repo number pin &optional callback))
+(declare-function crs--auto-approve-label "crs-render" (badge))
+(declare-function crs--auto-approve-not-run "crs-render" (badge))
+(declare-function crs--auto-approve-outdated "crs-render" (badge))
+(declare-function crs--auto-approve-waiting "crs-render" (badge))
 
 ;;; --- Options ---
 
@@ -188,6 +192,10 @@ too."
   "The badge of a PR the auto-approve decision says needs a full review."
   :group 'crs-faces)
 
+(defface crs-dashboard-auto-not-run '((t :inherit shadow :box (:line-width -1)))
+  "The badge of a PR with no auto-approve verdict as a plugin hasn't run on it."
+  :group 'crs-faces)
+
 (defface crs-dashboard-pinned '((t :inherit font-lock-keyword-face :box (:line-width -1)))
   "The badge of a pinned PR when shown in a non-pinned section."
   :group 'crs-faces)
@@ -322,14 +330,35 @@ names no time."
        (propertize ease 'face (intern (concat "crs-dashboard-ease-" ease)))))))
 
 (defun crs-dashboard--auto-approve (item)
-  "The auto-approve verdict on ITEM for its current head: yes, maybe or no.
+  "The auto-approve verdict on ITEM as it stands: yes, maybe or no.
 Nil when its section doesn't decide, there is no verdict yet, or the
-verdict is for an older head."
+verdict is for an older head or older checks."
   (let ((badge (crs-dashboard--get item 'auto_approve)))
     (and badge
-         (not (crs-dashboard--true-p (cdr (assq 'stale badge))))
+         (not (crs--auto-approve-outdated badge))
          (member (cdr (assq 'verdict badge)) '("yes" "maybe" "no"))
          (cdr (assq 'verdict badge)))))
+
+(defun crs-dashboard--auto-approve-badge (item)
+  "The badge of ITEM's auto-approve verdict, or nil.
+In place of a verdict it says that a plugin hasn't run, when one the
+decision waits for only runs on demand: nothing will run it on the PR
+unless someone asks.  Its tooltip says which, and what to do about it."
+  (let* ((badge (crs-dashboard--get item 'auto_approve))
+         (verdict (crs-dashboard--auto-approve item))
+         (waiting (crs--auto-approve-waiting badge)))
+    (cond
+     ((crs--auto-approve-not-run badge)
+      (propertize " auto: not run " 'face 'crs-dashboard-auto-not-run
+                  'help-echo (string-join (cons "No auto-approve verdict on this commit." waiting)
+                                          "\n")))
+     (verdict
+      (propertize (format " auto: %s " verdict)
+                  'face (intern (concat "crs-dashboard-auto-" verdict))
+                  'help-echo (string-join (cons (or (crs--auto-approve-label badge)
+                                                    "The auto-approve verdict")
+                                                waiting)
+                                          "\n"))))))
 
 (defun crs-dashboard--badges (item)
   "The badges drawn after ITEM's title: pinned, conflicts, and auto-approve."
@@ -341,11 +370,7 @@ verdict is for an older head."
               (and (crs-dashboard--true-p (crs-dashboard--get item 'merge_conflicts))
                    (propertize " conflict " 'face 'crs-dashboard-conflict
                                'help-echo "The branch conflicts with its base"))
-              (when-let ((verdict (crs-dashboard--auto-approve item)))
-                (propertize (format " auto: %s " verdict)
-                            'face (intern (concat "crs-dashboard-auto-" verdict))
-                            'help-echo (or (cdr (assq 'label (crs-dashboard--get item 'auto_approve)))
-                                           "The auto-approve verdict"))))))
+              (crs-dashboard--auto-approve-badge item))))
 
 (defun crs-dashboard--haystack (item)
   "What the filter's words are looked for in, for ITEM: one downcased string."
@@ -369,8 +394,10 @@ verdict is for an older head."
                         "conflict")
                    (and (equal (crs-dashboard--get item 'ci_status) "failure")
                         "ci-failing failing")
-                   (when-let ((verdict (crs-dashboard--auto-approve item)))
-                     (concat "auto-" verdict)))
+                   (if (crs--auto-approve-not-run (crs-dashboard--get item 'auto_approve))
+                       "auto-not-run"
+                     (when-let ((verdict (crs-dashboard--auto-approve item)))
+                       (concat "auto-" verdict))))
              (mapcar (lambda (team) (cdr (assq 'name team)))
                      (crs-dashboard--get item 'required_teams))))
       " "))))
@@ -379,8 +406,8 @@ verdict is for an older head."
   "Non-nil when ITEM has every word of FILTER (case ignored).
 The words are looked for in its title, repository, author, section,
 number (#123), state (open, draft, merged, closed), review ease, teams,
-and \"conflict\", \"failing\" and \"auto-yes\"/\"auto-maybe\"/\"auto-no\"
-when they apply."
+and \"conflict\", \"failing\", \"auto-yes\"/\"auto-maybe\"/\"auto-no\" and
+\"auto-not-run\" when they apply."
   (let ((haystack (crs-dashboard--haystack item)))
     (seq-every-p (lambda (word) (string-search word haystack))
                  (split-string (downcase (or filter "")) nil t))))
@@ -658,8 +685,25 @@ From the item's `required_teams', else the org text's FIELDS."
     "Approved By" "Changes Requested By" "Commented By")
   "The org text's fields the details draw in a line of their own, or leave out.")
 
+(defun crs-dashboard--auto-approve-text (badge)
+  "Where the auto-approve decision BADGE tells of stands, as paragraphs, or nil.
+The verdict, then what the decision is waiting for.  Nil without either."
+  (let ((verdict (crs--auto-approve-label badge))
+        (outdated (crs--auto-approve-outdated badge))
+        (waiting (crs--auto-approve-waiting badge)))
+    (when (or verdict waiting)
+      (cons (if verdict
+                (concat verdict
+                        (if outdated
+                            (propertize (format " (%s)" outdated) 'face 'crs-dashboard-label)
+                          ""))
+              "No verdict yet")
+            waiting))))
+
 (defun crs-dashboard--detail-lines (item)
-  "ITEM's detail lines: a list of (LABEL . TEXT), TEXT propertized."
+  "ITEM's detail lines: a list of (LABEL . TEXT), TEXT propertized.
+TEXT is a string drawn on one line, or a list of paragraphs, each on
+lines of its own that fit in the window."
   (let* ((url (crs-dashboard--get item 'url))
          (fields (and url crs-dashboard--details (gethash url crs-dashboard--details)))
          (created (crs-dashboard--time (crs-dashboard--get item 'created_at)))
@@ -692,13 +736,8 @@ From the item's `required_teams', else the org text's FIELDS."
               (cons "Teams" teams))
             (when-let ((ci (crs-dashboard--ci-text item)))
               (cons "CI" ci))
-            (and auto (cdr (assq 'label auto))
-                 (not (string-empty-p (cdr (assq 'label auto))))
-                 (cons "Auto" (concat (cdr (assq 'label auto))
-                                      (if (crs-dashboard--true-p (cdr (assq 'stale auto)))
-                                          (propertize " (for an older commit)"
-                                                      'face 'crs-dashboard-label)
-                                        ""))))
+            (when-let ((paragraphs (crs-dashboard--auto-approve-text auto)))
+              (cons "Auto" paragraphs))
             (and (integerp rank) (> rank 0)
                  (cons "Rank" (format "#%d to review in %s" rank
                                       (crs-dashboard--get item 'section))))
@@ -717,26 +756,39 @@ From the item's `required_teams', else the org text's FIELDS."
   :doc "Keys on a PR's link in its details: a click opens it on GitHub."
   "<mouse-2>" #'crs-dashboard-mouse-browse)
 
+(defun crs-dashboard--wrap (text width)
+  "The lines to draw TEXT on, a detail line's: see `crs-dashboard--detail-lines'.
+Paragraphs are wrapped to WIDTH columns, since the buffer cuts a longer
+line off."
+  (if (stringp text)
+      (list text)
+    (seq-mapcat (lambda (paragraph) (split-string (string-fill paragraph width) "\n" t)) text)))
+
 (defun crs-dashboard--insert-details (item columns)
   "Insert ITEM's detail lines under its row, lined up with its title (COLUMNS)."
   (let* ((indent (make-string (plist-get columns :title-start) ?\s))
          (lines (crs-dashboard--detail-lines item))
-         (label-width (apply #'max 9 (mapcar (lambda (line) (string-width (car line))) lines))))
+         (label-width (apply #'max 9 (mapcar (lambda (line) (string-width (car line))) lines)))
+         (room (max 24 (- (crs-dashboard--window-width) (length indent) label-width 2))))
     (dolist (line lines)
-      (let ((start (point)))
-        (insert indent
-                (propertize (crs-dashboard--pad (car line) label-width)
-                            'face 'crs-dashboard-label)
-                " ")
-        (let ((text-start (point)))
-          (insert (cdr line))
-          (when (get-text-property 0 'crs-dashboard-url (cdr line))
-            (add-text-properties text-start (point)
-                                 (list 'mouse-face 'highlight
-                                       'keymap crs-dashboard-link-map
-                                       'follow-link t))))
-        (put-text-property start (point) 'crs-dashboard-item item)
-        (insert "\n")))))
+      (let ((label (car line)))
+        (dolist (text (crs-dashboard--wrap (cdr line) room))
+          (let ((start (point)))
+            (insert indent
+                    (propertize (crs-dashboard--pad label label-width)
+                                'face 'crs-dashboard-label)
+                    " ")
+            (let ((text-start (point)))
+              (insert text)
+              (when (get-text-property 0 'crs-dashboard-url text)
+                (add-text-properties text-start (point)
+                                     (list 'mouse-face 'highlight
+                                           'keymap crs-dashboard-link-map
+                                           'follow-link t))))
+            (put-text-property start (point) 'crs-dashboard-item item)
+            (insert "\n"))
+          ;; The label stands on its first line only.
+          (setq label ""))))))
 
 (defun crs-dashboard--sections (items)
   "ITEMS grouped by section, in order: a list of (NAME . ITEMS)."
@@ -1381,13 +1433,13 @@ review ease and teams, plus \"conflict\", \"failing\" and
 
 Each row says where the PR stands (● open, ○ draft, ◆ merged, ✕
 closed), its number and title, then badges for merge conflicts and the
-auto-approve verdict, and the columns the header line names: the
-repository, the author, how long ago it was opened, its CI (✓ passing,
-… running, ✗ failing), how many comments it has and how easy the
-review-ease feature rates it.  A column no PR has anything for is left
-out.  TAB on a row shows the PR's details under it: its branch, who
-reviewed it, the teams asked to and where each stands, and the checks
-failing.
+auto-approve verdict (or that a plugin it waits for hasn't run), and the
+columns the header line names: the repository, the author, how long ago
+it was opened, its CI (✓ passing, … running, ✗ failing), how many
+comments it has and how easy the review-ease feature rates it.  A column
+no PR has anything for is left out.  TAB on a row shows the PR's details
+under it: its branch, who reviewed it, the teams asked to and where each
+stands, the checks failing, and why it has no auto-approve verdict yet.
 
 The list is read again when the server says a PR changed
 \(`crs-dashboard-auto-refresh').  `crs-list-style' switches back to the

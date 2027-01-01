@@ -83,7 +83,8 @@ export function useAIBackgroundRuns({
 
     // Read every output again when the server says one of the toolbar's
     // features changed for this PR. An open report reads its own and passes
-    // it on.
+    // it on. The features are still unknown while the review loads, and a run
+    // can land then: any change counts, and is read once they are known.
     useServerChanges(
         AI_OUTPUT_CHANGED_EVENT,
         data => {
@@ -91,7 +92,7 @@ export function useAIBackgroundRuns({
             return (
                 !!change &&
                 !openFeatures.includes(change.feature) &&
-                features.some(f => f.id === change.feature) &&
+                (features.length === 0 || features.some(f => f.id === change.feature)) &&
                 isChangeFor(change, { owner, repo, number })
             );
         },

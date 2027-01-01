@@ -4,6 +4,7 @@ import (
 	"context"
 	"crs/config"
 	"crs/llm"
+	"crs/utils"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -700,7 +701,8 @@ func splitDiffFiles(diff string) []diffFile {
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
 			flush()
-			cur = &diffFile{path: gitDiffNewPath(line)}
+			_, path := utils.GitHeaderPaths(strings.TrimRight(line, "\n"))
+			cur = &diffFile{path: path}
 			inHeader = true
 		case cur == nil:
 			// Text before the first file header: keep it, under no path.
@@ -719,15 +721,6 @@ func splitDiffFiles(diff string) []diffFile {
 	}
 	flush()
 	return files
-}
-
-// gitDiffNewPath reads the new-side path from a "diff --git a/X b/Y" line.
-func gitDiffNewPath(line string) string {
-	rest := strings.TrimRight(strings.TrimPrefix(line, "diff --git "), "\n")
-	if i := strings.LastIndex(rest, " b/"); i >= 0 {
-		return rest[i+len(" b/"):]
-	}
-	return ""
 }
 
 // budgetDiff fits the diff into max bytes, whole files at a time: first the

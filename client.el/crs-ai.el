@@ -33,6 +33,7 @@
 
 (declare-function crs--get-current-review-info "crs-review")
 (declare-function crs--review-buffer-name "crs-review")
+(declare-function crs--auto-approve-outdated "crs-render" (badge))
 (declare-function crs-submit-review "crs-review-actions")
 (declare-function crs--diagram-open "crs-diagram")
 
@@ -349,9 +350,11 @@ current review buffer."
 It says whether the PR can be approved without a full review — yes,
 maybe or no — and what the decision read: each check its section
 names, the review-ease rating, how sure it was.  The server decides
-once the section's checks have run at the PR's head; press R in the
-report to decide again now, and a to approve the PR.  Nothing is
-approved on GitHub until you do."
+once the section's checks have run at the PR's head, but runs none of
+them for it: until then the report says which hasn't run, and how to
+have it run.  Press R in the report to decide now, without waiting for
+the rest, and a to approve the PR.  Nothing is approved on GitHub until
+you do."
   (interactive)
   (pcase-let ((`(,owner ,repo ,number) (crs--auto-approve-pr)))
     (crs--ai-fetch (crs--ai-open owner repo number crs--auto-approve-feature) nil)))
@@ -369,7 +372,9 @@ from the PR's review buffer, with its review feedback as the body."
                (label (cdr (assq 'label badge)))
                (said (if (and (stringp label) (not (string-empty-p label)))
                          (format "Auto-approve says: %s%s.  " label
-                                 (if (eq (cdr (assq 'stale badge)) t) " (for an older commit)" ""))
+                                 (if-let ((outdated (crs--auto-approve-outdated badge)))
+                                     (format " (%s)" outdated)
+                                   ""))
                        "")))
     (unless (buffer-live-p review)
       (user-error "Open the review of %s/%s #%d to approve it" owner repo number))

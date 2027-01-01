@@ -117,17 +117,3 @@ func TestGetPRDetailsSizesThePRFromItsDiff(t *testing.T) {
 		t.Errorf("size = %d files, +%d -%d, want 2 files, +3 -1", md.ChangedFiles, md.Additions, md.Deletions)
 	}
 }
-
-func TestHeaderFileName(t *testing.T) {
-	for header, want := range map[string]string{
-		"a/x.go b/x.go":                   "x.go",
-		"a/x b/y.go b/x b/y.go":           "x b/y.go",
-		"a/old.go b/new.go":               "new.go",
-		`"a/caf\303\251" "b/caf\303\251"`: `caf\303\251`,
-		"garbage":                         "",
-	} {
-		if got := headerFileName(header); got != want {
-			t.Errorf("headerFileName(%q) = %q, want %q", header, got, want)
-		}
-	}
-}

@@ -1,0 +1,41 @@
+diff --git a/images/cache.go b/images/cache.go
+index ddcac63..d64a7a1 100644
+--- a/images/cache.go
++++ b/images/cache.go
+@@ -7,6 +7,7 @@ import (
+ 	"io"
+ 	"log/slog"
+ 	"net/http"
++	"net/http/httputil"
+ 	"net/url"
+ 	"os"
+ 	"path/filepath"
+@@ -288,7 +289,7 @@ func (s *Store) download(key string) (Entry, error) {
+ 	defer resp.Body.Close()
+ 
+ 	if resp.StatusCode != http.StatusOK {
+-		return Entry{}, fmt.Errorf("github returned %d for %s", resp.StatusCode, key)
++		return Entry{}, refused(resp, key)
+ 	}
+ 
+ 	// A sign-in page is a failure dressed as a 200, and writing non-image bytes
+@@ -314,6 +315,19 @@ func (s *Store) download(key string) (Entry, error) {
+ 	return Entry{URL: key, Path: path, ContentType: contentType, Size: int64(len(body))}, nil
+ }
+ 
++// refused is the error for an image GitHub wouldn't serve, with both sides of the
++// exchange. GitHub answers 404 whatever is wrong with a request for a private
++// repository's image, so the status alone doesn't say where to look.
++func refused(resp *http.Response, key string) error {
++	sent, err := httputil.DumpRequestOut(resp.Request, false)
++	if err != nil {
++		return fmt.Errorf("github returned %d for %s", resp.StatusCode, key)
++	}
++	got, _ := httputil.DumpResponse(resp, false)
++	return fmt.Errorf("github returned %d for %s\n%s\n%s", resp.StatusCode, key,
++		strings.TrimSpace(string(sent)), strings.TrimSpace(string(got)))
++}
++
+ // get issues the request, following redirects by hand.
+ func (s *Store) get(key string) (*http.Response, error) {
+ 	current := key

@@ -11,6 +11,7 @@ import {
 import PluginAnnotations from './PluginAnnotations';
 import PluginBodyView from './PluginBodyView';
 import PluginCollapseToggle from './PluginCollapseToggle';
+import { PluginRatingNotes, PluginRatingPill } from './PluginRating';
 
 interface PluginOutputProps {
     owner: string;
@@ -140,6 +141,7 @@ export default function PluginOutput({
                                                 flex: 1,
                                             }}
                                         />
+                                        <PluginRatingPill autoApprove={plugin.auto_approve} />
                                         {annotations.length > 0 && (
                                             <Badge variant="info" size="sm" pill>
                                                 {annotations.length} annotation
@@ -159,6 +161,7 @@ export default function PluginOutput({
                                     </div>
                                     {!collapsed && (
                                         <>
+                                            <PluginRatingNotes autoApprove={plugin.auto_approve} />
                                             <div
                                                 className="markdown-content"
                                                 style={{

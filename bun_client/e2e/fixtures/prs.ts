@@ -79,6 +79,22 @@ export interface ReviewerTeamJSON {
     members: string[];
 }
 
+// What the fake's auto-approve decides about a PR: the report's fields that
+// differ from its stock yes (ai/auto_approve.go AutoApproveReport).
+export interface AutoApproveFixture {
+    verdict: 'yes' | 'maybe' | 'no';
+    label: string;
+    lowered?: string;
+    lowered_from?: string;
+    checks: {
+        name: string;
+        status: string;
+        annotations: number;
+        rating?: string;
+        notes?: string;
+    }[];
+}
+
 export interface PRFixture {
     item: ReviewItem;
     body: string;
@@ -107,6 +123,8 @@ export interface PRFixture {
     chatReply?: string;
     diagram?: string;
     diagramSources?: Record<string, unknown>;
+    // Its auto-approve verdict, once that has run; a yes when left out.
+    autoApprove?: AutoApproveFixture;
     // The PR's files at its head, by path, for hunk expansion (GetHunkContext);
     // read from repoPath when left out.
     files?: Record<string, string>;
@@ -372,6 +390,30 @@ export function buildFixtures(): PRFixture[] {
             plugins: {
                 lint: longReport('Lint', 200),
                 security: longReport('Security', 100),
+            },
+            // The decision said yes, and one check's rating held it back.
+            autoApprove: {
+                verdict: 'maybe',
+                label: 'Maybe — give it a once-over',
+                lowered: 'rated concerns by architecture',
+                lowered_from: 'yes',
+                checks: [
+                    {
+                        name: 'security',
+                        status: 'success',
+                        annotations: 0,
+                        rating: 'pass',
+                        notes: 'No security problems found.',
+                    },
+                    {
+                        name: 'architecture',
+                        status: 'success',
+                        annotations: 1,
+                        rating: 'concerns',
+                        notes: '1 warning, `build.sh:4`: a second copy of the release steps.',
+                    },
+                    { name: 'lint', status: 'success', annotations: 0 },
+                ],
             },
         },
         {

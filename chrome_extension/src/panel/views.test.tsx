@@ -541,6 +541,24 @@ describe('AIFeatureCard', () => {
         expect(html).not.toContain('Updated');
     });
 
+    test('never run, and the server says why: that instead of the description', () => {
+        const why = "**No verdict yet.** lint hasn't run on this commit: it only runs on demand.";
+        const html = card(
+            aiOutput('feature-flags', {
+                status: 'not-run',
+                updated_at: '',
+                body: { body_type: 'markdown', body_content: `${why}\n\nRun it on this PR.\n` },
+            })
+        );
+        expect(text(html)).toContain('Not run');
+        expect(text(html)).toContain(
+            "No verdict yet. lint hasn't run on this commit: it only runs on demand."
+        );
+        expect(text(html)).not.toContain('What Behind a flag? does.');
+        // The rest, what to do about it, is in the body.
+        expect(html).toContain('aria-expanded="false"');
+    });
+
     test('outputs not loaded yet', () => {
         const html = card(undefined, { outputLoading: true });
         expect(text(html)).toContain('Loading');
@@ -627,6 +645,39 @@ describe('PluginCard', () => {
         expect(html).toContain('aria-label="Re-run security_check"');
         expect(html).toContain('aria-expanded="false"');
         expect(html).toContain('title="security_check --strict"');
+    });
+
+    test("a plugin's rating of the PR: a pill, and its notes for the preview and the body", () => {
+        const rated = (rating: string, notes: string, defaultExpanded = false) =>
+            render(
+                <PluginCard
+                    pr={PR}
+                    plugin={PLUGINS[0]}
+                    output={{
+                        result: '',
+                        status: 'success',
+                        body: { body_type: 'markdown', body_content: 'The whole report.' },
+                        annotations: null,
+                        auto_approve: { rating, notes },
+                    }}
+                    onRun={noop}
+                    defaultExpanded={defaultExpanded}
+                />
+            );
+        const collapsed = rated('concerns', 'Look at `cache.go` first.');
+        expect(text(collapsed)).toContain('security_check Success Concerns');
+        expect(collapsed).toContain('pill pill-attention');
+        expect(collapsed).toContain('title="Ready to approve without a full review? A person');
+        expect(text(collapsed)).toContain('Look at cache.go first.');
+        expect(text(collapsed)).not.toContain('The whole report.');
+
+        const expanded = rated('block', 'It logs a token.', true);
+        expect(expanded).toContain('rating-notes rating-notes-danger');
+        expect(text(expanded)).toMatch(/It logs a token\. The whole report\./);
+
+        // Without notes the preview is the report's, and there is nothing to add to it.
+        expect(text(rated('pass', ''))).toContain('The whole report.');
+        expect(rated('pass', '', true)).not.toContain('rating-notes');
     });
 
     test('no entry: not run yet', () => {

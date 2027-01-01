@@ -128,6 +128,44 @@ export function sortAnnotations<T extends PluginAnnotation>(annotations: readonl
     );
 }
 
+/** How a plugin's rating of a PR reads on its card. */
+export interface RatingDisplay {
+    label: string;
+    meaning: string;
+    tone: Tone;
+}
+
+/**
+ * How to show a plugin's rating; null when it gave none. The server serves only
+ * the three it knows, so another is a newer server's, shown as it is.
+ */
+export function ratingDisplay(rating = ''): RatingDisplay | null {
+    switch (rating) {
+        case '':
+            return null;
+        case 'pass':
+            return {
+                label: 'Pass',
+                meaning: 'Nothing this plugin checks stands in the way.',
+                tone: 'success',
+            };
+        case 'concerns':
+            return {
+                label: 'Concerns',
+                meaning: 'A person should look before this PR is approved.',
+                tone: 'attention',
+            };
+        case 'block':
+            return {
+                label: 'Block',
+                meaning: "This PR shouldn't be approved as it stands.",
+                tone: 'danger',
+            };
+        default:
+            return { label: rating, meaning: `The plugin says: ${rating}.`, tone: 'neutral' };
+    }
+}
+
 /** Severity is free-form; unknown values read as neutral. */
 export function severityTone(severity: string): Tone {
     switch (severity.toLowerCase()) {

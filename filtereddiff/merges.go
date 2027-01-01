@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"crs/utils"
 )
 
 // An author bringing their branch up to date merges the base branch into it,
@@ -207,7 +209,7 @@ func parseUnified(diff string) []*fileDiff {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
 			f = &fileDiff{header: []string{l}}
-			f.oldPath, f.newPath = gitDiffPaths(l)
+			f.oldPath, f.newPath = utils.GitHeaderPaths(l)
 			files = append(files, f)
 		case f == nil:
 			// Nothing before the first file is part of one.
@@ -257,18 +259,18 @@ func parseUnified(diff string) []*fileDiff {
 		default:
 			f.header = append(f.header, l)
 			switch {
-			case l == "--- /dev/null", strings.HasPrefix(l, "new file mode"):
+			case strings.HasPrefix(l, "new file mode"):
 				f.oldPath = ""
-			case l == "+++ /dev/null", strings.HasPrefix(l, "deleted file mode"):
+			case strings.HasPrefix(l, "deleted file mode"):
 				f.newPath = ""
-			case strings.HasPrefix(l, "--- a/"):
-				f.oldPath = strings.TrimSuffix(strings.TrimPrefix(l, "--- a/"), "\t")
-			case strings.HasPrefix(l, "+++ b/"):
-				f.newPath = strings.TrimSuffix(strings.TrimPrefix(l, "+++ b/"), "\t")
+			case strings.HasPrefix(l, "--- "):
+				f.oldPath = headerPath(l, "--- ", "a/")
+			case strings.HasPrefix(l, "+++ "):
+				f.newPath = headerPath(l, "+++ ", "b/")
 			case strings.HasPrefix(l, "rename from "):
-				f.oldPath = strings.TrimPrefix(l, "rename from ")
+				f.oldPath = headerPath(l, "rename from ", "")
 			case strings.HasPrefix(l, "rename to "):
-				f.newPath = strings.TrimPrefix(l, "rename to ")
+				f.newPath = headerPath(l, "rename to ", "")
 			}
 		}
 	}
@@ -281,14 +283,14 @@ func markNoEOL(h *hunk) {
 	}
 }
 
-// gitDiffPaths reads the paths from a "diff --git a/X b/Y" line.
-func gitDiffPaths(line string) (oldPath, newPath string) {
-	rest, ok := strings.CutPrefix(line, "diff --git a/")
-	if !ok {
-		return "", ""
+// headerPath reads the path that a line of a file's header names after key and
+// git's a/ or b/. /dev/null, the side a new or deleted file lacks, is none.
+func headerPath(line, key, side string) string {
+	path := utils.GitPath(strings.TrimPrefix(line, key))
+	if path == "/dev/null" {
+		return ""
 	}
-	oldPath, newPath, _ = strings.Cut(rest, " b/")
-	return oldPath, newPath
+	return strings.TrimPrefix(path, side)
 }
 
 // parseHunkHeader reads "@@ -a,b +c,d @@ section": the lines before the
@@ -758,12 +760,14 @@ func asModified(header []string, path string) []string {
 	for _, l := range header {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
-			l = "diff --git a/" + path + " b/" + path
+			l = "diff --git " + utils.QuoteGitPath("a/"+path) + " " + utils.QuoteGitPath("b/"+path)
 		case strings.HasPrefix(l, "new file mode"), strings.HasPrefix(l, "rename "),
 			strings.HasPrefix(l, "similarity index"), strings.HasPrefix(l, "dissimilarity index"):
 			continue
 		case strings.HasPrefix(l, "--- "):
-			l = "--- a/" + path
+			l = "--- " + utils.QuoteGitPath("a/"+path)
+		case strings.HasPrefix(l, "+++ "):
+			l = "+++ " + utils.QuoteGitPath("b/"+path)
 		}
 		out = append(out, l)
 	}

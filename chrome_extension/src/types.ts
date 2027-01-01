@@ -168,6 +168,17 @@ export interface PluginBody {
 /** `deferred` means an on-demand plugin nobody has asked for yet. */
 export type PluginStatus = 'pending' | 'success' | 'error' | 'deferred';
 
+/**
+ * How ready a plugin says the PR is to be approved without a full review, going
+ * by what it checks.
+ */
+export interface PluginAutoApprove {
+    /** `pass`, `concerns` or `block`. */
+    rating: string;
+    /** Why, in markdown; can be empty. */
+    notes: string;
+}
+
 /** One plugin's stored result for a PR. A plugin with no entry has not run. */
 export interface PluginOutput {
     /** The plugin's raw stdout. */
@@ -175,6 +186,8 @@ export interface PluginOutput {
     status: PluginStatus | string;
     body: PluginBody;
     annotations: PluginAnnotation[] | null;
+    /** Absent when the plugin doesn't rate the PR, and unless its run succeeded. */
+    auto_approve?: PluginAutoApprove;
 }
 
 export interface RerunPluginsReply {

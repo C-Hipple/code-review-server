@@ -224,12 +224,17 @@ func reviewItemFacts(item ReviewItem) []string {
 	if item.Rank > 0 {
 		facts = append(facts, fmt.Sprintf("ranked %d to review", item.Rank))
 	}
-	if a := item.AutoApprove; a != nil && a.Verdict != "" {
-		verdict := "auto-approve: " + a.Verdict
-		if a.Stale {
-			verdict += " (for an older head)"
+	if a := item.AutoApprove; a != nil {
+		if a.Verdict != "" {
+			verdict := "auto-approve: " + a.Verdict
+			if a.Stale {
+				verdict += " (for an older head)"
+			}
+			facts = append(facts, verdict)
 		}
-		facts = append(facts, verdict)
+		if a.Waiting != nil {
+			facts = append(facts, "auto-approve is waiting: "+strings.TrimSuffix(a.Waiting.Reason, "."))
+		}
 	}
 	return facts
 }

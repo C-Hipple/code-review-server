@@ -14,6 +14,7 @@ import {
     buildFixtures,
     comment,
     commentsAddressedReport,
+    type AutoApproveFixture,
     type CommentJSON,
     type PRFixture,
     type ReviewJSON,
@@ -712,21 +713,129 @@ const AUTO_APPROVE_FEATURE = {
     provider: 'gemini',
 };
 
+// What a PR's auto-approve decision is waiting for, by the config: the checks
+// (AutoApprovePlugins) of the workflows writing into its section that haven't
+// run on it, worded as the server does for one or more of a kind
+// (server/auto_approve_wait.go). The checks here only run on demand, unless a
+// workflow sets them to auto-run.
+function autoApproveWait(pr: PRFixture) {
+    if (!state.autoApproveEnabled || pr.item.status === 'DONE') return undefined;
+    const section = pr.item.section;
+    const workflows = (state.config.Workflows as Record<string, any>[]).filter(
+        w => w.AutoApprove && w.SectionTitle === section
+    );
+    const autoRun: string[] = workflows.flatMap(w => w.AlwaysRunPlugins ?? []);
+    const named: string[] = workflows.flatMap(w => w.AutoApprovePlugins ?? []);
+    const checks = named
+        .filter(name => (pr.plugins[name] as { status?: string })?.status !== 'success')
+        .map(name => ({
+            name,
+            status: pr.plugins[name] ? 'pending' : 'not-run',
+            on_demand: !autoRun.includes(name),
+        }));
+    if (checks.length === 0) return undefined;
+
+    const say = (which: (check: (typeof checks)[number]) => boolean, one: string, many: string) => {
+        const names = checks.filter(which).map(check => check.name);
+        if (names.length === 0) return [];
+        return [`${names.join(' and ')} ${names.length === 1 ? one : many}`];
+    };
+    const idle = (check: (typeof checks)[number]) => check.status === 'not-run';
+    const reason = [
+        ...say(
+            check => idle(check) && check.on_demand,
+            "hasn't run on this commit: it only runs on demand.",
+            "haven't run on this commit: they only run on demand."
+        ),
+        ...say(
+            check => idle(check) && !check.on_demand,
+            "hasn't run on this commit yet: it runs with the next sync.",
+            "haven't run on this commit yet: they run with the next sync."
+        ),
+        ...say(check => !idle(check), 'is still running.', 'are still running.'),
+    ].join(' ');
+    const asking = checks.filter(check => idle(check) && check.on_demand);
+    if (asking.length === 0) return { reason, checks };
+    const it = asking.length === 1 ? 'it' : 'them';
+    return {
+        reason,
+        suggestion: `Run ${it} on this PR, or set ${it} to auto-run in "${section}" (AlwaysRunPlugins) to have ${it} run on every PR there.`,
+        checks,
+        sections: [section],
+    };
+}
+
+// A check of the PR's started, landed or was cleared: what its decision is
+// waiting for reads differently, which the server announces, and the last one
+// landing has it decide.
+function followCheck(pr: PRFixture, plugin: string) {
+    const named = (state.config.Workflows as Record<string, any>[]).some(
+        w => w.SectionTitle === pr.item.section && w.AutoApprovePlugins?.includes(plugin)
+    );
+    if (!state.autoApproveEnabled || !named) return;
+    aiOutputChanged(pr, AUTO_APPROVE_FEATURE.id, 'not-run');
+    notify('Server.ReviewsChanged', {
+        added: [],
+        removed: [],
+        changed: [{ ...prRef(pr), title: pr.item.title, section: pr.item.section }],
+        count: state.prs.length,
+        time: new Date().toISOString(),
+    });
+    if (!autoApproveWait(pr)) startAIRun(pr, AUTO_APPROVE_FEATURE.id);
+}
+
 // The auto-approve verdict a PR's row and metadata carry: none while
-// auto-approve is off or for a closed PR, else where its run stands — a yes
-// once it has landed.
+// auto-approve is off or for a closed PR, else where its run stands, and its
+// report's verdict once it has landed.
 function autoApproveBadge(pr: PRFixture) {
     if (!state.autoApproveEnabled || pr.item.status === 'DONE') return undefined;
     const k = `${key(pr.item.owner, pr.item.repo, pr.item.number)}:${AUTO_APPROVE_FEATURE.id}`;
-    if (state.aiRuns.has(k)) return { verdict: '', label: '', status: 'pending', stale: false };
-    if (!state.aiDone.has(k)) return { verdict: '', label: '', status: 'not-run', stale: false };
+    const none = { verdict: '', label: '', stale: false, waiting: autoApproveWait(pr) };
+    if (state.aiRuns.has(k)) return { ...none, status: 'pending' };
+    if (!state.aiDone.has(k)) return { ...none, status: 'not-run' };
+    const { verdict, label, lowered } = autoApproveReport(pr);
+    return {
+        verdict,
+        label,
+        status: 'success',
+        stale: false,
+        waiting: none.waiting,
+        lowered,
+        confidence: lowered ? undefined : 0.87,
+        review_ease: pr.item.review_ease || undefined,
+    };
+}
+
+// The report behind that verdict: the fixture's own, or a yes whose one check
+// passed the PR. One asked for while a check is missing is held to a maybe.
+function autoApproveReport(pr: PRFixture) {
+    const missing = autoApproveWait(pr)?.checks.map(check => check.name) ?? [];
+    const withoutThem: AutoApproveFixture = {
+        verdict: 'maybe',
+        label: 'Maybe — give it a once-over',
+        lowered: `not every check ran: ${missing.map(name => `${name} (not run)`).join(', ')}`,
+        lowered_from: 'yes',
+        checks: missing.map(name => ({ name, status: 'not-run', annotations: 0 })),
+    };
     return {
         verdict: 'yes',
         label: 'Yes — direct approve',
-        status: 'success',
-        stale: false,
+        lowered: undefined as string | undefined,
         confidence: 0.87,
+        probabilities: { yes: 0.87, maybe: 0.1, no: 0.03 },
         review_ease: pr.item.review_ease || undefined,
+        review_ease_source: 'review-ease',
+        sections: ['Needs Review'],
+        checks: [
+            {
+                name: 'security',
+                status: 'success',
+                annotations: 0,
+                rating: 'pass',
+                notes: 'No security problems found.',
+            },
+        ],
+        ...(missing.length > 0 ? withoutThem : pr.autoApprove),
     };
 }
 
@@ -764,6 +873,29 @@ function configAIFeatureTypes() {
     }));
 }
 
+// The workflow type the config editor offers, as the server describes it
+// (workflows/validate.go).
+const SYNC_WORKFLOW_TYPE = {
+    name: 'SyncReviewRequestsWorkflow',
+    description:
+        'Sync pull requests from the configured repositories into a section, narrowed by filters.',
+    deprecated: false,
+    required_fields: [],
+    optional_fields: [
+        'Repos',
+        'Filters',
+        'Teams',
+        'PRState',
+        'IncludeDiff',
+        'DesktopNotifications',
+        'AlwaysRunPlugins',
+        'RankPrompt',
+        'AutoApprove',
+        'AutoApprovePlugins',
+        'AutoApprovePrompt',
+    ],
+};
+
 function configPayload(message = '') {
     return {
         okay: true,
@@ -771,7 +903,7 @@ function configPayload(message = '') {
         path: CONFIG_PATH,
         using_defaults: false,
         config: state.config,
-        workflow_types: [],
+        workflow_types: [SYNC_WORKFLOW_TYPE],
         filters: [],
         ai_features: configAIFeatureTypes(),
     };
@@ -789,20 +921,18 @@ function reportFeatures() {
 // A feature's canned result, once its run has landed.
 function aiResult(pr: PRFixture, feature: string) {
     if (feature === AUTO_APPROVE_FEATURE.id) {
+        const report = autoApproveReport(pr);
         return {
-            body:
-                '**Auto-approve: Yes — direct approve.** Every check ran and found nothing worth a look.\n\n' +
-                '| Check | Result | Annotations |\n|---|---|---|\n| security | ran | 0 |\n',
-            report: {
-                verdict: 'yes',
-                label: 'Yes — direct approve',
-                confidence: 0.87,
-                probabilities: { yes: 0.87, maybe: 0.1, no: 0.03 },
-                review_ease: pr.item.review_ease || undefined,
-                review_ease_source: 'review-ease',
-                sections: ['Needs Review'],
-                checks: [{ name: 'security', status: 'success', annotations: 0 }],
-            },
+            body: [
+                `**Auto-approve: ${report.label}.** Here is what it read.`,
+                '',
+                '| Check | Result | Its rating | Annotations |',
+                '|---|---|---|---|',
+                ...report.checks.map(
+                    c => `| ${c.name} | ran | ${c.rating ?? '—'} | ${c.annotations} |`
+                ),
+            ].join('\n'),
+            report,
             outstanding: null,
         };
     }
@@ -833,31 +963,30 @@ function aiOutput(pr: PRFixture, feature = AI_FEATURE) {
         stale: false,
         truncated: false,
     };
-    if (state.aiRuns.has(k)) {
+    // What auto-approve's decision is waiting for, which its body says too.
+    const waiting = feature.id === AUTO_APPROVE_FEATURE.id ? autoApproveWait(pr) : undefined;
+    const why = waiting ? [waiting.reason, waiting.suggestion ?? ''].filter(Boolean) : [];
+    if (state.aiRuns.has(k) || !state.aiDone.has(k)) {
         return {
             ...base,
-            status: 'pending',
-            body: { body_type: 'markdown', body_content: '' },
+            status: state.aiRuns.has(k) ? 'pending' : 'not-run',
+            body: {
+                body_type: 'markdown',
+                body_content: waiting ? `**No verdict yet.** ${why.join('\n\n')}\n` : '',
+            },
             report: null,
             outstanding: null,
             updated_at: '',
-        };
-    }
-    if (!state.aiDone.has(k)) {
-        return {
-            ...base,
-            status: 'not-run',
-            body: { body_type: 'markdown', body_content: '' },
-            report: null,
-            outstanding: null,
-            updated_at: '',
+            waiting,
         };
     }
     const { report, outstanding, body } = aiResult(pr, feature.id);
+    const quoted = waiting ? `> ${why.join('\n>\n> ')}\n\n` : '';
     return {
         ...base,
+        waiting,
         status: 'success',
-        body: { body_type: 'markdown', body_content: body },
+        body: { body_type: 'markdown', body_content: quoted + body },
         report,
         outstanding,
         covers_sha: 'e2e-sha',
@@ -878,6 +1007,7 @@ function runPlugin(pr: PRFixture, name: string) {
             annotations: [],
         };
         pluginOutputChanged(pr, name, 'pending');
+        followCheck(pr, name);
         later(
             () => {
                 const content = `## Re-run\n\n${name} ran again.`;
@@ -888,6 +1018,7 @@ function runPlugin(pr: PRFixture, name: string) {
                     annotations: [],
                 };
                 pluginOutputChanged(pr, name, 'success');
+                followCheck(pr, name);
             },
             { lands: true }
         );
@@ -1223,6 +1354,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         for (const name of args.Plugins ?? []) {
             delete pr.plugins[name];
             pluginOutputChanged(pr, name, '');
+            followCheck(pr, name);
             runPlugin(pr, name);
         }
         return { okay: true };
@@ -1575,9 +1707,38 @@ const handlers: Record<string, (args: any) => unknown> = {
         return { okay: true };
     },
 
-    // Turn auto-approve on or off, as a workflow's AutoApprove does.
+    // Turn auto-approve on or off, as a workflow's AutoApprove does. With
+    // `checks`, the config has such a workflow, for the section most fixtures
+    // are in: it names those plugins as its checks, and each only runs on
+    // demand, so a PR one of them hasn't run on waits for it.
     'E2E.SetAutoApprove': args => {
         state.autoApproveEnabled = !!args.enabled;
+        const checks: string[] = args.checks ?? [];
+        if (checks.length > 0) {
+            state.config.Workflows = [
+                {
+                    WorkflowType: SYNC_WORKFLOW_TYPE.name,
+                    Name: 'Team reviews',
+                    SectionTitle: 'Needs Review',
+                    Repos: [],
+                    Filters: [],
+                    AutoApprove: true,
+                    AutoApprovePlugins: checks,
+                },
+            ];
+            state.config.Plugins = [
+                ...(state.config.Plugins as { Name: string }[]).filter(
+                    plugin => !checks.includes(plugin.Name)
+                ),
+                ...checks.map(name => ({
+                    Name: name,
+                    Command: `${name}_check`,
+                    IncludeDiff: true,
+                    IncludeHeaders: true,
+                    OnlyOnDemand: true,
+                })),
+            ];
+        }
         return { okay: true };
     },
 

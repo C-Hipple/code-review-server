@@ -1,0 +1,170 @@
+diff --git a/database/workflow_action_log.go b/database/workflow_action_log.go
+index 898dc58..39628d5 100644
+--- a/database/workflow_action_log.go
++++ b/database/workflow_action_log.go
+@@ -1,7 +1,9 @@
+ package database
+ 
+ import (
++	"cmp"
+ 	"database/sql"
++	"fmt"
+ 	"strings"
+ 	"time"
+ )
+@@ -225,6 +227,61 @@ func (db *DB) GetWorkflowActions(owner, repo string, prNumber int, limit int) ([
+ 	return actions, rows.Err()
+ }
+ 
++// WorkflowActionQuery picks rows of WorkflowActionLog. An empty field asks for
++// nothing in particular.
++type WorkflowActionQuery struct {
++	WorkflowName string
++	SectionName  string
++	// Text is looked for in the detail.
++	Text string
++	// SortBy is the column to sort by, "id" when empty; newest or last first
++	// unless Ascending.
++	SortBy    string
++	Ascending bool
++	Limit     int
++}
++
++// SearchWorkflowActions returns the rows of every PR that a query picks.
++func (db *DB) SearchWorkflowActions(q WorkflowActionQuery) ([]WorkflowAction, error) {
++	query := `SELECT id, workflow_name, action, owner, repo, pr_number, sha, fields_written, section_name, detail, created_at
++		 FROM WorkflowActionLog WHERE 1 = 1`
++	var args []any
++	if q.WorkflowName != "" {
++		query += " AND workflow_name = ?"
++		args = append(args, q.WorkflowName)
++	}
++	if q.SectionName != "" {
++		query += " AND section_name = ?"
++		args = append(args, q.SectionName)
++	}
++	if q.Text != "" {
++		query += " AND detail LIKE '%' || ? || '%'"
++		args = append(args, q.Text)
++	}
++	direction := "DESC"
++	if q.Ascending {
++		direction = "ASC"
++	}
++	query += fmt.Sprintf(" ORDER BY %s %s LIMIT ?", cmp.Or(q.SortBy, "id"), direction)
++	args = append(args, cmp.Or(q.Limit, 200))
++
++	rows, err := db.conn.Query(query, args...)
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++
++	var actions []WorkflowAction
++	for rows.Next() {
++		action, err := scanWorkflowAction(rows)
++		if err != nil {
++			return nil, err
++		}
++		actions = append(actions, action)
++	}
++	return actions, rows.Err()
++}
++
+ func scanWorkflowAction(rows *sql.Rows) (WorkflowAction, error) {
+ 	var a WorkflowAction
+ 	var fields string
+diff --git a/database/workflow_action_log_test.go b/database/workflow_action_log_test.go
+index b1edd48..9b9a4c1 100644
+--- a/database/workflow_action_log_test.go
++++ b/database/workflow_action_log_test.go
+@@ -340,3 +340,29 @@ func TestWorkflowActionLogMigratesLegacyTable(t *testing.T) {
+ 		t.Error("created_at missing on migrated table; LogWorkflowAction must not rely on the column default")
+ 	}
+ }
++
++func TestSearchWorkflowActions(t *testing.T) {
++	db := newTestDB(t)
++	for _, a := range []WorkflowAction{
++		{WorkflowName: "mine", SectionName: "Mine", Action: WorkflowActionAddition, Owner: "o", Repo: "b", PRNumber: 1, Detail: "it asks for my review"},
++		{WorkflowName: "team", SectionName: "Team", Action: WorkflowActionAddition, Owner: "o", Repo: "a", PRNumber: 2, Detail: "it asks for my team"},
++		{WorkflowName: "team", SectionName: "Team", Action: WorkflowActionDelete, Owner: "o", Repo: "a", PRNumber: 2, Detail: "it was merged"},
++	} {
++		if _, err := db.LogWorkflowAction(a); err != nil {
++			t.Fatal(err)
++		}
++	}
++	for name, tc := range map[string]struct {
++		query WorkflowActionQuery
++		want  int
++	}{
++		"everything": {WorkflowActionQuery{}, 3},
++		"a workflow": {WorkflowActionQuery{WorkflowName: "team"}, 2},
++		"some text":  {WorkflowActionQuery{Text: "asks for", SortBy: "repo", Ascending: true}, 2},
++		"a few":      {WorkflowActionQuery{Limit: 1}, 1},
++	} {
++		if got, err := db.SearchWorkflowActions(tc.query); err != nil || len(got) != tc.want {
++			t.Errorf("%s: %d rows, %v; want %d", name, len(got), err, tc.want)
++		}
++	}
++}
+diff --git a/server/workflow_log.go b/server/workflow_log.go
+new file mode 100644
+index 0000000..15b0a8c
+--- /dev/null
++++ b/server/workflow_log.go
+@@ -0,0 +1,54 @@
++package server
++
++import (
++	"crs/config"
++	"crs/database"
++	"time"
++)
++
++// GetWorkflowLogArgs says which of the workflows' actions to list, and in what
++// order: SortBy is a column of the table.
++type GetWorkflowLogArgs struct {
++	Workflow  string `json:"Workflow"`
++	Section   string `json:"Section"`
++	Text      string `json:"Text"`
++	SortBy    string `json:"SortBy"`
++	Ascending bool   `json:"Ascending"`
++	Limit     int    `json:"Limit"`
++}
++
++// WorkflowLogEntry is something a workflow did to a PR.
++type WorkflowLogEntry struct {
++	Workflow string    `json:"workflow"`
++	Section  string    `json:"section"`
++	Action   string    `json:"action"`
++	Owner    string    `json:"owner"`
++	Repo     string    `json:"repo"`
++	Number   int       `json:"number"`
++	Detail   string    `json:"detail"`
++	At       time.Time `json:"at"`
++}
++
++type GetWorkflowLogReply struct {
++	Entries []WorkflowLogEntry `json:"entries"`
++}
++
++// GetWorkflowLog lists what the workflows did lately, for a client to show why a
++// PR came into a section or left it.
++func (h *RPCHandler) GetWorkflowLog(args *GetWorkflowLogArgs, reply *GetWorkflowLogReply) error {
++	actions, err := config.C().DB.SearchWorkflowActions(database.WorkflowActionQuery{
++		WorkflowName: args.Workflow, SectionName: args.Section, Text: args.Text,
++		SortBy: args.SortBy, Ascending: args.Ascending, Limit: args.Limit,
++	})
++	if err != nil {
++		return err
++	}
++	reply.Entries = make([]WorkflowLogEntry, 0, len(actions))
++	for _, a := range actions {
++		reply.Entries = append(reply.Entries, WorkflowLogEntry{
++			Workflow: a.WorkflowName, Section: a.SectionName, Action: a.Action,
++			Owner: a.Owner, Repo: a.Repo, Number: a.PRNumber, Detail: a.Detail, At: a.CreatedAt,
++		})
++	}
++	return nil
++}

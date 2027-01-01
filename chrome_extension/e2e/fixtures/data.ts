@@ -417,6 +417,10 @@ export function pr42PluginOutputs(): Record<string, PluginOutput> {
                     content: 'Rate limiting runs before auth.',
                 },
             ],
+            auto_approve: {
+                rating: 'block',
+                notes: '1 error, 1 warning and 1 note. The worst, `internal/ratelimit/limiter.go:88`: the raw bearer token is logged when a request is rejected.',
+            },
         },
         style_guidelines: {
             result: '',

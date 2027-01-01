@@ -1,0 +1,143 @@
+diff --git a/config/config.go b/config/config.go
+index dcdcb59..efd5816 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -1050,6 +1050,8 @@ type Config struct {
+ 	RepoLocation         string
+ 	AutoWorktree         bool
+ 	DesktopNotifications bool              // Send desktop notifications when a PR is added to a section
++	QuietHoursStart      int               // The hour (0-23) desktop notifications stop at
++	QuietHoursEnd        int               // The hour (0-23) they start again
+ 	SectionPriority      map[string]int    // Map of section title to priority (lower is better)
+ 	SectionSorting       map[string]string // Map of section title to sorting method (e.g. "newest_first", "oldest_first")
+ 	Plugins              []Plugin
+@@ -1169,6 +1171,8 @@ func parseConfig(data []byte) (*Config, error) {
+ 		RepoLocation         string
+ 		AutoWorktree         bool
+ 		DesktopNotifications bool
++		QuietHoursStart      int
++		QuietHoursEnd        int
+ 		SectionPriority      map[string]int
+ 		SectionSorting       map[string]string
+ 		Plugins              []Plugin
+@@ -1193,6 +1197,12 @@ func parseConfig(data []byte) (*Config, error) {
+ 		return nil, fmt.Errorf("failed to parse config file: %w", err)
+ 	}
+ 
++	for _, hour := range []int{intermediate_config.QuietHoursStart, intermediate_config.QuietHoursEnd} {
++		if hour < 0 || hour > 23 {
++			return nil, fmt.Errorf("QuietHoursStart and QuietHoursEnd are hours of the day, 0 to 23, not %d", hour)
++		}
++	}
++
+ 	pluginNames := make(map[string]bool)
+ 	for _, p := range intermediate_config.Plugins {
+ 		if pluginNames[p.Name] {
+@@ -1253,6 +1263,8 @@ func parseConfig(data []byte) (*Config, error) {
+ 		RepoLocation:         repoLocation,
+ 		AutoWorktree:         intermediate_config.AutoWorktree,
+ 		DesktopNotifications: intermediate_config.DesktopNotifications,
++		QuietHoursStart:      intermediate_config.QuietHoursStart,
++		QuietHoursEnd:        intermediate_config.QuietHoursEnd,
+ 		SectionPriority:      intermediate_config.SectionPriority,
+ 		SectionSorting:       intermediate_config.SectionSorting,
+ 		Plugins:              intermediate_config.Plugins,
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 6257704..1ea160d 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -47,6 +47,8 @@ SleepDuration: int (in minutes, optional, default=10)
+ GithubUsername: str [optional]
+ RepoLocation: str [optional, default="~/"]
+ DesktopNotifications: bool [optional, default=false]
++QuietHoursStart: int [optional]
++QuietHoursEnd: int [optional]
+ SectionPriority: map[string]int [optional]
+ SectionSorting: map[string]string [optional]
+ DefaultForge: str [optional, default="github"]
+@@ -59,6 +61,7 @@ DefaultForge: str [optional, default="github"]
+ - **GithubUsername**: Your GitHub login. Required by every filter that compares PRs against you (`FilterMyPRs`, `FilterNotMyPRs`, `FilterMyReviewRequested`, `FilterWaitingOnMe`, `FilterWaitingOnAuthor`) and by `ListMyPRsWorkflow`. A workflow may set its own `GithubUsername` to override this; if neither is set, workflows using those filters are skipped at startup with an error in the log rather than running with no identity and matching nothing.
+ - **RepoLocation**: The directory where you keep your git repositories. It defaults to "~/" if not defined. This is used for LSP integration or other lookup tools which need to read the code of the repo you're reviewing.
+ - **DesktopNotifications**: When `true`, sends a desktop notification each time a PR is newly added to a section (once, however many workflows writing into the section add it). Defaults to `false`. Currently only macOS is supported (via `osascript`); enabling this on other operating systems will log an error.
++- **QuietHoursStart**, **QuietHoursEnd**: The hours of the day (0 to 23, in the machine's time zone) between which no desktop notification is sent. They can run past midnight: 22 and 7 are quiet from ten in the evening until seven in the morning.
+ - **DefaultForge**: The forge — the service PRs live on — that workflows naming none talk to. Leave it out for GitHub. See [Forges](#forges).
+ 
+ ## Editing the Config from a Client
+diff --git a/workflows/notifications.go b/workflows/notifications.go
+index a1e6d5e..19d6087 100644
+--- a/workflows/notifications.go
++++ b/workflows/notifications.go
+@@ -1,17 +1,23 @@
+ package workflows
+ 
+ import (
++	"crs/config"
+ 	"fmt"
+ 	"log/slog"
+ 	"os/exec"
+ 	"runtime"
++	"time"
+ )
+ 
+ // notifyPRAdded sends a desktop notification when a PR is added to a section.
+ // Currently only macOS (osascript) is supported. The caller is responsible for
+-// deciding whether notifications should fire (global or per-workflow override).
++// deciding whether notifications should fire (global or per-workflow override);
++// in the quiet hours none does.
+ // A variable so tests can count notifications instead of sending them.
+ var notifyPRAdded = func(sectionName, prTitle string) {
++	if cfg := config.C(); inQuietHours(time.Now(), cfg.QuietHoursStart, cfg.QuietHoursEnd) {
++		return
++	}
+ 	switch runtime.GOOS {
+ 	case "darwin":
+ 		message := fmt.Sprintf("PR Added to Section %s - %s", sectionName, prTitle)
+@@ -24,6 +30,16 @@ var notifyPRAdded = func(sectionName, prTitle string) {
+ 	}
+ }
+ 
++// inQuietHours says whether t is between the hours start and end, which can run
++// past midnight.
++func inQuietHours(t time.Time, start, end int) bool {
++	hour := t.Hour()
++	if start < end {
++		return hour >= start && hour < end
++	}
++	return hour >= start || hour < end
++}
++
+ // notifyOncePerRow leaves one notification per section row among changes.
+ // Several workflows can write into one section, and each judges the section as
+ // it was before any of them wrote, so two that both list a new PR both send an
+diff --git a/workflows/notifications_test.go b/workflows/notifications_test.go
+new file mode 100644
+index 0000000..11f998d
+--- /dev/null
++++ b/workflows/notifications_test.go
+@@ -0,0 +1,26 @@
++package workflows
++
++import (
++	"testing"
++	"time"
++)
++
++func TestInQuietHours(t *testing.T) {
++	for _, tc := range []struct {
++		start, end int
++		quiet      []int
++		loud       []int
++	}{
++		{start: 22, end: 7, quiet: []int{22, 23, 0, 6}, loud: []int{7, 12, 21}},
++		{start: 12, end: 14, quiet: []int{12, 13}, loud: []int{0, 11, 14, 23}},
++	} {
++		for want, hours := range map[bool][]int{true: tc.quiet, false: tc.loud} {
++			for _, hour := range hours {
++				at := time.Date(2026, 12, 1, hour, 30, 0, 0, time.Local)
++				if got := inQuietHours(at, tc.start, tc.end); got != want {
++					t.Errorf("%d:30 with quiet hours %d to %d: quiet = %v, want %v", hour, tc.start, tc.end, got, want)
++				}
++			}
++		}
++	}
++}

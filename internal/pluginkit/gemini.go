@@ -10,8 +10,8 @@ import (
 	"strconv"
 )
 
-// GeminiDefaultModel is the Gemini model a plugin calls unless it names
-// another (NewModel).
+// GeminiDefaultModel is the Gemini model a plugin calls unless its [[Plugins]]
+// entry (ModelFromEnv) or the plugin itself (NewModel) names another.
 const GeminiDefaultModel = "gemini-flash-latest"
 
 const geminiModelsURL = "https://generativelanguage.googleapis.com/v1beta/models/"

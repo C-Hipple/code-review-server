@@ -12,6 +12,7 @@ import {
     diffRow,
     expect,
     openReview,
+    PR42,
     test,
     type LspLog,
     type LspMessage,
@@ -414,6 +415,23 @@ test.describe('LSP in the review diff', () => {
             'Type: code-review',
         ]);
         expect(lines.slice(5).join('\n')).toBe(WIDGETS_DIFF);
+    });
+
+    test("keeps a new file's mode from passing for its name", async ({ page, backend, lsp }) => {
+        // As the server sends a new file: diff-lsp would read "new file mode
+        // 100644" as Magit's "new file   <name>".
+        const header = 'diff --git a/README.md b/README.md\n';
+        const mode = 'new file mode 100644\n';
+        await backend.updatePR(PR42, { ReplaceInDiff: [header, header + mode] });
+        const open = await openAndConnect(page, lsp);
+
+        // The line is blank, and still there: positions count it.
+        const text = WIDGETS_DIFF.replace(header, `${header}\n`);
+        expect(open.params.textDocument.text).toBe(text);
+        const tempfile = open.params.textDocument.uri.replace('file://', '');
+        expect(readFileSync(tempfile, 'utf-8').split('\n').slice(5).join('\n')).toBe(text);
+        await clickWord(diffRow(page, 'const message = formatGreeting('), 'formatGreeting');
+        await expect(popover(page)).toContainText('hovered formatGreeting at src/main.ts:3');
     });
 
     test('reopening a review reuses the running diff-lsp', async ({ page, lsp }) => {

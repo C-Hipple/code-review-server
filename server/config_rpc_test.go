@@ -74,6 +74,7 @@ func TestGetConfigReturnsConfigAndRegistries(t *testing.T) {
 func TestUpdateConfigSavesValidWorkflows(t *testing.T) {
 	path := useTempConfig(t, testConfigTOML)
 
+	listChecked := listChecks(t)
 	h := &RPCHandler{}
 	newWorkflows := []config.RawWorkflow{
 		{
@@ -106,6 +107,11 @@ func TestUpdateConfigSavesValidWorkflows(t *testing.T) {
 	}
 	if config.C().RawWorkflows[1].Name != "Team Reviews" {
 		t.Errorf("expected the running config to be reloaded, got %+v", config.C().RawWorkflows)
+	}
+	// The list's rows can read differently now: what an auto-approve section
+	// waits for, say.
+	if !listChecked() {
+		t.Error("expected the review list to be checked for changes")
 	}
 
 	written, err := os.ReadFile(path)

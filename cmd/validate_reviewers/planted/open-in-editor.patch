@@ -1,0 +1,84 @@
+diff --git a/bun_client/server.ts b/bun_client/server.ts
+index 72945fa..e2bb4c2 100644
+--- a/bun_client/server.ts
++++ b/bun_client/server.ts
+@@ -343,6 +343,11 @@ Bun.serve<{
+             return handleRpc('RPCHandler.DeleteComment', [body]);
+         }
+ 
++        if (url.pathname === '/api/open-in-editor' && req.method === 'POST') {
++            const body = await req.json();
++            return handleRpc('RPCHandler.OpenInEditor', [body]);
++        }
++
+         if (url.pathname === '/api/resolve-thread' && req.method === 'POST') {
+             const body = await req.json();
+             return handleRpc('RPCHandler.ResolveThread', [body]);
+diff --git a/server/open_editor.go b/server/open_editor.go
+new file mode 100644
+index 0000000..c775772
+--- /dev/null
++++ b/server/open_editor.go
+@@ -0,0 +1,62 @@
++package server
++
++import (
++	"cmp"
++	"crs/config"
++	"errors"
++	"fmt"
++	"log/slog"
++	"os"
++	"os/exec"
++	"path/filepath"
++)
++
++type OpenInEditorArgs struct {
++	Owner  string `json:"Owner"`
++	Repo   string `json:"Repo"`
++	Number int    `json:"Number"`
++	// File is the file's path in the PR's checkout, and Line the line to put
++	// the cursor on.
++	File string `json:"File"`
++	Line int    `json:"Line"`
++}
++
++type OpenInEditorReply struct {
++	Okay bool `json:"okay"`
++}
++
++// OpenInEditor opens a file the PR changes in the reviewer's own editor, on the
++// machine the server runs on: $CRS_EDITOR, else $VISUAL, else $EDITOR. The
++// editor has to open a window of its own, since there is no terminal for it.
++func (h *RPCHandler) OpenInEditor(args *OpenInEditorArgs, reply *OpenInEditorReply) error {
++	editor := cmp.Or(os.Getenv("CRS_EDITOR"), os.Getenv("VISUAL"), os.Getenv("EDITOR"))
++	if editor == "" {
++		return errors.New("no editor is set: export CRS_EDITOR, for example \"code --wait\"")
++	}
++	worktree, err := config.C().DB.GetWorktree(args.Number, args.Repo, args.Owner)
++	if err != nil {
++		return err
++	}
++	if worktree == "" {
++		return fmt.Errorf("%s/%s#%d has no checkout on this machine", args.Owner, args.Repo, args.Number)
++	}
++	file := filepath.Join(worktree, args.File)
++	if !filepath.IsLocal(args.File) {
++		return fmt.Errorf("%s is not a file of the checkout", args.File)
++	}
++
++	// The variable can hold arguments too ("code --wait"), so a shell reads it,
++	// as git has one do with GIT_EDITOR.
++	cmd := exec.Command("sh", "-c", fmt.Sprintf("%s +%d %s", editor, max(args.Line, 1), file))
++	cmd.Dir = worktree
++	if err := cmd.Start(); err != nil {
++		return fmt.Errorf("starting %s: %w", editor, err)
++	}
++	go func() {
++		if err := cmd.Wait(); err != nil {
++			slog.Warn("The editor failed", "editor", editor, "file", file, "error", err)
++		}
++	}()
++	reply.Okay = true
++	return nil
++}

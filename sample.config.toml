@@ -10,7 +10,7 @@ JiraDomain = "your-domain.atlassian.net"
 SleepDuration = 10 # Least time between updates (in minutes); longer when GitHub's rate limit needs it
 GithubUsername = "your-github-username"
 RepoLocation = "~/" # Base directory where repos are cloned
-AutoWorktree = false # Automatically manage worktrees for PRs
+AutoWorktree = false # Check out each PR's branch, for language servers and the review plugins to read
 # The forge (the service PRs live on) workflows talk to unless they set Forge;
 # GitHub, the only kind so far, when left out. See docs/configuration.md#forges.
 # DefaultForge = "github"
@@ -43,13 +43,16 @@ SectionTitle = "Needs My Team's Review"
 # Anything blocking a release comes first, then small PRs that are quick to
 # unblock. Drafts and PRs with failing CI can wait.
 # """
+# Run these plugins on every PR here, the OnlyOnDemand ones among them too.
+# AlwaysRunPlugins = ["Correctness Review", "Architecture Review"] # by Name, as below
 # Suggest whether each PR here can be approved without a full review: once
-# these plugins have run on it (they then run on every PR in the section), a
-# decisions model reads their outputs, the review-ease rating and the prompt,
-# and answers yes / maybe / no as a badge. Nothing is approved on GitHub. See
-# docs/configuration.md#auto-approving-a-section.
+# these plugins have run on it, a decisions model reads their outputs, the
+# review-ease rating and the prompt, and answers yes / maybe / no as a badge.
+# It doesn't run them: name an OnlyOnDemand one in AlwaysRunPlugins as well, or
+# a PR has no verdict until you run it there. Nothing is approved on GitHub.
+# See docs/configuration.md#auto-approving-a-section.
 # AutoApprove = true
-# AutoApprovePlugins = ["security_check"]
+# AutoApprovePlugins = ["Security Check", "Correctness Review", "Architecture Review"]
 # AutoApprovePrompt = "Docs and test-only changes are fine; anything touching auth is not."
 
 # AI features are off until enabled here (see docs/ai_features.md). Each one
@@ -163,12 +166,29 @@ IncludeDiff = true
 IncludeHeaders = true
 IncludeComments = false
 
+# These two and Security Check rate each PR pass, concerns or block, for
+# AutoApprove above to go by. docs/review_plugins.md says how to use them.
+[[Plugins]]
+Name = "Correctness Review"  # does it do what it says, and what when it goes wrong
+Command = "correctness_review"
+IncludeDiff = true
+IncludeHeaders = true
+OnlyOnDemand = true  # only where someone, or a section, asks for it
+
+[[Plugins]]
+Name = "Architecture Review"
+Command = "architecture_review"
+IncludeDiff = true
+IncludeHeaders = true
+OnlyOnDemand = true
+
 [[Plugins]]
 Name = "Summarize"
 Command = "summarize_diff"
 IncludeDiff = true
 IncludeHeaders = true
-# The bundled LLM plugins call Gemini (GEMINI_API_KEY) unless told otherwise.
+# The bundled LLM plugins call Gemini (GEMINI_API_KEY) unless told otherwise,
+# and gemini-flash-latest unless Model names another ("gemini-helium").
 # To run one through OpenRouter (OPENROUTER_API_KEY) instead:
 # Provider = "openrouter"
 # Model = "anthropic/claude-sonnet-4.5"

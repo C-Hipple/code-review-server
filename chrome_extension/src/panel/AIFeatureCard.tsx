@@ -84,8 +84,10 @@ export function AIFeatureCard({
         </>
     );
 
+    // Before its first result a feature can still have something to say:
+    // auto-approve, which of its checks it is waiting for.
     let summary: string;
-    if (!result) summary = feature.description;
+    if (!result && bodyText.trim() === '') summary = feature.description;
     else if (diagram) summary = 'A diagram of what the PR changes — expand to view.';
     else
         summary =

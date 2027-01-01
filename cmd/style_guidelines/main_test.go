@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crs/internal/pluginkit"
+	"crs/internal/pluginkit/scripted"
+	"crs/internal/reviewkit"
 	"crs/server"
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -161,278 +161,138 @@ func TestGuideReadAndSearch(t *testing.T) {
 	}
 }
 
-// scripted is a conversation whose model side is a list of turns.
-type scripted struct {
-	turns    []pluginkit.ChatTurn
-	next     int
-	users    []string
-	results  [][]pluginkit.ToolResult
-	requires []string
-}
-
-func (s *scripted) AddUser(text string) { s.users = append(s.users, text) }
-func (s *scripted) AddToolResults(results []pluginkit.ToolResult) {
-	s.results = append(s.results, results)
-}
-func (s *scripted) Next(_ context.Context, require string) (pluginkit.ChatTurn, error) {
-	s.requires = append(s.requires, require)
-	if s.next == len(s.turns) {
-		return pluginkit.ChatTurn{}, errors.New("script exhausted")
-	}
-	s.next++
-	return s.turns[s.next-1], nil
-}
-
-func call(name, args string) pluginkit.ChatTurn {
-	return pluginkit.ChatTurn{ToolCalls: []pluginkit.ToolCall{{ID: name, Name: name, Args: json.RawMessage(args)}}}
-}
-
-func TestAcceptFindingsChecksTheirLocation(t *testing.T) {
-	in := newReviewInput(sampleDiff, pluginkit.PRMetadata{}, singleFileGuide())
-	var out findingsAnswer
-	accept := in.acceptFindings(&out)
-
-	args := `{"notes": " fine ", "findings": [
-		{"filename": "./api/views.py", "line": 11, "severity": "WARNING", "guide": "style_guidelines.md", "rule": "snake_case", "content": " rename it "},
-		{"filename": "api/views.py", "line": 10, "severity": "info", "guide": "g", "rule": "r", "content": "untouched line"},
-		{"filename": "api/other.py", "line": 11, "severity": "info", "guide": "g", "rule": "r", "content": "wrong file"},
-		{"filename": "api/views.py", "line": 99, "severity": "info", "guide": "g", "rule": "r", "content": "no such line"}
-	]}`
-	err := accept(json.RawMessage(args), false)
-	if err == nil {
-		t.Fatal("findings that can't be anchored should go back to the model")
-	}
-	for _, want := range []string{"finding 2: api/views.py:10 is not a line this PR adds", `finding 3: "api/other.py" is not one of the files`, "finding 4: api/views.py has no line 99"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q missing %q", err, want)
-		}
-	}
-
-	// On the last turn they are dropped instead.
-	if err := accept(json.RawMessage(args), true); err != nil {
-		t.Fatal(err)
-	}
-	want := []finding{{Filename: "api/views.py", Line: 11, Severity: "warning", Guide: "style_guidelines.md", Rule: "snake_case", Content: "rename it"}}
-	if !reflect.DeepEqual(out.Findings, want) || out.Notes != "fine" {
-		t.Errorf("accepted = %+v", out)
-	}
-
-	if err := accept(json.RawMessage(`not json`), false); err == nil {
-		t.Error("malformed arguments should be rejected")
-	}
-}
-
-func TestAcceptVerdictsNeedsOneForEveryFinding(t *testing.T) {
-	var out verdictsAnswer
-	accept := acceptVerdicts(3, &out)
-	args := json.RawMessage(`{"assessment": "ok", "verdicts": [
-		{"id": 1, "verdict": "CONFIRMED", "reason": "r", "severity": "error", "content": "c"},
-		{"id": 3, "verdict": "maybe", "reason": "r", "severity": "", "content": ""},
-		{"id": 7, "verdict": "confirmed", "reason": "r", "severity": "info", "content": ""}
-	]}`)
-	if err := accept(args, false); err == nil || !strings.Contains(err.Error(), "finding(s) 2") {
-		t.Fatalf("a missing verdict should go back to the model: %v", err)
-	}
-	if err := accept(args, true); err != nil {
-		t.Fatal(err)
-	}
-	want := []verdict{
-		{ID: 1, Verdict: verdictConfirmed, Reason: "r", Severity: "error", Content: "c"},
-		{ID: 2, Verdict: verdictRejected, Reason: "not checked by the validator"},
-		{ID: 3, Verdict: verdictRejected, Reason: "r", Severity: "info"},
-	}
-	if !reflect.DeepEqual(out.Verdicts, want) {
-		t.Errorf("verdicts = %+v", out.Verdicts)
-	}
-}
-
-func TestPromptsCarryTheGuideDiffAndContext(t *testing.T) {
-	in := newReviewInput(sampleDiff, pluginkit.PRMetadata{Title: "Add a panel", Body: "Because."}, singleFileGuide())
-	shared := []string{
-		"Use snake_case for all function names.",
-		"PR Title: Add a panel",
-		"PR Description: Because.",
-		"api/views.py",
-		// The head-side line number is what an annotation anchors to.
-		"+    11 | def AdminPanel():",
-	}
-	for _, want := range append(shared, "Respect each rule's scope") {
-		if !strings.Contains(in.findPrompt(), want) {
-			t.Errorf("find prompt missing %q", want)
-		}
-	}
-
-	candidates := []finding{{Filename: "api/views.py", Line: 11, Severity: "warning", Guide: "style_guidelines.md", Rule: "snake_case", Content: "rename"}}
-	validate := in.validatePrompt(candidates)
-	for _, want := range append(shared, "### Finding 1", "- location: api/views.py:11", "- the line: `+ def AdminPanel():`", "- rule: snake_case", "a frontend rule on backend code", "every id from 1 to 1") {
-		if !strings.Contains(validate, want) {
-			t.Errorf("validate prompt missing %q", want)
-		}
-	}
-}
-
-// TestCheckoutToolsNeedACheckout: the repository tools are offered, and the
-// prompt mentions them, only when there is a checkout to read.
-func TestCheckoutToolsNeedACheckout(t *testing.T) {
-	in := newReviewInput(sampleDiff, pluginkit.PRMetadata{}, singleFileGuide())
-	names := func() string {
-		var names []string
-		for _, tl := range in.tools() {
-			names = append(names, tl.Name)
-		}
-		return strings.Join(names, " ")
-	}
-	if got := names(); got != "search_style_guide read_style_guide" {
-		t.Errorf("tools without a checkout = %s", got)
-	}
-	if !strings.Contains(in.findPrompt(), "There is no checkout") {
-		t.Error("prompt should say the diff is all there is")
-	}
-
-	workspace, err := pluginkit.NewWorkspace(t.TempDir(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in.workspace = workspace
-	if got := names(); !strings.Contains(got, "read_style_guide") || !strings.Contains(got, "search_code") {
-		t.Errorf("tools with a checkout = %s", got)
-	}
-	if prompt := in.validatePrompt(nil); !strings.Contains(prompt, workspace.Describe()) {
-		t.Error("prompt should describe the checkout")
-	}
-}
-
-func TestPromptWithoutHunks(t *testing.T) {
-	prompt := newReviewInput("not a diff at all", pluginkit.PRMetadata{}, singleFileGuide()).findPrompt()
-	if !strings.Contains(prompt, "not a diff at all") {
-		t.Error("prompt dropped the diff it could not number")
-	}
-	if !strings.Contains(prompt, "(none parsed") {
-		t.Error("prompt did not tell the model there are no annotatable files")
-	}
-}
-
-// phaseModel is a model that hands out one scripted conversation per phase.
-type phaseModel struct {
-	t      *testing.T
-	phases []*scripted
-	tools  [][]pluginkit.ChatTool
-}
-
-func (m *phaseModel) StartChat(_ string, tools []pluginkit.ChatTool) pluginkit.Conversation {
-	m.tools = append(m.tools, tools)
-	if len(m.tools) > len(m.phases) {
-		m.t.Fatalf("unexpected phase %d", len(m.tools))
-	}
-	return m.phases[len(m.tools)-1]
-}
-
-func scriptPhases(t *testing.T, phases ...*scripted) *phaseModel {
-	return &phaseModel{t: t, phases: phases}
-}
-
 const twoFindings = `{"notes": "n", "findings": [
 	{"filename": "api/views.py", "line": 11, "severity": "info", "guide": "style_guidelines.md", "rule": "Use snake_case for all function names.", "content": "AdminPanel should be admin_panel."},
 	{"filename": "api/views.py", "line": 12, "severity": "warning", "guide": "frontend/react.md", "rule": "No magic numbers.", "content": "42 is a magic number."}
 ]}`
 
-func TestReviewAnnotatesOnlyConfirmedFindings(t *testing.T) {
-	find := &scripted{turns: []pluginkit.ChatTurn{
-		call("search_style_guide", `{"pattern": "snake"}`),
-		call(submitFindingsTool, twoFindings),
-	}}
-	validate := &scripted{turns: []pluginkit.ChatTurn{
-		call("read_style_guide", `{"path": "style_guidelines.md"}`),
-		call(submitVerdictsTool, `{"assessment": "Mostly clean.", "verdicts": [
-			{"id": 1, "verdict": "confirmed", "reason": "the rule covers all functions", "severity": "warning", "content": "Rename AdminPanel to admin_panel."},
-			{"id": 2, "verdict": "rejected", "reason": "a frontend rule, and this is backend code", "severity": "info", "content": ""}
-		]}`),
-	}}
-	model := scriptPhases(t, find, validate)
-
-	guide := singleFileGuide()
-	result, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
+// review runs the plugin's reviewer on the sample diff with the model's side of
+// each phase scripted.
+func review(t *testing.T, in reviewkit.Input, phases ...*scripted.Conversation) pluginkit.Response {
+	t.Helper()
+	in.Diff = sampleDiff
+	result, err := styleReviewer(singleFileGuide()).Run(context.Background(), scripted.New(phases...), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(find.results[0][0].Content, "style_guidelines.md:3:") {
-		t.Errorf("the guide tools should search the guide: %q", find.results[0][0].Content)
+	return result.Response("Gemini")
+}
+
+func TestReviewAnnotatesOnlyConfirmedFindings(t *testing.T) {
+	find := scripted.Says(
+		scripted.Call("search_style_guide", `{"pattern": "snake"}`),
+		scripted.Call("submit_findings", twoFindings),
+	)
+	validate := scripted.Says(
+		scripted.Call("read_style_guide", `{"path": "style_guidelines.md"}`),
+		scripted.Call("submit_verdicts", `{"assessment": "Mostly clean.", "verdicts": [
+			{"id": 1, "verdict": "confirmed", "reason": "the rule covers all functions", "severity": "warning", "content": "Rename AdminPanel to admin_panel."},
+			{"id": 2, "verdict": "rejected", "reason": "a frontend rule, and this is backend code", "severity": "info", "content": ""}
+		]}`),
+	)
+	response := review(t, reviewkit.Input{}, find, validate)
+
+	if !strings.Contains(find.Results[0][0].Content, "style_guidelines.md:3:") {
+		t.Errorf("the guide tools should search the guide: %q", find.Results[0][0].Content)
 	}
-	// Each phase offers the guide tools and its own submit tool, and only
-	// the last turn of a phase forces it.
-	for i, submit := range []string{submitFindingsTool, submitVerdictsTool} {
-		var names []string
-		for _, tl := range model.tools[i] {
-			names = append(names, tl.Name)
+	// Each phase offers the guide tools and its own submit tool, and leaves the
+	// model to pick until the last turn.
+	for submit, phase := range map[string]*scripted.Conversation{"submit_findings": find, "submit_verdicts": validate} {
+		if got, want := strings.Join(phase.ToolNames(), " "), "search_style_guide read_style_guide "+submit; got != want {
+			t.Errorf("tools = %s, want %s", got, want)
 		}
-		if want := "search_style_guide read_style_guide " + submit; strings.Join(names, " ") != want {
-			t.Errorf("phase %d tools = %v, want %s", i+1, names, want)
+		if !reflect.DeepEqual(phase.Requires, []string{"", ""}) {
+			t.Errorf("requires = %q", phase.Requires)
 		}
-	}
-	if !reflect.DeepEqual(find.requires, []string{"", ""}) {
-		t.Errorf("requires = %q", find.requires)
 	}
 
-	response := result.response("Gemini", guide)
 	want := []pluginkit.Annotation{{Filename: "api/views.py", Line: 11, Severity: "warning", Content: "Rename AdminPanel to admin_panel. (style_guidelines.md)"}}
 	if !reflect.DeepEqual(response.Annotations, want) {
 		t.Errorf("annotations = %+v, want %+v", response.Annotations, want)
 	}
 	body := response.Body.BodyContent
 	for _, want := range []string{
-		"Mostly clean.",
+		"## Style Guide Review\n\nMostly clean.",
 		"### Violations (1)",
 		"`api/views.py:11` **warning**: Rename AdminPanel to admin_panel.",
 		"style_guidelines.md: Use snake_case",
 		"### Dismissed on validation (1)",
 		"dismissed: a frontend rule, and this is backend code",
-		"1 guide file in `/home/me/.config/style_guidelines.md` by Gemini: review 2 turns / 2 tool calls, validation 2 turns / 2 tool calls",
+		"Checked against 1 guide file in `/home/me/.config/style_guidelines.md` by Gemini: review 2 turns / 2 tool calls, validation 2 turns / 2 tool calls",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("report missing %q:\n%s", want, body)
 		}
 	}
+	if got := response.AutoApprove; got == nil || got.Rating != pluginkit.RatingConcerns || got.Notes != "1 warning, at `api/views.py:11`: Rename AdminPanel to admin_panel." {
+		t.Errorf("auto_approve = %+v", got)
+	}
 }
 
-func TestReviewSkipsValidationWithoutFindings(t *testing.T) {
-	model := scriptPhases(t, &scripted{turns: []pluginkit.ChatTurn{call(submitFindingsTool, `{"notes": "Names follow the guide.", "findings": []}`)}})
-	guide := singleFileGuide()
-	result, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := result.response("Gemini", guide)
+func TestReviewWithoutFindings(t *testing.T) {
+	response := review(t, reviewkit.Input{}, scripted.Says(scripted.Call("submit_findings", `{"notes": "Names follow the guide.", "findings": []}`)))
 	if len(response.Annotations) != 0 || !strings.Contains(response.Body.BodyContent, "No violations found.\n\nNames follow the guide.") ||
 		strings.Contains(response.Body.BodyContent, "validation") {
 		t.Errorf("response = %+v", response)
 	}
+	if response.AutoApprove == nil || response.AutoApprove.Rating != pluginkit.RatingPass {
+		t.Errorf("auto_approve = %+v", response.AutoApprove)
+	}
 }
 
-func TestReviewWithFailedValidationAnnotatesNothing(t *testing.T) {
-	model := scriptPhases(t,
-		&scripted{turns: []pluginkit.ChatTurn{call(submitFindingsTool, twoFindings)}},
-		&scripted{}, // the model errors on its first turn
+// TestOnlyAddedLinesAreFlagged: the PR isn't to blame for code it didn't touch,
+// nor is a file as a whole a line that breaks a rule.
+func TestOnlyAddedLinesAreFlagged(t *testing.T) {
+	find := scripted.Says(
+		scripted.Call("submit_findings", `{"notes": "", "findings": [
+			{"filename": "api/views.py", "line": 10, "severity": "info", "guide": "g", "rule": "r", "content": "untouched line"},
+			{"filename": "api/views.py", "line": 0, "severity": "info", "guide": "g", "rule": "r", "content": "whole file"}
+		]}`),
+		scripted.Call("submit_findings", `{"notes": "", "findings": []}`),
 	)
-	guide := singleFileGuide()
-	result, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, guide))
+	review(t, reviewkit.Input{}, find)
+	if got := find.Results[0][0].Content; !strings.Contains(got, "finding 1: api/views.py:10 is not a line this PR adds") || !strings.Contains(got, "finding 2: api/views.py has no line 0") {
+		t.Errorf("the model was told %q", got)
+	}
+}
+
+func TestPromptsCarryTheGuideDiffAndContext(t *testing.T) {
+	workspace, err := pluginkit.NewWorkspace(t.TempDir(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := result.response("Gemini", guide)
-	if len(response.Annotations) != 0 {
-		t.Errorf("unvalidated findings were annotated: %+v", response.Annotations)
+	find := scripted.Says(scripted.Call("submit_findings", twoFindings))
+	validate := scripted.Says(scripted.Call("submit_verdicts", `{"assessment": "", "verdicts": [
+		{"id": 1, "verdict": "rejected", "reason": "r"}, {"id": 2, "verdict": "rejected", "reason": "r"}]}`))
+	review(t, reviewkit.Input{Metadata: pluginkit.PRMetadata{Title: "Add a panel", Body: "Because."}, Workspace: workspace}, find, validate)
+
+	shared := []string{
+		"## Style Guide",
+		"Use snake_case for all function names.",
+		"PR Title: Add a panel",
+		"PR Description: Because.",
+		"api/views.py",
+		// The head-side line number is what an annotation anchors to.
+		"+    11 | def AdminPanel():",
+		"error: a violation of a rule the guide states as a hard requirement",
+		workspace.Describe(),
 	}
-	for _, want := range []string{"could not be validated (turn 1: script exhausted)", "### Unconfirmed findings (2)", "42 is a magic number."} {
-		if !strings.Contains(response.Body.BodyContent, want) {
-			t.Errorf("report missing %q:\n%s", want, response.Body.BodyContent)
+	for _, want := range append(shared, "Respect each rule's scope", "Only lines marked \"+\" can be flagged") {
+		if !strings.Contains(find.Users[0], want) {
+			t.Errorf("find prompt missing %q", want)
 		}
 	}
-}
-
-func TestReviewFailsWhenTheFirstPhaseDoes(t *testing.T) {
-	model := scriptPhases(t, &scripted{})
-	if _, err := review(context.Background(), model, newReviewInput(sampleDiff, pluginkit.PRMetadata{}, singleFileGuide())); err == nil {
-		t.Error("review should fail when the first phase does")
+	for _, want := range append(shared, "### Finding 1", "- location: api/views.py:11", "- the line: `+ def AdminPanel():`",
+		"- guide file: style_guidelines.md\n- rule: Use snake_case", "a frontend rule on backend code", "every id from 1 to 2") {
+		if !strings.Contains(validate.Users[0], want) {
+			t.Errorf("validate prompt missing %q", want)
+		}
+	}
+	// With a checkout, both can look at the code around the diff.
+	for _, phase := range []*scripted.Conversation{find, validate} {
+		if got := strings.Join(phase.ToolNames(), " "); !strings.Contains(got, "read_style_guide") || !strings.Contains(got, "search_code") {
+			t.Errorf("tools with a checkout = %s", got)
+		}
 	}
 }
 
@@ -440,12 +300,13 @@ func TestReviewFailsWhenTheFirstPhaseDoes(t *testing.T) {
 // through the server's parser, which is what decides whether a plugin speaks
 // the contract or gets treated as legacy output.
 func TestEncodedOutputMatchesContract(t *testing.T) {
-	result := reviewResult{
-		candidates: []finding{{Filename: "api/views.py", Line: 11, Severity: "info", Guide: "g.md", Rule: "snake_case", Content: "x"}},
-		verdicts:   []verdict{{ID: 1, Verdict: verdictConfirmed, Severity: "warning", Content: "Function names must be snake_case."}},
-	}
+	response := review(t, reviewkit.Input{},
+		scripted.Says(scripted.Call("submit_findings", `{"notes": "", "findings": [
+			{"filename": "api/views.py", "line": 11, "severity": "info", "guide": "g.md", "rule": "snake_case", "content": "x"}]}`)),
+		scripted.Says(scripted.Call("submit_verdicts", `{"assessment": "", "verdicts": [
+			{"id": 1, "verdict": "confirmed", "severity": "warning", "content": "Function names must be snake_case."}]}`)))
 	var out bytes.Buffer
-	if err := pluginkit.EncodeResponse(&out, result.response("Gemini", singleFileGuide())); err != nil {
+	if err := pluginkit.EncodeResponse(&out, response); err != nil {
 		t.Fatalf("EncodeResponse: %v", err)
 	}
 
@@ -458,5 +319,8 @@ func TestEncodedOutputMatchesContract(t *testing.T) {
 	}
 	if !reflect.DeepEqual(parsed.Annotations, want) {
 		t.Errorf("parsed annotations = %+v, want %+v", parsed.Annotations, want)
+	}
+	if parsed.AutoApprove == nil || parsed.AutoApprove.Rating != pluginkit.RatingConcerns {
+		t.Errorf("parsed auto_approve = %+v", parsed.AutoApprove)
 	}
 }

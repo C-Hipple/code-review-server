@@ -1,7 +1,8 @@
 package server
 
 import (
-	"crs/ai"
+	"crs/internal/pluginkit"
+	"crs/utils"
 	"strings"
 )
 
@@ -14,7 +15,7 @@ type DiffSize struct {
 
 // DiffBreakdown splits a PR's size into its tests and everything else, so a
 // client can show how much of it is the actual change. Both halves are
-// counted from the diff, the files being told apart by ai.IsTestPath.
+// counted from the diff, the files being told apart by pluginkit.IsTestPath.
 type DiffBreakdown struct {
 	Code  DiffSize `json:"code"`
 	Tests DiffSize `json:"tests"`
@@ -32,10 +33,10 @@ func diffBreakdown(diff string) *DiffBreakdown {
 	for line := range strings.Lines(diff) {
 		// Every row of a hunk starts with '+', '-', ' ' or '\', so none can
 		// pass for a header.
-		if header, ok := strings.CutPrefix(line, "diff --git "); ok {
+		if strings.HasPrefix(line, "diff --git ") {
 			inHunk = false
 			size = &b.Code
-			if name := headerFileName(strings.TrimRight(header, "\r\n")); ai.IsTestPath(name) {
+			if _, name := utils.GitHeaderPaths(strings.TrimRight(line, "\r\n")); pluginkit.IsTestPath(name) {
 				size = &b.Tests
 				b.TestFiles = append(b.TestFiles, name)
 			}
@@ -71,23 +72,4 @@ func (md *PRMetadata) setSize(diff string) {
 	md.ChangedFiles = b.Code.Files + b.Tests.Files
 	md.Additions = b.Code.Additions + b.Tests.Additions
 	md.Deletions = b.Code.Deletions + b.Tests.Deletions
-}
-
-// headerFileName is the head-side path in what follows "diff --git ":
-// `a/old b/new`, either side quoted when git escapes it.
-func headerFileName(header string) string {
-	// The same path twice, which may itself hold " b/".
-	if half := len(header) / 2; len(header)%2 == 1 && header[half] == ' ' {
-		before, after := strings.TrimPrefix(header[:half], "a/"), strings.TrimPrefix(header[half+1:], "b/")
-		if before == after {
-			return after
-		}
-	}
-	if i := strings.LastIndex(header, ` "b/`); i >= 0 {
-		return strings.TrimSuffix(header[i+len(` "b/`):], `"`)
-	}
-	if i := strings.LastIndex(header, " b/"); i >= 0 {
-		return header[i+len(" b/"):]
-	}
-	return ""
 }

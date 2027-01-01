@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ type scripted struct {
 	system   string
 	tools    []ChatTool
 	turns    []ChatTurn
+	fails    []error // what the requests fail with, before the first turn
 	users    []string
 	results  [][]ToolResult
 	requires []string
@@ -27,6 +29,11 @@ func (s *scripted) AddToolResults(results []ToolResult) {
 }
 func (s *scripted) Next(_ context.Context, require string) (ChatTurn, error) {
 	s.requires = append(s.requires, require)
+	if len(s.fails) > 0 {
+		err := s.fails[0]
+		s.fails = s.fails[1:]
+		return ChatTurn{}, err
+	}
 	if len(s.turns) == 0 {
 		return ChatTurn{}, errors.New("the API is down")
 	}
@@ -156,25 +163,43 @@ func TestAgentForcesTheSubmissionOnTheLastTurn(t *testing.T) {
 		lasts = append(lasts, last)
 		return errors.New("not good enough")
 	}}
-	conv := &scripted{turns: []ChatTurn{call("echo", `{}`), call("submit", `{}`)}}
+	// An answer that is refused is asked for once more, and no more than that.
+	conv := &scripted{turns: []ChatTurn{call("echo", `{}`), call("submit", `{}`), call("submit", `{}`), call("submit", `{}`)}}
 	agent := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, Tools: []Tool{echoTool()}, MaxTurns: 2}
 	_, err := agent.Run(context.Background(), Task{Prompt: "go", Submit: submit})
 	if !errors.Is(err, ErrNoAnswer) || !strings.Contains(err.Error(), "not good enough") {
 		t.Errorf("Run = %v", err)
 	}
-	if conv.requires[0] != "" || conv.requires[1] != "submit" {
+	if strings.Join(conv.requires, ",") != ",submit,submit" {
 		t.Errorf("requires = %q", conv.requires)
 	}
-	if len(lasts) != 1 || !lasts[0] {
+	if !slices.Equal(lasts, []bool{true, true}) {
 		t.Errorf("Accept saw last = %v", lasts)
+	}
+	if got := conv.results[1][0].Content; !strings.Contains(got, "not good enough") {
+		t.Errorf("the model wasn't told what was wrong: %q", got)
+	}
+
+	// Without an answer to that, what was wrong with the first still says why.
+	conv = &scripted{turns: []ChatTurn{call("echo", `{}`), call("submit", `{}`)}}
+	agent.Model = &scriptedModel{convs: []*scripted{conv}}
+	if _, err := agent.Run(context.Background(), Task{Prompt: "go", Submit: submit}); !errors.Is(err, ErrNoAnswer) || !strings.Contains(err.Error(), "not good enough") {
+		t.Errorf("Run = %v", err)
 	}
 
 	// A model that never calls it at all.
-	conv = &scripted{turns: []ChatTurn{call("echo", `{}`), {Text: "no"}}}
+	conv = &scripted{turns: []ChatTurn{call("echo", `{}`), {Text: "no"}, {Text: "no"}}}
 	agent.Model = &scriptedModel{convs: []*scripted{conv}}
 	if _, err := agent.Run(context.Background(), Task{Prompt: "go", Submit: submit}); !errors.Is(err, ErrNoAnswer) ||
-		!strings.Contains(err.Error(), "did not call submit within 2 turns") {
+		!strings.Contains(err.Error(), "did not call submit within 3 turns") {
 		t.Errorf("Run = %v", err)
+	}
+	// And one that does when asked again.
+	submit.Accept = func(json.RawMessage, bool) error { return nil }
+	conv = &scripted{turns: []ChatTurn{call("echo", `{}`), {Text: "no"}, call("submit", `{"ok":true}`)}}
+	agent.Model = &scriptedModel{convs: []*scripted{conv}}
+	if res, err := agent.Run(context.Background(), Task{Prompt: "go", Submit: submit}); err != nil || string(res.Submitted) != `{"ok":true}` {
+		t.Errorf("Run = %+v, %v", res, err)
 	}
 }
 
@@ -252,6 +277,62 @@ func TestAgentAsksForTheAnswerWhenATurnRunsIntoTheReserve(t *testing.T) {
 	}
 	if string(res.Submitted) != `{"ok":true}` || res.Turns != 1 || strings.Join(conv.requires, ",") != ",submit" {
 		t.Errorf("result = %+v, requires = %q", res, conv.requires)
+	}
+}
+
+// TestAgentSaysWhenTheTurnsRunOut: a model that has to submit is told once that
+// few turns are left, and on the last that it is the last.
+func TestAgentSaysWhenTheTurnsRunOut(t *testing.T) {
+	turns := []ChatTurn{}
+	for range 6 {
+		turns = append(turns, call("echo", `{}`))
+	}
+	conv := &scripted{turns: append(turns, call("submit", `{}`))}
+	submit := &Submit{ChatTool: ChatTool{Name: "submit"}, Accept: func(json.RawMessage, bool) error { return nil }}
+	agent := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, Tools: []Tool{echoTool()}, MaxTurns: 7}
+	if _, err := agent.Run(context.Background(), Task{Prompt: "go", Submit: submit}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := []string{
+		"go",
+		"You have about 4 turns left, and the last is for your answer. Use them for what matters most, and call submit before they run out.",
+		"This is your last turn: call submit now, with everything you have so far.",
+	}
+	if !slices.Equal(conv.users, want) {
+		t.Errorf("the model was told %q, want %q", conv.users, want)
+	}
+
+	// One that answers in text is only made to, as a chat's turn is.
+	conv = &scripted{turns: []ChatTurn{call("echo", `{}`), {Text: "done"}}}
+	agent.Model, agent.MaxTurns = &scriptedModel{convs: []*scripted{conv}}, 2
+	if _, err := agent.Run(context.Background(), Task{Prompt: "go"}); err != nil || len(conv.users) != 1 {
+		t.Errorf("without a submit tool: %v, told %q", err, conv.users)
+	}
+}
+
+func TestTurnsLeft(t *testing.T) {
+	reserve := time.Minute
+	for _, tc := range []struct {
+		name          string
+		turn, max     int
+		elapsed, left time.Duration // left is until the deadline; 0 for none
+		want          int
+	}{
+		{"no deadline", 5, 20, 10 * time.Minute, 0, 15},
+		{"time for all of them", 5, 20, 10 * time.Second, 5 * time.Minute, 15},
+		{"slow turns", 4, 20, 2 * time.Minute, 3*time.Minute + 10*time.Second, 5}, // four of half a minute, and the answer
+		{"into the reserve", 4, 20, 2 * time.Minute, 30 * time.Second, 1},
+		{"the one before the last", 19, 20, time.Second, time.Hour, 1},
+	} {
+		ctx := context.Background()
+		if tc.left > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, tc.left)
+			defer cancel()
+		}
+		if got := turnsLeft(ctx, time.Now().Add(-tc.elapsed), tc.turn, tc.max, reserve); got != tc.want {
+			t.Errorf("%s: %d turns left, want %d", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -414,5 +495,39 @@ func TestAgentAsksOnceWhenTheModelFails(t *testing.T) {
 		if len(conv.requires) != 1 {
 			t.Errorf("deadline %v: asked %d times (%q), want once", withDeadline, len(conv.requires), conv.requires)
 		}
+	}
+}
+
+// TestAgentAsksAgainAfterAFailureThatMayPass: one overloaded server among a
+// review's dozen requests shouldn't end the review.
+func TestAgentAsksAgainAfterAFailureThatMayPass(t *testing.T) {
+	overloaded := &APIError{StatusCode: 503, Message: "The model is overloaded."}
+	run := func(ctx context.Context, waits []time.Duration, fails ...error) (Result, *scripted, error) {
+		conv := &scripted{fails: fails, turns: []ChatTurn{{Text: "done"}}}
+		res, err := Agent{Model: &scriptedModel{convs: []*scripted{conv}}, RetryWaits: waits}.Run(ctx, Task{Prompt: "go"})
+		return res, conv, err
+	}
+	soon := []time.Duration{time.Millisecond, time.Millisecond}
+
+	res, conv, err := run(context.Background(), soon, overloaded, overloaded)
+	if err != nil || res.Answer != "done" || res.Turns != 1 || len(conv.requires) != 3 {
+		t.Errorf("after two failures: %+v, %v, %d requests", res, err, len(conv.requires))
+	}
+	if _, conv, err = run(context.Background(), soon, overloaded, overloaded, overloaded); !errors.Is(err, overloaded) || len(conv.requires) != 3 {
+		t.Errorf("one failure too many: %v after %d requests", err, len(conv.requires))
+	}
+	if _, conv, err = run(context.Background(), soon, &APIError{StatusCode: 403, Message: "no such key"}); err == nil || len(conv.requires) != 1 {
+		t.Errorf("a refused key: %v after %d requests", err, len(conv.requires))
+	}
+	if _, conv, err = run(context.Background(), nil, overloaded); !errors.Is(err, overloaded) || len(conv.requires) != 1 {
+		t.Errorf("an agent that wasn't told to: %v after %d requests", err, len(conv.requires))
+	}
+
+	// A wait ends with the run, and the failure is what is reported.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, _, err = run(ctx, []time.Duration{time.Minute}, overloaded); !errors.Is(err, overloaded) || time.Since(start) > 10*time.Second {
+		t.Errorf("a run out of time: %v after %s", err, time.Since(start))
 	}
 }

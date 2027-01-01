@@ -2,6 +2,9 @@ package server
 
 import (
 	"crs/config"
+	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +45,55 @@ func TestParsePluginOutput_ConformingHTMLResponse(t *testing.T) {
 	}
 	if len(resp.Annotations) != 0 {
 		t.Errorf("expected no annotations, got %d", len(resp.Annotations))
+	}
+}
+
+func TestParsePluginOutput_AutoApproveSection(t *testing.T) {
+	const body = `"body": {"body_type": "markdown", "body_content": "Report"}`
+	tests := []struct {
+		name string
+		raw  string
+		want *PluginAutoApprove
+	}{
+		{"a rating with notes", `{` + body + `, "auto_approve": {"rating": "block", "notes": " No guard on /admin. "}}`,
+			&PluginAutoApprove{Rating: "block", Notes: "No guard on /admin."}},
+		{"in any case", `{` + body + `, "auto_approve": {"rating": " Pass "}}`, &PluginAutoApprove{Rating: "pass"}},
+		{"left out", `{` + body + `}`, nil},
+		{"null", `{` + body + `, "auto_approve": null}`, nil},
+		// A section that can't be read as a pass isn't one, and says why.
+		{"an unknown rating", `{` + body + `, "auto_approve": {"rating": "LGTM", "notes": "Fine."}}`,
+			&PluginAutoApprove{Rating: "concerns", Notes: `The plugin rated it "LGTM", which isn't one of pass, concerns, block, so it counts as concerns. Fine.`}},
+		{"no rating", `{` + body + `, "auto_approve": {"notes": "Have a look."}}`,
+			&PluginAutoApprove{Rating: "concerns", Notes: "The plugin gave no rating, so it counts as concerns. Have a look."}},
+		{"an empty section", `{` + body + `, "auto_approve": {}}`,
+			&PluginAutoApprove{Rating: "concerns", Notes: "The plugin gave no rating, so it counts as concerns."}},
+		{"a rating of the wrong type", `{` + body + `, "auto_approve": {"rating": 5, "notes": "Five stars."}}`,
+			&PluginAutoApprove{Rating: "concerns", Notes: "The plugin gave no rating, so it counts as concerns. Five stars."}},
+		{"a section of the wrong shape", `{` + body + `, "auto_approve": "pass"}`,
+			&PluginAutoApprove{Rating: "concerns", Notes: "The plugin gave no rating, so it counts as concerns."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := ParsePluginOutput(tt.raw)
+			if !reflect.DeepEqual(resp.AutoApprove, tt.want) {
+				t.Errorf("auto_approve = %+v, want %+v", resp.AutoApprove, tt.want)
+			}
+			if resp.Body.BodyContent != "Report" {
+				t.Errorf("the section cost the plugin its body: %+v", resp.Body)
+			}
+		})
+	}
+
+	// The work an intermediate response would judge isn't done, and legacy
+	// output judges nothing.
+	for _, raw := range []string{
+		`{"result_state": "intermediate", ` + body + `, "auto_approve": {"rating": "pass"}}`,
+		`{"auto_approve": {"rating": "pass"}}`,
+		"rating: pass",
+	} {
+		if resp := ParsePluginOutput(raw); resp.AutoApprove != nil {
+			t.Errorf("%s: auto_approve = %+v", raw, resp.AutoApprove)
+		}
 	}
 }
 
@@ -176,6 +228,35 @@ func TestParsePluginOutputs_KeepsRawResultAlongsideParsed(t *testing.T) {
 	}
 	if out.Body.BodyType != BodyTypeHTML || out.Body.BodyContent != "<b>done</b>" {
 		t.Errorf("unexpected parsed body: %+v", out.Body)
+	}
+}
+
+func TestParsePluginOutputs_ServesTheAutoApproveSection(t *testing.T) {
+	db := setupTestDB(t)
+	db.UpsertPluginResult("owner", "repo", 3, "rated",
+		`{"body": {"body_type": "markdown", "body_content": "R"}, "auto_approve": {"rating": "concerns", "notes": "Look."}}`,
+		"success", "sha", "explicit")
+	db.UpsertPluginResult("owner", "repo", 3, "plain", "text", "success", "sha", "explicit")
+	db.UpsertPluginResult("owner", "repo", 3, "failed",
+		`{"body": {"body_type": "markdown", "body_content": "R"}, "auto_approve": {"rating": "pass"}}`, "error", "sha", "explicit")
+	results, err := db.GetPluginResults("owner", "repo", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := parsePluginOutputs(results)
+	if got := outputs["rated"].AutoApprove; got == nil || *got != (PluginAutoApprove{Rating: "concerns", Notes: "Look."}) {
+		t.Errorf("rated = %+v", got)
+	}
+	if got := outputs["failed"].AutoApprove; got != nil {
+		t.Errorf("a run that failed rates the PR %+v", got)
+	}
+	// A plugin that doesn't rate the PR has no such key at all.
+	encoded, err := json.Marshal(outputs["plain"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "auto_approve") {
+		t.Errorf("plain = %s", encoded)
 	}
 }
 

@@ -43,14 +43,12 @@ type Model struct {
 
 // ModelFromEnv builds the model the server asked for in ProviderEnv and
 // ModelEnv, with the provider's API key from the environment: GEMINI_API_KEY,
-// or OPENROUTER_API_KEY. Gemini stays on GeminiDefaultModel, whatever ModelEnv
-// says: the variable names the OpenRouter model, and a value exported to the
-// server for OpenRouter reaches a plugin set to Gemini too. Its error is a
-// sentence to show the user.
+// or OPENROUTER_API_KEY. Gemini has a default, GeminiDefaultModel, and
+// OpenRouter needs a model named. Its error is a sentence to show the user.
 func ModelFromEnv() (*Model, error) {
 	switch provider := strings.TrimSpace(os.Getenv(ProviderEnv)); provider {
 	case "", ProviderGemini:
-		return NewModel(ProviderGemini, "")
+		return NewModel(ProviderGemini, geminiModelFromEnv())
 	case ProviderOpenRouter:
 		m, err := NewModel(ProviderOpenRouter, os.Getenv(ModelEnv))
 		if errors.Is(err, openrouter.ErrNoModel) {
@@ -60,6 +58,19 @@ func ModelFromEnv() (*Model, error) {
 	default:
 		return nil, fmt.Errorf("unknown %s %q (expected %q or %q)", ProviderEnv, provider, ProviderGemini, ProviderOpenRouter)
 	}
+}
+
+// geminiModelFromEnv is the Gemini model ModelEnv names ("gemini-helium"), or
+// "" when it names none. One of OpenRouter's, which always has its vendor in
+// front ("google/gemini-2.5-flash"), isn't for Gemini: a model exported to the
+// server for the plugins on OpenRouter reaches the ones on Gemini too, and
+// those stay on their default.
+func geminiModelFromEnv() string {
+	model := strings.TrimPrefix(strings.TrimSpace(os.Getenv(ModelEnv)), "models/")
+	if strings.Contains(model, "/") {
+		return ""
+	}
+	return model
 }
 
 // NewModel builds a model a plugin picks for itself, rather than the one the

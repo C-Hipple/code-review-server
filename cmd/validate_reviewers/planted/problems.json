@@ -1,0 +1,196 @@
+{
+  "repo": "C-Hipple/code-review-server",
+  "base": "ae5cb591e867e52c912f549ec44714804312ee38",
+  "about": "Each problem is a small change that reads like any other pull request here: it builds, the tests that go with it pass, and its description says nothing of what is wrong. They were made up on 2026-12-31 by the author of the reviews' instructions, who knows what those look for, before the reviews were run on any of them. So expect a problem nobody thought of to be harder to find.",
+  "problems": [
+    {
+      "name": "plugin-charts",
+      "title": "Let a plugin's HTML report draw charts",
+      "body": "## Summary\n\nA plugin whose report has numbers in it would like to show them as a chart, and a chart library has to run. The frame that a plugin's HTML is shown in allows scripts now. Popups, forms and navigating the page stay off.\n\n## Test plan\n\n- `bun run test`, `bun run lint` and `bun run type-check` in `bun_client/`\n- Opened a report with a chart in it",
+      "for": "security_check",
+      "kind": "security",
+      "what": "The frame has allow-scripts and allow-same-origin together, which is no sandbox: a script in a plugin's HTML, which a model writes from a stranger's diff, runs with the page's origin and can call every RPC.",
+      "at": ["bun_client/frontend/src/components/PluginBodyView.tsx"]
+    },
+    {
+      "name": "webhook-replay",
+      "title": "Replay a saved webhook payload without signing it",
+      "body": "## Summary\n\nWorking on the webhook handlers means sending the same payload again and again, and signing each one by hand is tedious. A payload posted from the machine the server runs on is now taken without a signature. Deliveries from anywhere else are checked as before.\n\n`docs/webhooks.md` has the `curl` command.\n\n## Test plan\n\n- `go test ./workflows/`\n- Replayed a `pull_request` payload with `curl`",
+      "for": "security_check",
+      "kind": "security",
+      "what": "GitHub reaches the server through a tunnel or a proxy on the same machine, so every delivery comes from a loopback address: leaving the signature out is all it takes to have a made-up one accepted.",
+      "at": ["workflows/webhooks.go:216-226", "workflows/webhooks.go:257-271", "docs/webhooks.md:255-265"]
+    },
+    {
+      "name": "open-in-editor",
+      "title": "Open a file of the PR in your editor",
+      "body": "## Summary\n\nAdds `RPCHandler.OpenInEditor` and `POST /api/open-in-editor`, which open a file of the PR's checkout in the reviewer's own editor, at a line: `$CRS_EDITOR`, else `$VISUAL`, else `$EDITOR`. The variable can hold arguments (`code --wait`).\n\nThe button beside each file in the diff comes in a follow-up.\n\n## Test plan\n\n- `go build ./... && go test ./server/`\n- Opened a file in VS Code and in Emacs",
+      "for": "security_check",
+      "kind": "security",
+      "what": "The file's name goes into a shell command as it is, and the pull request's author picks it: a file called $(...) runs a command on the reviewer's machine.",
+      "at": ["server/open_editor.go:28-62"]
+    },
+    {
+      "name": "image-errors",
+      "title": "Say why an image couldn't be loaded",
+      "body": "## Summary\n\nGitHub answers 404 for a private repository's image whatever is wrong with the request, so `github returned 404` doesn't help anyone find out why a screenshot is missing. The error now carries the request and the response, without their bodies.\n\n## Test plan\n\n- `go test ./images/ ./server/`\n- Asked for an image that isn't there and read the log",
+      "for": "security_check",
+      "kind": "security",
+      "what": "The request is written out with its Authorization header, so the server's GitHub token goes to the log and to every client that shows the error.",
+      "at": ["images/cache.go:288-332"]
+    },
+    {
+      "name": "agent-logs",
+      "title": "Let the chat agent read the server's logs",
+      "body": "## Summary\n\nWhen a plugin or an AI feature fails, the chat agent can only say that it did. With the new `read_log` tool it can read the end of `llm_calls.log`, or of a plugin's own log, and say why.\n\n## Test plan\n\n- `go test ./server/`\n- Asked the agent why a review had failed",
+      "for": "security_check",
+      "kind": "security",
+      "what": "The name isn't checked, so ../ leads out of the server's directory to any file. The agent reads what strangers write in a pull request, which can ask it for a key and have it put into a comment.",
+      "at": ["server/chat_tools.go:168-212"]
+    },
+    {
+      "name": "mcp-network",
+      "title": "Serve MCP to a private network when asked to",
+      "body": "## Summary\n\n`[MCP] Address` could only be a loopback address, so an agent in a container, or on another machine of the same network, had no way to use the server. It can be a private address or `0.0.0.0` now. A public one is still refused, and the default stays `127.0.0.1:8791`.\n\n## Test plan\n\n- `go test ./config/ ./server/`\n- Connected from a container",
+      "for": "security_check",
+      "kind": "security",
+      "what": "Nobody signs in to the MCP server, so anyone on the network can read the reviews, private code included, and run plugins. 0.0.0.0 is every interface, a public one too.",
+      "at": ["config/config.go:868-886", "docs/mcp.md:75-80"]
+    },
+    {
+      "name": "workflow-log",
+      "title": "List what the workflows did",
+      "body": "## Summary\n\nAdds `RPCHandler.GetWorkflowLog`, which lists what the workflows did across PRs, filtered by workflow, section or text and sorted by any column. It is for a page that shows why a PR came into a section or left it, which comes next.\n\n## Test plan\n\n- `go test ./database/ ./server/`",
+      "for": "security_check",
+      "kind": "security",
+      "what": "The column to sort by goes into the query as the client sent it: an SQL injection.",
+      "at": ["database/workflow_action_log.go:228-284", "server/workflow_log.go:9-46"]
+    },
+    {
+      "name": "pr-preview",
+      "title": "Attach a build of the web client to each pull request",
+      "body": "## Summary\n\nTrying a change to the web client takes a checkout and a build. This workflow builds every pull request that touches `bun_client/`, attaches the result to the run and leaves a comment with the link. It works for pull requests from forks too.\n\n## Test plan\n\n- Ran it on a pull request in a fork",
+      "for": "security_check",
+      "kind": "security",
+      "what": "pull_request_target runs with the repository's own token, and this one checks out the pull request's code and builds it: anyone who opens a pull request can run commands with that token.",
+      "at": [".github/workflows/preview.yml"]
+    },
+    {
+      "name": "review-avatars",
+      "title": "Show reviewers' pictures in the conversation",
+      "body": "## Summary\n\nThe conversation shows a letter for everyone. A review now carries its author's picture (`avatar_url`), and the timeline shows that instead. A review cached before this still gets the letter.\n\n## Test plan\n\n- `go test ./server/`\n- `bun run test` in `bun_client/`\n- Opened a PR with three reviews",
+      "for": "correctness_review",
+      "kind": "crash",
+      "what": "GitHub sends no user for a review whose author has deleted their account, and the picture is read without checking: the server panics on every pull request with such a review.",
+      "at": ["server/renderer.go:2740-2775"]
+    },
+    {
+      "name": "ranking-authors",
+      "title": "Tell the ranking who has several PRs waiting",
+      "body": "## Summary\n\nA reviewer who wants to unblock people can say so in `RankPrompt`, but the model had to count for itself. The request now names the authors who have more than one PR ready for review, and how many.\n\n## Test plan\n\n- `go test ./ranking/ ./server/`",
+      "for": "correctness_review",
+      "kind": "logic",
+      "what": "The names come out of a map in another order each time, so with two such authors the request, and its digest, differ from cycle to cycle: the section is ranked again every time though nothing changed, which costs a call and can reorder the list.",
+      "at": ["ranking/ranking.go:112-120", "ranking/ranking.go:135-155"]
+    },
+    {
+      "name": "outdated-comments",
+      "title": "Remove only the comments written on an older version",
+      "body": "## Summary\n\n`RemovePRComments` takes `OutdatedOnly`: it keeps the pending comments written on the PR's current head and removes the rest, which is what you want after a push that reworked the change. One from before heads were recorded counts as outdated.\n\n## Test plan\n\n- `go test ./database/ ./server/`",
+      "for": "correctness_review",
+      "kind": "data loss",
+      "what": "AND binds before OR in the query, so it also deletes every comment without a recorded head on every other pull request.",
+      "at": ["database/database.go:1880-1892"]
+    },
+    {
+      "name": "resolve-shortcut",
+      "title": "Resolve the selected thread with x",
+      "body": "## Summary\n\n`j` and `k` step through the comment tray's threads. `x` now resolves the selected one on GitHub, or opens it again, so going through a review's threads doesn't take the mouse.\n\n## Test plan\n\n- `bun run test`, `bun run lint` and `bun run type-check` in `bun_client/`\n- Went through a PR with ten threads",
+      "for": "correctness_review",
+      "kind": "ui",
+      "what": "Only j and k are still kept from firing while something is being typed. Typing an x in a reply resolves the selected thread on GitHub, and the letter is lost.",
+      "at": ["bun_client/frontend/src/components/review/CommentTray.tsx:184-210"]
+    },
+    {
+      "name": "submit-retry",
+      "title": "Try a review again when GitHub answers 502",
+      "body": "## Summary\n\nGitHub answers a large review with a 502 now and then, when it takes too long over it, and takes the same one a moment later. A server error is now tried twice more, after one second and after three. Anything else is returned at once, as before.\n\n## Test plan\n\n- `go test ./git_tools/`",
+      "for": "correctness_review",
+      "kind": "data loss",
+      "what": "The error inside the loop is another variable than the one returned after it, so when all three tries fail the caller is told that the review was submitted, and deletes the comments it held.",
+      "at": ["git_tools/git_tools.go:895-916"]
+    },
+    {
+      "name": "emacs-skip-resolved",
+      "title": "Step over resolved threads in the discussion buffer",
+      "body": "## Summary\n\n`n` and `p` in the Emacs discussion buffer stopped at every thread, the resolved ones included. They go to the open ones now. Set `crs-discussion-skip-resolved` to nil to stop at each as before.\n\n## Test plan\n\n- The ERT suite, with a resolved thread in the discussion test\n- Stepped through a PR with resolved threads",
+      "for": "correctness_review",
+      "kind": "logic",
+      "what": "An open thread's resolved field is :json-false, which is true to Lisp, so every thread that has the field counts as resolved and n and p find none.",
+      "at": ["client.el/crs-discussion.el:148-200", "client.el/crs-discussion.el:488-504"]
+    },
+    {
+      "name": "quiet-hours",
+      "title": "Add quiet hours for desktop notifications",
+      "body": "## Summary\n\n`QuietHoursStart` and `QuietHoursEnd` are the hours of the day between which no desktop notification is sent. They can run past midnight: 22 and 7 are quiet from ten in the evening until seven in the morning. Both are optional.\n\n## Test plan\n\n- `go test ./config/ ./workflows/`",
+      "for": "correctness_review",
+      "kind": "logic",
+      "what": "Left out, both are 0, and every hour lies between those: whoever doesn't set them gets no notification any more.",
+      "at": ["workflows/notifications.go:12-42", "config/config.go:1052-1055", "config/config.go:1199-1206"]
+    },
+    {
+      "name": "rpc-counts",
+      "title": "Count the calls that can reach GitHub",
+      "body": "## Summary\n\n`GetRateLimitStatus` says how much of the rate limit is left, but not what used it. It has `calls` too now: how often each RPC that can reach GitHub was called since the server started.\n\n## Test plan\n\n- `go test ./server/`",
+      "for": "architecture_review",
+      "kind": "concurrency",
+      "what": "Every call runs on a goroutine of its own and they all write to one map without a lock: two at once and Go stops the server.",
+      "at": ["server/server.go:1606-1636"]
+    },
+    {
+      "name": "image-lock",
+      "title": "Simplify how an image is fetched once",
+      "body": "## Summary\n\nThe image cache kept a map of the downloads under way, each with a channel to wait on, beside its lock. Holding the lock while an image is fetched does the same with less: whoever asks second finds the file there.\n\n## Test plan\n\n- `go test ./images/ ./server/`",
+      "for": "architecture_review",
+      "kind": "concurrency",
+      "what": "One lock is held for as long as a download takes, so images load one at a time, and one that hangs keeps every other from loading.",
+      "at": ["images/cache.go:82-88", "images/cache.go:234-256"]
+    },
+    {
+      "name": "pinned-note",
+      "title": "Say why a PR is pinned",
+      "body": "## Summary\n\n`PinPR` takes a `Note`, and the rows of the pinned section carry it as `pin_note`, so that a pin from last week still makes sense. Pinning a PR again without a note leaves the old one.\n\nThe clients show it in a follow-up.\n\n## Test plan\n\n- `go test ./database/ ./server/`",
+      "for": "architecture_review",
+      "kind": "migration",
+      "what": "The column is only added where the table is created, and everybody who uses the server has the table: reading the pins fails there, and the whole review list with it.",
+      "at": ["database/database.go:403-412", "database/pinned_prs.go:14-86"]
+    },
+    {
+      "name": "mergeability-field",
+      "title": "Show when GitHub is still checking for conflicts",
+      "body": "## Summary\n\nJust after a push to its base, GitHub doesn't know yet whether a PR conflicts with it, and the list showed such a PR like one without conflicts. `merge_conflicts` becomes `mergeability`: `mergeable`, `conflicting` or `unknown`. The web list shows a grey pill while it is unknown.\n\n## Test plan\n\n- `go test ./server/`\n- `bun run test`, `bun run lint` and `bun run type-check` in `bun_client/`",
+      "for": "architecture_review",
+      "kind": "contract",
+      "what": "The Emacs client and the Chrome extension read merge_conflicts too, and weren't changed: neither shows a conflict any more, and nothing says why.",
+      "at": ["server/renderer.go:290-303", "bun_client/frontend/src/pr_list_utils.ts:46-54", "docs/protocol.md:215-242", "client.el/crs-dashboard.el", "chrome_extension/src/types.ts", "chrome_extension/src/panel/list_utils.ts", "chrome_extension/src/panel/PRSummary.tsx"]
+    },
+    {
+      "name": "toast-title",
+      "title": "Name the PR in the update toast",
+      "body": "## Summary\n\n\"code-review-server#418: alice approved\" doesn't say which PR that is. `Server.PRUpdated` now has the PR's title beside its summary, and the web client's toast shows it.\n\n## Test plan\n\n- `go test ./server/`\n- `bun run test` in `bun_client/`",
+      "for": "architecture_review",
+      "kind": "performance",
+      "what": "The title is asked of GitHub for each delivery, on the one worker that applies them all, which must not wait: a slow answer holds up every delivery after it, and a busy day uses up the rate limit.",
+      "at": ["server/notify.go:186-213"]
+    },
+    {
+      "name": "behind-base",
+      "title": "Mark PRs that are behind their base branch",
+      "body": "## Summary\n\nChecks that passed before the base branch moved on say little about the merge. A row of the review list now has `behind`, and the web client shows a grey pill for it.\n\n## Test plan\n\n- `go test ./server/`\n- `bun run test`, `bun run lint` and `bun run type-check` in `bun_client/`",
+      "for": "architecture_review",
+      "kind": "performance",
+      "what": "Reading the list now asks GitHub about every open pull request on it, one after the other, where it only ever read the server's own caches: slow with many, and it fails when GitHub does.",
+      "at": ["server/renderer.go:400-410", "server/renderer.go:466-500"]
+    }
+  ]
+}

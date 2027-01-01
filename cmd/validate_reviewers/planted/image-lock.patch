@@ -1,0 +1,96 @@
+diff --git a/images/cache.go b/images/cache.go
+index ddcac63..bea5741 100644
+--- a/images/cache.go
++++ b/images/cache.go
+@@ -69,12 +69,6 @@ type failure struct {
+ 	until time.Time
+ }
+ 
+-type pendingFetch struct {
+-	done  chan struct{}
+-	entry Entry
+-	err   error
+-}
+-
+ // Store is a content-addressed cache of downloaded images. The zero value is
+ // not usable; construct one with NewStore or take the shared one from
+ // DefaultStore.
+@@ -87,8 +81,8 @@ type Store struct {
+ 	// serve from a local address the real allowlist rejects.
+ 	allowHost func(string) bool
+ 
++	// mu guards failures, and has one image fetched once however many ask.
+ 	mu       sync.Mutex
+-	inflight map[string]*pendingFetch
+ 	failures map[string]failure
+ }
+ 
+@@ -107,7 +101,6 @@ func NewStore(dir string) *Store {
+ 		},
+ 		token:     func() string { return os.Getenv("CRS_GITHUB_TOKEN") },
+ 		allowHost: IsGitHubImageHost,
+-		inflight:  make(map[string]*pendingFetch),
+ 		failures:  make(map[string]failure),
+ 	}
+ }
+@@ -118,7 +111,7 @@ var (
+ )
+ 
+ // DefaultStore returns the shared store under $CRS_HOME/images. One store per
+-// directory, so the in-flight and failure bookkeeping is shared by everything
++// directory, so the lock and the failures are shared by everything
+ // that asks for the same cache — and so a test that repoints CRS_HOME gets its
+ // own store rather than a stale one.
+ func DefaultStore() *Store {
+@@ -240,44 +233,24 @@ func (s *Store) Prefetch(urls []string) {
+ 	}
+ }
+ 
+-// fetch downloads one image, collapsing concurrent requests for the same URL
+-// into a single download.
++// fetch downloads one image, unless whoever held the lock before did.
+ func (s *Store) fetch(key string) (Entry, error) {
+ 	s.mu.Lock()
++	defer s.mu.Unlock()
+ 	if f, ok := s.failures[key]; ok {
+ 		if time.Now().Before(f.until) {
+-			s.mu.Unlock()
+ 			return Entry{}, f.err
+ 		}
+ 		delete(s.failures, key)
+ 	}
+-	if pending, ok := s.inflight[key]; ok {
+-		s.mu.Unlock()
+-		<-pending.done
+-		return pending.entry, pending.err
+-	}
+-	pending := &pendingFetch{done: make(chan struct{})}
+-	s.inflight[key] = pending
+-	s.mu.Unlock()
+-
+-	// The caller's cache miss may predate a fetch that finished since: it
+-	// wrote the file before leaving inflight, so look again rather than
+-	// download the image twice.
+ 	if entry, ok := s.lookupKey(key); ok {
+-		pending.entry = entry
+-	} else {
+-		pending.entry, pending.err = s.download(key)
++		return entry, nil
+ 	}
+-
+-	s.mu.Lock()
+-	delete(s.inflight, key)
+-	if pending.err != nil {
+-		s.failures[key] = failure{err: pending.err, until: time.Now().Add(failureTTL)}
++	entry, err := s.download(key)
++	if err != nil {
++		s.failures[key] = failure{err: err, until: time.Now().Add(failureTTL)}
+ 	}
+-	s.mu.Unlock()
+-	close(pending.done)
+-
+-	return pending.entry, pending.err
++	return entry, err
+ }
+ 
+ func (s *Store) download(key string) (Entry, error) {

@@ -43,6 +43,31 @@ func TestEncodedResponseMatchesContract(t *testing.T) {
 	}
 }
 
+// TestAutoApproveSectionMatchesContract checks that the server reads the kit's
+// ratings as they are, and that a response without a section carries no trace
+// of one.
+func TestAutoApproveSectionMatchesContract(t *testing.T) {
+	for _, rating := range pluginkit.Ratings {
+		var out bytes.Buffer
+		response := pluginkit.MarkdownResponse("Report", nil).WithAutoApprove(rating, " Look at `<b>`.\n")
+		if err := pluginkit.EncodeResponse(&out, response); err != nil {
+			t.Fatalf("pluginkit.EncodeResponse: %v", err)
+		}
+		want := &server.PluginAutoApprove{Rating: rating, Notes: "Look at `<b>`."}
+		if parsed := server.ParsePluginOutput(out.String()); !reflect.DeepEqual(parsed.AutoApprove, want) {
+			t.Errorf("parsed %+v, want %+v", parsed.AutoApprove, want)
+		}
+	}
+
+	var out bytes.Buffer
+	if err := pluginkit.EncodeResponse(&out, pluginkit.MarkdownResponse("Done", nil)); err != nil {
+		t.Fatalf("pluginkit.EncodeResponse: %v", err)
+	}
+	if strings.Contains(out.String(), "auto_approve") {
+		t.Errorf("a response that rates nothing carries the section: %s", out.String())
+	}
+}
+
 // TestIntermediateResponseMatchesContract checks that the server reads an
 // intermediate response as one, with its token and body.
 func TestIntermediateResponseMatchesContract(t *testing.T) {

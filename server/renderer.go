@@ -317,8 +317,9 @@ type ReviewItem struct {
 	// RankScore is the expected review-priority level behind Rank, from 0
 	// (can wait) to 4 (review first). Absent with Rank.
 	RankScore *float64 `json:"rank_score,omitempty"`
-	// AutoApprove is the auto-approve verdict on the PR, when its section
-	// turns auto-approve on (a workflow's AutoApprove); absent otherwise.
+	// AutoApprove is the auto-approve verdict on the PR, or what it is waiting
+	// for, when its section turns auto-approve on (a workflow's AutoApprove).
+	// Absent otherwise, and on a PR that closed without a verdict.
 	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
 	// Pinned is true when the PR is pinned in the PinnedPRs table.
 	Pinned bool `json:"pinned,omitempty"`
@@ -448,54 +449,19 @@ func (r *OrgRenderer) commentCount(number int, repo string) int {
 // mergeConflicts reports whether GitHub last said a PR's head conflicts with
 // its base, for its row on the review list. Only an open PR (TODO) or a draft
 // (WAITING) can still be fixed, so a closed or merged one never reports
-// conflicts, whatever was recorded before it closed. Like requiredTeams it
-// never fails a render: an unreadable row just shows no conflict.
+// conflicts, whatever was recorded before it closed.
 func (r *OrgRenderer) mergeConflicts(status string, number int, repo string) bool {
-	if status != "TODO" && status != "WAITING" {
-		return false
-	}
-	state, _, err := r.db.GetPRMergeability(number, repo)
-	if err != nil {
-		slog.Warn("Error loading mergeability for review item", "pr", number, "repo", repo, "error", err)
-		return false
-	}
-	return state == git_tools.MergeabilityConflicting
+	return (status == "TODO" || status == "WAITING") && cachedConflicts(r.db, number, repo)
 }
 
 // headCI sums up the CI on an open (TODO) or draft (WAITING) PR's head commit
-// for its row on the review list, from the caches alone: the head SHA the last
-// fetch recorded, and that commit's statuses and check runs. Each workflow
-// cycle refreshes those for the open PRs it lists, drafts included, and
-// webhook deliveries patch them as checks finish. A closed or merged PR
-// has nothing left to fix, so it reports none. Like mergeConflicts it never
-// fails a render: anything unreadable just leaves the row without CI.
+// for its row on the review list. A closed or merged PR has nothing left to
+// fix, so it reports none.
 func (r *OrgRenderer) headCI(status string, number int, repo string) git_tools.CISummary {
 	if status != "TODO" && status != "WAITING" {
 		return git_tools.CISummary{}
 	}
-	sha, _, err := r.db.GetPullRequestSHAs(number, repo)
-	if err != nil {
-		slog.Warn("Error loading head SHA for review item", "pr", number, "repo", repo, "error", err)
-		return git_tools.CISummary{}
-	}
-	if sha == "" {
-		return git_tools.CISummary{}
-	}
-	raw, err := r.db.GetCIStatus(number, repo, sha)
-	if err != nil {
-		slog.Warn("Error loading CI status for review item", "pr", number, "repo", repo, "error", err)
-		return git_tools.CISummary{}
-	}
-	if raw == "" {
-		return git_tools.CISummary{}
-	}
-	var combined CombinedPRStatus
-	if err := json.Unmarshal([]byte(raw), &combined); err != nil {
-		slog.Warn("Error decoding cached CI status", "pr", number, "repo", repo, "error", err)
-		return git_tools.CISummary{}
-	}
-	// Rows cached before GetCheckRuns left out superseded runs.
-	return git_tools.SummarizeCI(combined.Status, git_tools.LatestCheckRunResults(combined.CheckRuns, nil))
+	return cachedCI(r.db, number, repo)
 }
 
 func (r *OrgRenderer) RenderFile(filename, orgFileDir string) error {
@@ -775,9 +741,10 @@ type PRMetadata struct {
 	// to review ("easy", "medium", or "hard"). Empty unless the feature is
 	// enabled and has rated the PR.
 	ReviewEase string `json:"review_ease"`
-	// AutoApprove is the auto-approve verdict on the PR, when a section
-	// holding it turns auto-approve on; absent otherwise. Read fresh on every
-	// request, never from the metadata cache.
+	// AutoApprove is the auto-approve verdict on the PR, or what it is waiting
+	// for, when a section holding it turns auto-approve on. Absent otherwise,
+	// and on a PR that closed without a verdict. Read fresh on every request,
+	// never from the metadata cache.
 	AutoApprove *AutoApproveBadge `json:"auto_approve,omitempty"`
 	// The PR's size, counted from its diff wherever that is cached
 	// (PRMetadata.setSize); otherwise as the forge last gave it, which is 0
@@ -2270,44 +2237,13 @@ func sortFilesTestsLast(files []*utils.DiffFile) []*utils.DiffFile {
 	return sorted
 }
 
+// formatDiff writes a diff out for clients, plugins and AI features: each file
+// under its header as git has it, but for names git escaped (QuoteGitPath), so
+// that every hunk comes after the "+++" line naming the file it is in.
 func formatDiff(diff *utils.Diff, owner, repo string, prNumber int, sha string) string {
 	var builder strings.Builder
 	for _, file := range orderDiffFiles(diff.Files, owner, repo, prNumber, sha) {
 		builder.WriteString(file.DiffHeader + "\n")
-
-		// The diff parser's lookahead misses ---/+++ lines for new/deleted files
-		// (because "new file mode" / "deleted file mode" displaces the index line).
-		// Emit them explicitly so the frontend can identify the filename.
-		switch file.Mode {
-		case utils.NEW:
-			builder.WriteString("--- /dev/null\n")
-			builder.WriteString("+++ b/" + file.NewName + "\n")
-		case utils.DELETED:
-			builder.WriteString("--- a/" + file.OrigName + "\n")
-			builder.WriteString("+++ /dev/null\n")
-		case utils.MODIFIED:
-			// Detect renames: OrigName and NewName differ (rename with content changes).
-			if file.OrigName != "" && file.NewName != "" && file.OrigName != file.NewName {
-				builder.WriteString("rename from " + file.OrigName + "\n")
-				builder.WriteString("rename to " + file.NewName + "\n")
-				// DiffHeader for renames doesn't include ---/+++ lines; add them.
-				if !strings.Contains(file.DiffHeader, "\n--- ") {
-					builder.WriteString("--- a/" + file.OrigName + "\n")
-					builder.WriteString("+++ b/" + file.NewName + "\n")
-				}
-			} else if file.OrigName == "" && file.NewName == "" {
-				// Rename-only (no content changes): no ---/+++ parsed, detect from DiffHeader.
-				firstLine := strings.SplitN(file.DiffHeader, "\n", 2)[0]
-				oldName, newName := extractGitDiffNames(firstLine)
-				if oldName != "" && newName != "" && oldName != newName {
-					builder.WriteString("rename from " + oldName + "\n")
-					builder.WriteString("rename to " + newName + "\n")
-					builder.WriteString("--- a/" + oldName + "\n")
-					builder.WriteString("+++ b/" + newName + "\n")
-				}
-			}
-		}
-
 		for _, hunk := range file.Hunks {
 			builder.WriteString("\n")
 			builder.WriteString(hunk.RangeHeader() + "\n")
@@ -2317,20 +2253,6 @@ func formatDiff(diff *utils.Diff, owner, repo string, prNumber int, sha string) 
 		}
 	}
 	return builder.String()
-}
-
-// extractGitDiffNames parses the old and new filenames from a "diff --git a/X b/Y" line.
-func extractGitDiffNames(line string) (oldName, newName string) {
-	const prefix = "diff --git a/"
-	if !strings.HasPrefix(line, prefix) {
-		return "", ""
-	}
-	rest := strings.TrimPrefix(line, prefix)
-	idx := strings.Index(rest, " b/")
-	if idx < 0 {
-		return "", ""
-	}
-	return rest[:idx], rest[idx+3:]
 }
 
 func buildCommentTreesFromList(comments []PRComment) [][]PRComment {
